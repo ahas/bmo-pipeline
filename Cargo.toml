@@ -1,11 +1,41 @@
-# The job pipeline as a program of its own beside agency's server: the pipeline crate it runs is read from agency's
-# repository checked out beside this one, until the crate moves here.
-[package]
-name = "bmo-pipeline"
-description = "The job pipeline: a job carried through its stages, run beside agency's server and reaching it over its routes."
+# The workspace: the pipeline's crate under `crates/` and the program's package at the root. The crates of agency the
+# pipeline is built from are read by path from agency's repository checked out beside this one.
+[workspace]
+members = ["crates/jobs"]
+resolver = "3"
+
+[workspace.package]
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
+publish = false
+
+[workspace.dependencies]
+bmo-agency-client = { path = "../agency/crates/client" }
+credential = { path = "../agency/crates/credential" }
+axum = { version = "0.8.9", features = ["macros", "multipart", "ws"] }
+base64 = "0.22.1"
+bmo-gate-client = { path = "../gate/crates/client" }
+bmo-job-client = { path = "../job/crates/client" }
+chrono = { version = "0.4.41", default-features = false, features = ["std"] }
+clap = { version = "4.5.40", features = ["derive", "env", "string"] }
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
+sea-orm = { version = "1.1.17", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres"] }
+serde = { version = "1.0.219", features = ["derive"] }
+# The OpenAPI document keeps its keys in the order the code writes them.
+serde_json = { version = "1.0.138", features = ["preserve_order"] }
+sha2 = "0.10.9"
+sse-stream = "0.2.6"
+tokio = { version = "1.53.3", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+url = "2.5.8"
+
+[package]
+name = "bmo-pipeline"
+description = "The job pipeline: a job carried through its stages, run beside agency's server and reaching it over its routes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 publish = false
 autotests = false
 
@@ -20,8 +50,8 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
-agency-jobs = { path = "../agency/crates/jobs" }
-tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
+agency-jobs = { path = "crates/jobs" }
+tokio.workspace = true
 
 [profile.dev]
 debug = "line-tables-only"

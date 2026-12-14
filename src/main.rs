@@ -1,4 +1,4 @@
-//! The job pipeline in a process of its own beside agency's server (agency's `agency_jobs::apart`).
+//! The job pipeline in a process of its own beside agency's server (`agency_jobs::apart`).
 
 use std::process::ExitCode;
 

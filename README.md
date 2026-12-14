@@ -6,6 +6,7 @@ its own, which agency sends their callers to (agency's docs/api.md, 「The contr
 
 | Folder | What it holds |
 |---|---|
+| `crates` | The pipeline's crate, `agency-jobs` |
 | `src` | The program |
 | `deploy` | The user unit a deployment links and restarts |
 | `tests` | The program's checks |

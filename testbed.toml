@@ -9,10 +9,26 @@ upstreams = ["agency"]
 languages = ["cargo"]
 
 [check]
-quick = ["layout", "dependencies", "cargo-profile", "personal-data", "language"]
+quick = ["layout", "dependencies", "cargo-profile", "shared-versions", "personal-data", "language"]
 language_ledger = "docs/language-ledger.json"
 personal_data_allowed = ["dev@ahas.io"]
-base_libraries = ["agency-jobs"]
+# The crates of agency's repository the pipeline is built from, and the services' published clients.
+base_libraries = [
+  "agency-server",
+  "agent-session",
+  "bmo-agency-client",
+  "bmo-gate-client",
+  "bmo-job-client",
+  "credential",
+  "harness-machine",
+  "herdr",
+  "policy",
+  "store",
+]
+
+# The repository whose root holds the shared versions the manifests and the lock hold to.
+[check.shared_versions]
+repository = "bmo-chat"
 
 [build]
 binaries = ["bmo-pipeline"]
