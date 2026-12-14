@@ -1428,7 +1428,7 @@ async fn stall_turn(stands_still: bool) -> Vec<StallChange> {
   );
   let service = common::service(&scratch, &[("AGENCY_SOURCE_DIR", at(&home.path().join("source")))]);
   let ground = Ground::new(&service, &machine, Some(herdr::Herdr::there(herdr_model.socket.clone())));
-  let session = &own_session("session-stall");
+  let session = &own_session(if stands_still { "session-stall" } else { "session-working" });
   let record = ClaudeCode::records_under(&config, &cwd, session).swap_remove(0);
   append(&record, &[]);
 
