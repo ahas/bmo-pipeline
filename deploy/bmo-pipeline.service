@@ -1,0 +1,23 @@
+# The program's user unit. A deployment links it from the deploy tree and restarts it as the repository's one
+# service; it reads agency's control port and token from agency's settings and its own port from env/pipeline.env.
+[Unit]
+Description=bmo-pipeline: the job pipeline beside agency's server
+After=network-online.target bmo-agency.service
+ConditionPathExists=%h/.local/share/bmo/data/env/pipeline.env
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/bmo-pipeline/deploy
+ExecStart=%h/.local/share/bmo-pipeline/deploy/bin/bmo-pipeline --data-root %h/.local/share/bmo/data
+EnvironmentFile=%h/.local/share/bmo/data/env/agency.env
+EnvironmentFile=%h/.local/share/bmo/data/env/pipeline.env
+Environment=BMO_DATA_DIR=%h/.local/share/bmo/data
+Environment=PATH=%h/.local/bin:%h/.local/share/bmo-agency/deploy/runtime/bun:%h/.bun/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Restart=always
+RestartSec=2
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target
+# Linked, enabled, restarted and watched by every deployment.
+X-BMO-Deploy=bot

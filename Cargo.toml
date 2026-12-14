@@ -1,0 +1,43 @@
+# The job pipeline as a program of its own beside agency's server: the pipeline crate it runs is read from agency's
+# repository checked out beside this one, until the crate moves here.
+[package]
+name = "bmo-pipeline"
+description = "The job pipeline: a job carried through its stages, run beside agency's server and reaching it over its routes."
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+autotests = false
+
+[[bin]]
+name = "bmo-pipeline"
+path = "src/main.rs"
+test = false
+doctest = false
+
+[dependencies]
+agency-jobs = { path = "../agency/crates/jobs" }
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
+
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+strip = "debuginfo"
+incremental = false
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+debug = false
+strip = "debuginfo"
+
+[profile.release.package.agency-jobs]
+opt-level = 1

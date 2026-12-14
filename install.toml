@@ -1,0 +1,22 @@
+# What installing bmo-pipeline needs, read by the testbed's install verb (bmo-testbed's docs/install.md, 「The
+# install declaration」). Agency is installed before it: the program reads agency's settings for its control port
+# and token, and agency sends the jobs' routes to the port below.
+
+install = 1
+
+restart = "systemctl --user restart bmo-pipeline.service"
+
+[[needs]]
+build = true
+program = "cargo"
+what = "Rust's Cargo, which builds the program at every release: `curl https://sh.rustup.rs -sSf | sh`."
+
+[[port]]
+name = "pipeline.routes"
+number = 13241
+
+[[settings]]
+file = "env/pipeline.env"
+text = '''
+AGENCY_PIPELINE_PORT={{port.pipeline.routes}}
+'''

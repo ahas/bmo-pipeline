@@ -1,0 +1,26 @@
+# How bmo-testbed tests, checks, builds and deploys this repository, in the testbed's declaration format
+# (bmo-testbed's docs/declaration.md).
+testbed = 0
+name = "bmo-pipeline"
+# The pipeline is built from agency's crates, so a major change of agency runs this suite as well.
+upstreams = ["agency"]
+
+[test]
+languages = ["cargo"]
+
+[check]
+quick = ["layout", "dependencies", "cargo-profile", "personal-data", "language"]
+language_ledger = "docs/language-ledger.json"
+personal_data_allowed = ["dev@ahas.io"]
+base_libraries = ["agency-jobs"]
+
+[build]
+binaries = ["bmo-pipeline"]
+
+# The program's deploy tree. It reads agency's settings, env/agency.env under the data root, for agency's control
+# port and token, and its own port from its unit.
+[deploy]
+root = "~/.local/share/bmo-pipeline"
+link = "deploy"
+data_root = "~/.local/share/bmo/data"
+units = ["deploy/*.service"]
