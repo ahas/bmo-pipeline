@@ -11,6 +11,13 @@ kept; the words that went out with the turn, kept by their ids in the setting `j
 by that end. A send answered `let-go`, agency having restarted under the turn, ends no job: the pipeline launches it
 again as agency's own process does after its pickup.
 
+**Its routes** stand on its own port, and agency sends their callers' requests there where `AGENCY_JOB_ROUTES` in
+its settings names that port (agency's docs/api.md, 「Sessions」). The pipeline judges each caller as agency's control
+port does, and answers `GET /jobs/{jobId}/carried`. It publishes its events through agency's `POST /events`, one at
+a time in the order they happened, a post a draining agency refuses or nothing answers asked again. It reads off
+`GET /events` the changes a wait for a checkout or for a road looks again on, resuming after a cut from the last
+number it read, and off `GET /sessions/{sessionId}` whose a run's session is and the turn it carries.
+
 It waits for agency's server to answer before it takes anything up, since that server alone brings the store both
 stand on to its shape.
 
