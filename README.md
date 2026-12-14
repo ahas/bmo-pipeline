@@ -8,6 +8,7 @@ its own, which agency sends their callers to (agency's docs/api.md, 「The contr
 |---|---|
 | `src` | The program |
 | `deploy` | The user unit a deployment links and restarts |
+| `tests` | The program's checks |
 | `docs` | The language ledger and the personal-data note the checks read |
 
 Build, check and deploy with the testbed: `bmo-testbed check`, `bmo-testbed deploy`.

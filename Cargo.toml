@@ -15,6 +15,10 @@ path = "src/main.rs"
 test = false
 doctest = false
 
+[[test]]
+name = "main"
+path = "tests/main.rs"
+
 [dependencies]
 agency-jobs = { path = "../agency/crates/jobs" }
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
