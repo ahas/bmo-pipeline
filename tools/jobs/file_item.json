@@ -1,0 +1,107 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "goal",
+    "queueName"
+  ],
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "The item's name in the queue: a short line in the asker's language."
+    },
+    "goal": {
+      "type": "string",
+      "description": "What the work is to reach, in the language the person who asked wrote in. It holds no step, no file name and no repository: what is to be done is said in `steps`. A person it or the background names is named by their part in the work, such as the person who asked, never by a name only the room knows."
+    },
+    "background": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What stands around the work, where the goal cannot hold it all; left out, the item has no background."
+    },
+    "found": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What you found of the work before filing it, as far as you looked: a fault's cause, the place it stands (file and line where you saw it), what you checked it against, a choice you already made. The investigation starts from it instead of finding it again. Write what you saw, not guesses; left out, you found nothing."
+    },
+    "conversation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "speakerName",
+          "text"
+        ],
+        "properties": {
+          "messageId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The message the piece was copied from, where the room numbered it."
+          },
+          "speakerName": {
+            "type": "string",
+            "description": "Who said it."
+          },
+          "at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Epoch milliseconds; the moment it was said."
+          },
+          "text": {
+            "type": "string",
+            "description": "What was said, as it was said, in the language the speaker used."
+          }
+        }
+      },
+      "description": "The words the item was asked in. Leave it out: agency writes the messages of the turn you call in, each with who said it and when, as they were said. Name it only for words standing in no message of that turn."
+    },
+    "queueName": {
+      "type": "string",
+      "description": "The queue it is filed in, unless the room's owning service answers a queue and scope of its own."
+    },
+    "repository": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The repository the work is in, by its internal name, so only that repository's worker takes it;\nleft out for host work, which is in no repository. One change that reaches two or more repositories is one\nitem: its repository the one it runs in, an umbrella where it has no home of its own, and its label\n`repositories` naming every repository it reaches, comma-separated."
+    },
+    "priority": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "assigneeName": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The worker it is to go to, where it names one; the repository's name where `repository` names one."
+    },
+    "requesterName": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Who asked for it."
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Labels of the filer's own, each a string."
+    }
+  }
+}

@@ -15,6 +15,10 @@ file_guard_seconds = 300
 # The tests make their own scratch databases on the server, so no template is named.
 [test.database]
 
+[tools]
+# The pipeline's own tools, each checked by the command its tool.toml names.
+dir = "tools"
+
 [check]
 quick = ["layout", "dependencies", "cargo-profile", "shared-versions", "personal-data", "language"]
 language_ledger = "docs/language-ledger.json"
@@ -46,7 +50,7 @@ base_libraries = [
 repository = "bmo-chat"
 
 [build]
-binaries = ["bmo-pipeline"]
+binaries = ["bmo-pipeline", "jobs-tool"]
 
 # The program's deploy tree. It reads agency's settings, env/agency.env under the data root, for agency's control
 # port and token, and its own port from its unit.
@@ -55,3 +59,21 @@ root = "~/.local/share/bmo-pipeline"
 link = "deploy"
 data_root = "~/.local/share/bmo/data"
 units = ["deploy/*.service"]
+
+# The job tool is placed in its folder's .placed/, the folder the tool host reads (agency's docs/tools.md, 「A
+# tool's folder」). Its namespace, capability and registration are agency's, since the registry lets no service
+# replace another's (docs/tools.md, 「The job tools on a node」).
+[[deploy.step]]
+id = "place-jobs"
+phase = "before-flip"
+command = '''
+set -eu
+rm -rf tools/jobs/.placed
+mkdir -p tools/jobs/.placed
+cp bin/jobs-tool tools/jobs/tool.toml tools/jobs/file_item.json tools/jobs/rewrite_item.json tools/jobs/stop_job.json tools/jobs/move_job.json tools/jobs/review_job.json tools/jobs/manual.md tools/jobs/.placed/
+bmo-pocket put tools/jobs/.placed --placed --service agency --allow jobs.file
+'''
+
+# What a release packed as an artifact keeps (the testbed's docs/artifacts.md): what every artifact keeps holds the
+# program and its tool.
+[artifact]

@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jobId",
+    "action"
+  ],
+  "properties": {
+    "jobId": {
+      "type": "integer",
+      "description": "The job under review, as its review instruction names it."
+    },
+    "action": {
+      "type": "string",
+      "description": "`ask` puts a question to the worker on the check due; `correct` hands the job the exact sentences\nof the product to put in word for word, a correction and no sending back; `reject` sends the work back with\nwhy and what is to be done; `pass` passes the check due; `escalate` puts the work to the owner, refused until\nthe work was sent back as often as the review's ceiling."
+    },
+    "report": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "For `pass` only: the worker's report written again in the language the brief names, where its wording\nneeded mending. It stands beside the worker's own words, which are never overwritten, and is what a person is\nshown."
+    },
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The question, the reason and the rework, what the check found, or what the owner is asked and why."
+    }
+  }
+}

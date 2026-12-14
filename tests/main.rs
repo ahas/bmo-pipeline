@@ -1,5 +1,5 @@
-//! The job pipeline's test harness: the program's own checks, and every test that stands the pipeline above agency's
-//! service, or starts the server program with it. `support` is what they share.
+//! The job pipeline's test harness: the program's own checks, its tool's, and every test that stands the pipeline
+//! above agency's service, or starts the server program with it. `support` is what they share.
 
 mod support;
 
@@ -8,6 +8,7 @@ mod piped;
 mod integration;
 mod program;
 mod server;
+mod tools;
 
 /// Agency's repository, checked out beside this one, where the programs a test stands find the prompts and the
 /// documents.

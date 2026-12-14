@@ -562,19 +562,23 @@ dependencies = [
  "herdr",
  "http-body-util",
  "indexmap",
+ "jobs-tool",
  "libc",
  "node-link",
  "policy",
  "procfs",
  "reqwest",
  "rmcp",
+ "schemars",
  "sea-orm",
  "serde_json",
  "sha2",
+ "shlex",
  "sqlx",
  "store",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
  "tool-call",
 ]
 
@@ -2015,6 +2019,17 @@ checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jobs-tool"
+version = "0.0.0"
+dependencies = [
+ "bmo-agency-client",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tool-call",
 ]
 
 [[package]]

@@ -1,7 +1,8 @@
-# The workspace: the pipeline's crate under `crates/` and the program's package at the root. The crates of agency the
-# pipeline is built from are read by path from agency's repository checked out beside this one.
+# The workspace: the pipeline's crate under `crates/`, the tool it provides under `tools/` and the program's package
+# at the root. The crates of agency the pipeline is built from are read by path from agency's repository checked
+# out beside this one.
 [workspace]
-members = ["crates/jobs"]
+members = ["crates/jobs", "tools/jobs"]
 resolver = "3"
 
 [workspace.package]
@@ -27,15 +28,18 @@ libc = "0.2.177"
 procfs = { version = "0.18.0", default-features = false }
 reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
 rmcp = { version = "3.5.0", default-features = false, features = ["server", "transport-io"] }
+schemars = "1.0.4"
 sea-orm = { version = "1.1.17", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres"] }
 serde = { version = "1.0.219", features = ["derive"] }
 # The OpenAPI document keeps its keys in the order the code writes them.
 serde_json = { version = "1.0.138", features = ["preserve_order"] }
 sha2 = "0.10.9"
+shlex = "2.0.1"
 sqlx = { version = "0.8.6", default-features = false, features = ["any", "postgres", "runtime-tokio"] }
 sse-stream = "0.2.6"
 tempfile = "3.20.0"
 tokio = { version = "1.53.3", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+toml = { version = "0.8.23", default-features = false, features = ["parse"] }
 url = "2.5.8"
 
 [package]
@@ -148,17 +152,21 @@ harness-providers = { path = "../agency/crates/harness-providers" }
 herdr = { path = "../agency/crates/herdr" }
 http-body-util.workspace = true
 indexmap.workspace = true
+jobs-tool = { path = "tools/jobs" }
 libc.workspace = true
 policy = { path = "../agency/crates/policy" }
 procfs.workspace = true
 reqwest.workspace = true
+schemars.workspace = true
 sea-orm.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+shlex.workspace = true
 sqlx.workspace = true
 store = { path = "../agency/crates/store" }
 tempfile.workspace = true
 tool-call = { path = "../agency/crates/tool-call" }
+toml.workspace = true
 
 [profile.dev]
 debug = "line-tables-only"

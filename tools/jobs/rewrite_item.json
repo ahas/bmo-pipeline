@@ -1,0 +1,70 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "itemId"
+  ],
+  "properties": {
+    "itemId": {
+      "type": "integer",
+      "description": "The item the further instruction is put on."
+    },
+    "goal": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What the work is now to reach, rewritten in the language the person who asked wrote in. It\nholds no step, no file name and no repository. Left out, the goal stands as it stood, and it is never cleared. A person it or the background names is named by their part in the work, such as the person who asked, never by a name only the room knows."
+    },
+    "background": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What stands around the work, rewritten; left out, the background stands as it stood, and it is\nnever cleared."
+    },
+    "found": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What was found of the work, rewritten as it now stands; left out, what stood stands."
+    },
+    "conversation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "speakerName",
+          "text"
+        ],
+        "properties": {
+          "messageId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The message the piece was copied from, where the room numbered it."
+          },
+          "speakerName": {
+            "type": "string",
+            "description": "Who said it."
+          },
+          "at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Epoch milliseconds; the moment it was said."
+          },
+          "text": {
+            "type": "string",
+            "description": "What was said, as it was said, in the language the speaker used."
+          }
+        }
+      },
+      "description": "The words this instruction was said in, which stand BEHIND the conversation that stood. Leave\nit out: agency adds the messages of the turn you call in, each with who said it and when, as they were said."
+    }
+  }
+}

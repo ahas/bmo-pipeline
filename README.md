@@ -7,9 +7,10 @@ its own, which agency sends their callers to (agency's docs/api.md, 「The contr
 | Folder | What it holds |
 |---|---|
 | `crates` | The pipeline's crate, `agency-jobs` |
+| `tools` | The job tools a supervisor on a node calls, placed by the pipeline's deployment |
 | `src` | The program |
 | `deploy` | The user unit a deployment links and restarts |
-| `tests` | The program's checks |
-| `docs` | The language ledger and the personal-data note the checks read |
+| `tests` | Every test: the program's, the tool's and the pipeline's above agency's server |
+| `docs` | How the program and its tool stand, the language ledger and the personal-data note the checks read |
 
 Build, check and deploy with the testbed: `bmo-testbed check`, `bmo-testbed deploy`.

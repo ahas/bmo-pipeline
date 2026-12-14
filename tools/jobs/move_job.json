@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "jobId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The job, where the move names it by its id."
+    },
+    "itemId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The item whose starting, running or reviewing job is moved, where the move names it by its item."
+    },
+    "stage": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The stage's key in the job's plan (`investigation`, `implementation` or `verification`); left out, the stage under way. The key of a stage the job has passed is refused."
+    },
+    "agent": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The agent the stage runs on from now, a key or a label of an agent of the stage's role. Name this or `model`."
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The model the stage runs on from now, on a free agent of the stage's role. Name this or `agent`."
+    }
+  }
+}

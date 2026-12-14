@@ -1,0 +1,57 @@
+# The supervisor's own filing, stopping, moving, reviewing and planning, for a supervisor whose program stands on a node,
+# which holds neither agency's address nor its token (docs/tools.md, 「The job tools on a node」). Each entry is
+# shown under the name the supervisor's own server gives it at home, and each call asks agency's server here for
+# the supervisor the session's record is held by.
+[tool]
+name = "jobs"
+protocol = 1
+language = "rust"
+build = 'cargo build --release -p jobs-tool && cp "$BMO_CARGO_TARGET/release/jobs-tool" "$BMO_TOOL_OUT/"'
+check = 'cargo test -p bmo-pipeline --test main tools::'
+run = ["jobs-tool"]
+
+[[entry]]
+namespace = "agency"
+name = "file_item"
+title = "File an item"
+description = "File an item in the job service from this turn, with this turn's own messages as the item's conversation: an item the owner asked for opens at once, any other is a draft until it is approved. In a room whose owning service answers a queue of its own, the item goes to that queue and scope, whatever `queueName` names."
+input = "file_item.json"
+manual = "manual.md"
+capabilities = ["jobs.file"]
+
+[[entry]]
+namespace = "agency"
+name = "rewrite_item"
+title = "Put a further instruction on an item"
+description = "Put a further instruction on an item filed already: rewrite its background and goal, and add this turn's messages to its conversation."
+input = "rewrite_item.json"
+manual = "manual.md"
+capabilities = ["jobs.file"]
+
+[[entry]]
+namespace = "agency"
+name = "stop_job"
+title = "Stop a job"
+description = "Stop a starting, running or reviewing job, by its id or its item, with a short reason that becomes its report."
+input = "stop_job.json"
+manual = "manual.md"
+capabilities = ["jobs.file"]
+hints = { destructive = true }
+
+[[entry]]
+namespace = "agency"
+name = "move_job"
+title = "Move a job's stage to another seat"
+description = "Change the seat one stage of a starting, running or reviewing job runs on, by the job's id or its item, to one agent or one model of that stage's role; a stage under way goes on at the new seat from its turn's handoff, with no new investigation."
+input = "move_job.json"
+manual = "manual.md"
+capabilities = ["jobs.file"]
+
+[[entry]]
+namespace = "agency"
+name = "review_job"
+title = "Review a job"
+description = "Answer the check due on a job's report under review: ask the worker, send the work back, pass it, or put it to the owner."
+input = "review_job.json"
+manual = "manual.md"
+capabilities = ["jobs.file"]
