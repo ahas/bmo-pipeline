@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 bmo-agency-client = { path = "../agency/crates/client" }
+bmo-secret-shapes = { path = "../../base/chat/secret-shapes" }
 credential = { path = "../agency/crates/credential" }
 axum = { version = "0.8.9", features = ["macros", "multipart", "ws"] }
 base64 = "0.22.1"
@@ -20,13 +21,20 @@ bmo-job-client = { path = "../job/crates/client" }
 chrono = { version = "0.4.41", default-features = false, features = ["std"] }
 clap = { version = "4.5.40", features = ["derive", "env", "string"] }
 futures-util = "0.3.34"
+http-body-util = "0.1.3"
+indexmap = { version = "2.14.2", features = ["serde"] }
+libc = "0.2.177"
+procfs = { version = "0.18.0", default-features = false }
 reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
+rmcp = { version = "3.5.0", default-features = false, features = ["server", "transport-io"] }
 sea-orm = { version = "1.1.17", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres"] }
 serde = { version = "1.0.219", features = ["derive"] }
 # The OpenAPI document keeps its keys in the order the code writes them.
 serde_json = { version = "1.0.138", features = ["preserve_order"] }
 sha2 = "0.10.9"
+sqlx = { version = "0.8.6", default-features = false, features = ["any", "postgres", "runtime-tokio"] }
 sse-stream = "0.2.6"
+tempfile = "3.20.0"
 tokio = { version = "1.53.3", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 url = "2.5.8"
 
@@ -39,6 +47,14 @@ license.workspace = true
 publish = false
 autotests = false
 
+# The package's library is empty. It stands so the test target's dev-dependency on this package can turn on
+# `test-binaries`: Cargo turns a feature on through a dependency only where the package depended on has a
+# library.
+[lib]
+path = "tests/package.rs"
+doc = false
+test = false
+
 [[bin]]
 name = "bmo-pipeline"
 path = "src/main.rs"
@@ -49,9 +65,100 @@ doctest = false
 name = "main"
 path = "tests/main.rs"
 
+# The binaries the tests start beside the program's own, each compiled from its crate's entry point in agency's
+# repository under a name of its own; the server is the one with the pipeline in it. They need `test-binaries`,
+# which only the test target's dev-dependency turns on, so a build for a release builds none of them.
+[features]
+test-binaries = [
+  "dep:agency-server",
+  "dep:agent-host",
+  "dep:bmo-agency-client",
+  "dep:clap",
+  "dep:harness-providers",
+  "dep:libc",
+  "dep:node-link",
+  "dep:rmcp",
+]
+
+[[bin]]
+name = "test-agency-server"
+path = "tests/programs/agency-server.rs"
+required-features = ["test-binaries"]
+test = false
+doc = false
+
+[[bin]]
+name = "test-bmo-agency"
+path = "../agency/crates/server/src/bin/bmo-agency.rs"
+required-features = ["test-binaries"]
+test = false
+doc = false
+
+[[bin]]
+name = "test-agent-host"
+path = "../agency/crates/agent-host/src/main.rs"
+required-features = ["test-binaries"]
+test = false
+doc = false
+
+[[bin]]
+name = "test-pane-head"
+path = "../agency/crates/pane-head/src/main.rs"
+required-features = ["test-binaries"]
+test = false
+doc = false
+
+[[bin]]
+name = "test-node-link"
+path = "../agency/crates/node-link/src/main.rs"
+required-features = ["test-binaries"]
+test = false
+doc = false
+
 [dependencies]
 agency-jobs = { path = "crates/jobs" }
 tokio.workspace = true
+# What the test binaries are compiled against, present only where `test-binaries` is on.
+agency-server = { path = "../agency/crates/server", optional = true }
+agent-host = { path = "../agency/crates/agent-host", optional = true }
+bmo-agency-client = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+harness-providers = { path = "../agency/crates/harness-providers", optional = true }
+libc = { workspace = true, optional = true }
+node-link = { path = "../agency/crates/node-link", optional = true }
+rmcp = { workspace = true, optional = true }
+
+[dev-dependencies]
+bmo-pipeline = { path = ".", features = ["test-binaries"] }
+agency-server = { path = "../agency/crates/server" }
+agent-host = { path = "../agency/crates/agent-host" }
+agent-session = { path = "../agency/crates/agent-session" }
+axum.workspace = true
+bmo-agency-client.workspace = true
+bmo-gate-client.workspace = true
+bmo-job-client.workspace = true
+bmo-secret-shapes.workspace = true
+cache-siren = { path = "../agency/crates/cache-siren" }
+chrono = { workspace = true, features = ["clock"] }
+credential.workspace = true
+deepseek-top-up-tool = { path = "../agency/tools/deepseek_top_up" }
+futures-util.workspace = true
+harness-machine = { path = "../agency/crates/harness-machine" }
+harness-providers = { path = "../agency/crates/harness-providers" }
+herdr = { path = "../agency/crates/herdr" }
+http-body-util.workspace = true
+indexmap.workspace = true
+libc.workspace = true
+policy = { path = "../agency/crates/policy" }
+procfs.workspace = true
+reqwest.workspace = true
+sea-orm.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+store = { path = "../agency/crates/store" }
+tempfile.workspace = true
+tool-call = { path = "../agency/crates/tool-call" }
 
 [profile.dev]
 debug = "line-tables-only"

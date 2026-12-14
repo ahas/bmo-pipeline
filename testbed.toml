@@ -7,23 +7,38 @@ upstreams = ["agency"]
 
 [test]
 languages = ["cargo"]
+# The root package's harness holds every job test, several of which run a server against the test database; as one
+# unit it needs more than the testbed's default guard (the testbed's docs/suite.md, 「The guards」).
+guard_seconds = 600
+file_guard_seconds = 300
+
+# The tests make their own scratch databases on the server, so no template is named.
+[test.database]
 
 [check]
 quick = ["layout", "dependencies", "cargo-profile", "shared-versions", "personal-data", "language"]
 language_ledger = "docs/language-ledger.json"
 personal_data_allowed = ["dev@ahas.io"]
-# The crates of agency's repository the pipeline is built from, and the services' published clients.
+# The crates of agency's repository the pipeline and its tests are built from, the services' published clients and
+# a base library.
 base_libraries = [
   "agency-server",
+  "agent-host",
   "agent-session",
   "bmo-agency-client",
   "bmo-gate-client",
   "bmo-job-client",
+  "bmo-secret-shapes",
+  "cache-siren",
   "credential",
+  "deepseek-top-up-tool",
   "harness-machine",
+  "harness-providers",
   "herdr",
+  "node-link",
   "policy",
   "store",
+  "tool-call",
 ]
 
 # The repository whose root holds the shared versions the manifests and the lock hold to.

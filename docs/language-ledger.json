@@ -1,1 +1,5 @@
-{}
+{
+  "tests/server/control/preamble.rs": 3,
+  "tests/server/job_words.rs": 2,
+  "tests/server/watches/job_events.rs": 4
+}

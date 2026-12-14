@@ -1,0 +1,392 @@
+//! Where items stand, answered for a screen (docs/api.md, 「item states」): the items a call names, each once and in
+//! the order it named them, refused where it names nothing it can answer, and one read joining the job service's
+//! items, agency's own job of each and the plan's mark into the rows a screen shows.
+
+use agency_jobs::control::item_states::named;
+use agency_jobs::item_states;
+use agency_server::now_ms;
+use serde_json::{Value, json};
+
+use crate::support::rows::{repository, seats};
+use crate::support::{grounds, peers, scratch::Scratch};
+
+/// The `ids` each read of items the stand-in heard, in the order they were asked for.
+fn asked_of(peers: &peers::Peers) -> Vec<Vec<i64>> {
+  peers
+    .lock()
+    .unwrap()
+    .calls
+    .iter()
+    .filter(|heard| heard.path == "/items")
+    .map(|heard| {
+      heard
+        .query
+        .replace("%2C", ",")
+        .split('&')
+        .find_map(|part| part.strip_prefix("ids="))
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|id| id.parse().ok())
+        .collect()
+    })
+    .collect()
+}
+
+/// The stand-in's item, with a record of closes standing at the phases named.
+fn held_item(id: i64, state: &str, closes: &[(&str, &str)]) -> Value {
+  let record: Vec<Value> = closes
+    .iter()
+    .map(|(name, phase)| json!({ "repository": name, "phase": phase, "commit": format!("{id}-{name}") }))
+    .collect();
+
+  peers::item(
+    id,
+    state,
+    json!({ "closeRecord": record, "assigneeName": "bmo-agency", "changedAt": now_ms() }),
+  )
+}
+
+/// The job of an item under way, running a plan of `stages` and standing at `stage`.
+async fn going(scratch: &Scratch, job: i64, item: i64, stages: &[&str], stage: i64) {
+  let now = now_ms();
+
+  repository(scratch.db(), "bmo-agency", "/checkouts/bmo-agency", &[]).await;
+  scratch
+    .run(
+      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+           "changed_at")
+         VALUES ($1, $2, 'harness', 'bmo-agency', 'running', $3, $3)"#,
+      vec![job.into(), item.into(), now.into()],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "review_stages", "review_stage")
+         VALUES ($1, $2, 0, 'harness', $1, 'bmo-agency', 'running', $3, 'work', $4, $5)"#,
+      vec![
+        job.into(),
+        item.into(),
+        now.into(),
+        serde_json::to_string(stages).unwrap().into(),
+        stage.into(),
+      ],
+    )
+    .await;
+}
+
+#[test]
+fn every_item_named_is_answered_once_in_the_order_named() {
+  assert_eq!(named(Some("3,1,3")).unwrap(), vec![3, 1]);
+  assert_eq!(named(Some(" 8 , 9 ")).unwrap(), vec![8, 9]);
+}
+
+#[test]
+fn a_call_naming_nothing_to_answer_is_refused_with_what_it_lacks() {
+  for unsaid in [None, Some(""), Some(" , ")] {
+    let refused = named(unsaid).unwrap_err();
+
+    assert_eq!(
+      (refused.status.as_u16(), refused.code()),
+      (400, "item-ids-unsaid".to_owned()),
+      "a call naming no item is refused: {unsaid:?}"
+    );
+  }
+
+  for not_a_number in ["nine", "7,none", "0", "-3"] {
+    let refused = named(Some(not_a_number)).unwrap_err();
+
+    assert_eq!(
+      (refused.status.as_u16(), refused.code()),
+      (400, "item-ids-not-numbers".to_owned()),
+      "a name that is no item's number is refused: {not_a_number}"
+    );
+  }
+
+  let most: Vec<String> = (1..=501).map(|id| id.to_string()).collect();
+  let refused = named(Some(&most.join(","))).unwrap_err();
+
+  assert_eq!((refused.status.as_u16(), refused.code()), (400, "too-many-items".to_owned()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_read_joins_the_item_and_its_job() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  // One item in the queue with nothing of it going, one whose close merged a commit that waits for its
+  // deployment, one whose job has come to the stage of its plan that works on the live system, and one ended.
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(1, held_item(1, "open", &[]));
+    held.items.insert(2, held_item(2, "leased", &[("bmo-agency", "waiting-batch")]));
+    held.items.insert(3, held_item(3, "leased", &[]));
+    held.items.insert(4, held_item(4, "done", &[]));
+  }
+
+  going(&scratch, 90, 3, &["Investigate", "Implement", "Verify"], 2).await;
+
+  let answer = item_states::read(&ground, &[3, 2, 1, 4, 77]).await;
+  let rows = answer["items"].as_array().expect("every item named is answered");
+
+  assert_eq!(rows.len(), 5, "an item the job service does not answer is answered too");
+  assert!(answer["readAt"].as_i64().is_some(), "the read says the moment it was made");
+
+  let codes: Vec<&str> = rows.iter().map(|row| row["state"].as_str().unwrap()).collect();
+
+  assert_eq!(codes, ["working", "awaiting-deploy", "waiting", "done", "unread"]);
+  assert_eq!(rows[0]["item"], Value::from(3));
+  assert_eq!(
+    (rows[0]["job"].as_i64(), rows[0]["stage"].as_i64(), rows[0]["stages"].as_i64()),
+    (Some(90), Some(2), Some(3)),
+    "the row names the job under way and where its plan stands"
+  );
+  assert_eq!(
+    (rows[1]["repository"].as_str(), rows[1]["commit"].as_str()),
+    (Some("bmo-agency"), Some("2-bmo-agency")),
+    "the waiting commit is named, so the row can say what it waits for"
+  );
+  assert_eq!(rows[2]["waitingCommits"].as_array().unwrap().len(), 0);
+  assert_eq!(rows[4]["state"], "unread");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_carried_by_another_is_answered_once_its_carrier_has_ended() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  {
+    let mut held = peers.lock().unwrap();
+    let mut carried = held_item(10, "merged", &[]);
+
+    carried["mergedInto"] = 11.into();
+    held.items.insert(10, carried);
+    held.items.insert(11, held_item(11, "leased", &[]));
+  }
+
+  let going = item_states::read(&ground, &[10]).await;
+
+  assert_eq!(going["items"][0]["state"], "merged", "its work goes on in the item that carries it");
+
+  // The carrier ending is what ends the carried item's work, and the carrier was not asked for: the read reaches
+  // it itself.
+  peers.lock().unwrap().items.get_mut(&11).unwrap()["state"] = "done".into();
+
+  let ended = item_states::read(&ground, &[10]).await;
+
+  assert_eq!(ended["items"][0]["state"], "done");
+}
+
+// What an item was set to wait on is answered part by part, so a screen says what the wait names without reading
+// the label itself: each part's form, the value of that form, its own words and whether it has come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_item_says_each_thing_it_waits_for_and_whether_it_has_come() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  let now = now_ms();
+  let (past, later) = (now - 60_000, now + 600_000);
+
+  seats(scratch.db(), "coder", &[("road-a", "model-a")]).await;
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(
+      1,
+      peers::item(
+        1,
+        "open",
+        json!({ "changedAt": now, "labels": {
+          "waiting-for": format!("#2, #3:deploy, @coder-01, seven-ish, {past}, {later}"),
+          "waiting-why": "the change before this one goes live",
+        } }),
+      ),
+    );
+    held
+      .items
+      .insert(4, peers::item(4, "open", json!({ "labels": { "waiting-for": "#2" } })));
+    // The one item has ended; the one whose going live is waited for merged and still waits for its deployment.
+    held.items.insert(2, held_item(2, "done", &[]));
+    held.items.insert(3, held_item(3, "merged", &[("bmo-agency", "waiting-batch")]));
+  }
+
+  let answer = item_states::read(&ground, &[1, 4]).await;
+
+  assert_eq!(
+    answer["items"][0]["wait"]["parts"],
+    json!([
+      { "kind": "item-end", "item": 2, "raw": "#2", "come": true },
+      { "kind": "item-deploy", "item": 3, "raw": "#3:deploy", "come": false },
+      { "kind": "seat", "seat": "coder-01", "raw": "@coder-01", "come": true },
+      { "kind": "unknown", "raw": "seven-ish", "come": Value::Null },
+      { "kind": "moment", "at": past, "raw": past.to_string(), "come": true },
+      { "kind": "moment", "at": later, "raw": later.to_string(), "come": false },
+    ]),
+    "every part stands in the order the label wrote it, with its form, its value, its own words and whether came"
+  );
+  assert_eq!(
+    (
+      answer["items"][0]["wait"]["named"].as_str(),
+      answer["items"][0]["wait"]["reason"].as_str(),
+    ),
+    (
+      Some(format!("#2, #3:deploy, @coder-01, seven-ish, {past}, {later}").as_str()),
+      Some("the change before this one goes live")
+    ),
+    "the orderer's own words are carried unchanged, beside the parts read of them"
+  );
+  assert_eq!(
+    answer["items"][1]["wait"]["parts"],
+    json!([{ "kind": "item-end", "item": 2, "raw": "#2", "come": true }]),
+    "the item waiting on the one already ended says it has come, and names no reason it was never given"
+  );
+  assert_eq!(
+    asked_of(&peers),
+    vec![vec![1, 4], vec![2, 3]],
+    "the page is read once, and everything its waits name comes in one further read, each named item once"
+  );
+
+  // The item two waits named is gone from the service: gone is the other way a wait has come, and both rows say
+  // it of their own parts.
+  peers.lock().unwrap().items.remove(&2);
+
+  let gone = item_states::read(&ground, &[1, 4]).await;
+
+  assert_eq!(gone["items"][0]["wait"]["parts"][0]["come"], Value::from(true));
+  assert_eq!(gone["items"][1]["wait"]["parts"][0]["come"], Value::from(true));
+}
+
+// A wait that names no thing says only what stands of it — a reason with no condition, or the words of a label
+// out of which no part is read — and costs no read of items beside the page's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_that_names_no_thing_says_only_what_stands_and_costs_no_further_read() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(
+      1,
+      peers::item(1, "open", json!({ "labels": { "waiting-why": "until the release is cut" } })),
+    );
+    held
+      .items
+      .insert(2, peers::item(2, "open", json!({ "labels": { "waiting-for": " , " } })));
+    held.items.insert(3, peers::item(3, "open", json!({})));
+  }
+
+  let answer = item_states::read(&ground, &[1, 2, 3]).await;
+
+  assert_eq!(
+    (
+      answer["items"][0]["wait"]["named"].clone(),
+      answer["items"][0]["wait"]["reason"].as_str(),
+      answer["items"][0]["wait"]["parts"].clone(),
+    ),
+    (Value::Null, Some("until the release is cut"), json!([])),
+    "a reason with nothing named answers no condition and the reason as it was written"
+  );
+  assert_eq!(
+    answer["items"][1]["wait"],
+    json!({ "named": " , ", "reason": Value::Null, "parts": [] }),
+    "a `waiting-for` label holding no part keeps the words it holds and answers no part of them"
+  );
+  assert_eq!(answer["items"][2]["wait"], Value::Null, "an item waiting on nothing answers no wait");
+  assert_eq!(asked_of(&peers), vec![vec![1, 2, 3]], "nothing was named, so nothing further was read");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_read_of_a_deployment_that_names_no_job_service() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_on(scratch.db().clone(), home.path());
+  let answer = item_states::read(&ground, &[5, 6]).await;
+  let codes: Vec<&str> = answer["items"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|row| row["state"].as_str().unwrap())
+    .collect();
+
+  assert_eq!(codes, ["unread", "unread"], "an answer reads nothing it cannot reach, and says so");
+}
+
+/// A job of an item that has ended, its end kept at `ended_at`, as agency's own row holds it.
+async fn ended(scratch: &Scratch, job: i64, item: i64, state: &str, ended_at: i64) {
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "ended_at")
+         VALUES ($1, $2, 0, 'harness', $1, 'bmo-agency', $3, $4, 'work', $5)"#,
+      vec![
+        job.into(),
+        item.into(),
+        state.to_owned().into(),
+        (ended_at - 1_000).into(),
+        ended_at.into(),
+      ],
+    )
+    .await;
+}
+
+// The reason an item in the queue with no job of it under way waits is answered beside its code: the words its
+// `wait-reason` label keeps as they stand, else the reason derived of its last ended job, and none where neither
+// holds one (docs/api.md, 「item states」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_item_answers_its_waiting_reason_from_its_label_or_its_last_ended_job() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  let now = now_ms();
+  {
+    let mut held = peers.lock().unwrap();
+    // The label stands: an item taken off a hold keeps the reason the console wrote when it did.
+    held
+      .items
+      .insert(1, peers::item(1, "open", json!({ "labels": { "wait-reason": "hold-released" } })));
+    // The lease stands with no job of it under way: an ended job's item, kept for its close.
+    held.items.insert(2, peers::item(2, "leased", json!({})));
+    // No label and a job that ended any other way: the item went back to the queue for a rerun.
+    held.items.insert(3, peers::item(3, "open", json!({})));
+    // No label and no job of it ever ended: a raised item waiting its turn in the queue.
+    held.items.insert(4, peers::item(4, "open", json!({})));
+  }
+
+  ended(&scratch, 90, 2, "ended", now).await;
+  ended(&scratch, 91, 3, "stopped", now).await;
+  // Of the many ends one item has had, the newest is the one the reason is read of.
+  ended(&scratch, 92, 2, "stopped", now - 20_000).await;
+  ended(&scratch, 93, 2, "ended", now - 10_000).await;
+
+  let answer = item_states::read(&ground, &[1, 2, 3, 4]).await;
+
+  assert_eq!(answer["items"][0]["state"], "waiting");
+  assert_eq!(
+    answer["items"][0]["waitReason"], "hold-released",
+    "the label's words stand as they were written, beside any job the read holds"
+  );
+  assert_eq!(answer["items"][1]["state"], "waiting");
+  assert_eq!(
+    answer["items"][1]["waitReason"], "close-wait",
+    "the reason derived of the last ended job"
+  );
+  assert_eq!(answer["items"][2]["state"], "waiting");
+  assert_eq!(
+    answer["items"][2]["waitReason"], "job-stopped",
+    "a job ended any other way stopped the item's run"
+  );
+  assert_eq!(answer["items"][3]["state"], "waiting");
+  assert_eq!(
+    answer["items"][3]["waitReason"],
+    Value::Null,
+    "an item no job of it ever ended says no reason"
+  );
+}

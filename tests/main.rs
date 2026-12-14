@@ -1,14 +1,24 @@
-//! The program's checks: it stands only where it is told the port its routes are answered on.
+//! The job pipeline's test harness: the program's own checks, and every test that stands the pipeline above agency's
+//! service, or starts the server program with it. `support` is what they share.
 
-use std::process::Command;
+mod support;
 
-#[test]
-fn the_program_refuses_to_start_without_the_port_of_its_routes() {
-  let out = Command::new(env!("CARGO_BIN_EXE_bmo-pipeline"))
-    .env_clear()
-    .output()
-    .expect("the program runs");
+mod piped;
 
-  assert!(!out.status.success());
-  assert!(String::from_utf8_lossy(&out.stderr).contains("--port"));
-}
+mod integration;
+mod program;
+mod server;
+
+/// Agency's repository, checked out beside this one, where the programs a test stands find the prompts and the
+/// documents.
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../agency");
+
+/// Every binary a test of this harness starts: its own name and the package's copy of it.
+const BINARIES: &[(&str, &str)] = &[
+  ("agency-server", env!("CARGO_BIN_EXE_test-agency-server")),
+  ("agency-pipeline", env!("CARGO_BIN_EXE_bmo-pipeline")),
+  ("bmo-agency", env!("CARGO_BIN_EXE_test-bmo-agency")),
+  ("agent-host", env!("CARGO_BIN_EXE_test-agent-host")),
+  ("pane-head", env!("CARGO_BIN_EXE_test-pane-head")),
+  ("node-link", env!("CARGO_BIN_EXE_test-node-link")),
+];
