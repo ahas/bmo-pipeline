@@ -990,12 +990,15 @@ async fn a_tool_that_fails_puts_its_stage_to_the_supervisor_with_why() {
     assert!(sessions.runs().is_empty(), "{name}: no turn goes out for a tool: {:?}", sessions.runs());
     assert_eq!(host.lock().unwrap().called.len(), 1);
 
-    let held = peers.lock().unwrap();
-    let entry = held.reviews[&(job + 40)]
-      .iter()
-      .rfind(|entry| entry["kind"] == "report")
-      .expect("the report is kept");
-    let body = entry["body"].as_str().unwrap_or_default();
+    let body = {
+      let held = peers.lock().unwrap();
+      let entry = held.reviews[&(job + 40)]
+        .iter()
+        .rfind(|entry| entry["kind"] == "report")
+        .expect("the report is kept");
+
+      entry["body"].as_str().unwrap_or_default().to_owned()
+    };
 
     assert!(body.contains(&format!("bmo/{name}")) && body.contains(why), "{name}: {body}");
 
