@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use agent_session::{JobMark, SessionId, Sessions, TurnEnd};
 use policy::fill_marks;
-use policy::job_review::{Condition, JOB_REVIEW, NodeKind, Pipeline};
+use policy::job_review::{Condition, JOB_REVIEW, Node, NodeKind, Pipeline};
 use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use store::{all, one, run};
 use tokio::sync::oneshot;
@@ -370,9 +370,10 @@ fn branch_turn<S: Sessions + 'static>(
   Box::pin(async move {
     let (id, key) = (mark.0, mark.1.clone());
     let turn = match opening(&ground, id, &key).await {
-      Ok(Some((branch, words))) => {
+      Ok(Some(Opened::Turn(branch, words))) => {
         work::launched_branch(&ground, sessions.clone(), id, &branch, &words).await
       }
+      Ok(Some(Opened::Tool(node))) => work::called_tool(&ground, id, Some(&key), &node).await,
       Ok(None) => Ok(None),
       Err(why) => {
         eprintln!("job {id}: its branch {key} was not sent out: {why}");
@@ -458,7 +459,7 @@ async fn let_off<S: Sessions + 'static>(ground: Arc<Ground>, sessions: Arc<S>, m
 
 // The branch at `key` and the words its turn opens on: the job's prompt, the head of its stage, the report of the
 // node before it and its step. None where it is no longer under way or already has a session.
-async fn opening(ground: &Ground, id: i64, key: &str) -> Result<Option<(Branch, String)>, String> {
+async fn opening(ground: &Ground, id: i64, key: &str) -> Result<Option<Opened>, String> {
   let mut standing = job_review::standing(&ground.db, id).await.map_err(|why| why.error)?;
   let waits = standing.state == "reviewing" && standing.waits.as_deref() == Some(WAIT_BRANCHES);
   let due = standing
@@ -485,19 +486,25 @@ async fn opening(ground: &Ground, id: i64, key: &str) -> Result<Option<(Branch, 
   Ok(Some(opened))
 }
 
-// The branch at `key` and the words a turn of it opens on.
-async fn words_of(
-  ground: &Ground,
-  id: i64,
-  standing: &mut Standing,
-  key: &str,
-) -> Result<(Branch, String), String> {
+// What a branch opens on: a turn, on the branch's seat and the words its turn opens on, or a tool the node calls.
+enum Opened {
+  Turn(Branch, String),
+  Tool(Node),
+}
+
+// The branch at `key` and what it opens on.
+async fn words_of(ground: &Ground, id: i64, standing: &mut Standing, key: &str) -> Result<Opened, String> {
   let pipeline = standing.pipeline();
   let count = standing.stages.len();
   let (Some(node), Some(stage)) = (pipeline.find(key), pipeline_graph::stage_of(&pipeline, key, count))
   else {
     return Err(format!("pipeline {} holds no stage for node {key}", pipeline.name));
   };
+
+  if node.kind == NodeKind::Tool {
+    return Ok(Opened::Tool(node.clone()));
+  }
+
   let report = report_before(ground, id, standing, &pipeline, key).await?;
   let content = job_review::handover_content(ground, id, standing, stage, count, &report).await?;
   let words = job_review::stage_words(ground, standing, stage, &content).await;
@@ -509,7 +516,7 @@ async fn words_of(
     agent,
   };
 
-  Ok((branch, words))
+  Ok(Opened::Turn(branch, words))
 }
 
 // The report the node at `key` of a branch goes on from: the fork node's, which the job's row keeps, for the head
@@ -578,7 +585,9 @@ async fn ended<S: Sessions + 'static>(
   let said = job_review::heard_said(&ground.db, id, &standing, Some(key)).await;
   let outcome = match (&said, node.kind) {
     (Said::Stands { .. }, NodeKind::Check) if answered => Outcome::Pass,
-    (Said::Stands { .. }, NodeKind::Work) if answered => Outcome::Done,
+    (Said::Stands { .. }, NodeKind::Work | NodeKind::Instruction | NodeKind::Tool) if answered => {
+      Outcome::Done
+    }
     _ => Outcome::Fail,
   };
 
@@ -586,7 +595,9 @@ async fn ended<S: Sessions + 'static>(
     // A check says nothing of its step where it does not pass the work, so only a work node is told as unsaid.
     let found = match &said {
       Said::Moved => vec![JOB_REVIEW.run_on_moved.clone()],
-      Said::Unsaid if node.kind == NodeKind::Work => vec![JOB_REVIEW.run_on_unsaid.clone()],
+      Said::Unsaid if matches!(node.kind, NodeKind::Work | NodeKind::Instruction) => {
+        vec![JOB_REVIEW.run_on_unsaid.clone()]
+      }
       _ => Vec::new(),
     };
     let words = job_review::told_with(&words, &found);
@@ -1044,7 +1055,10 @@ async fn follow(
       return Ok(None);
     }
 
-    let (_, words) = words_of(ground, id, standing, key).await?;
+    // A tool node runs no turn, so no session of its own is followed.
+    let Opened::Turn(_, words) = words_of(ground, id, standing, key).await? else {
+      return Ok(None);
+    };
 
     return Ok(Some(Followed::Session(here, session, words)));
   }

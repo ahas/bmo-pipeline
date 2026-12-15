@@ -1,12 +1,12 @@
 //! What the pipeline reads or asks of agency's process: the cancel of a run, a turn's mark, words offered to a
 //! working turn, the supply a job's turn was chosen and what each run's turn waits on. In agency's own process
 //! each is read there; a pipeline standing apart reaches the agency it stands beside over its routes
-//! (docs/api.md, 「executions」, 「turn marks and asides」, 「supply choices」 and 「turn waits」).
+//! (docs/api.md, 「executions」, 「turn marks and asides」, 「supply choices」, 「turn waits」 and 「tool calls」).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use agency_server::control::{Call, Refused};
+use agency_server::control::{Call, Refused, tool_calls};
 use agency_server::door::aside;
 use agency_server::door::turn::AsideOutcome;
 use agency_server::places::Ground;
@@ -16,8 +16,12 @@ use agency_server::turn_marks::{self, Mark};
 use agency_server::turn_waits::{HOLDING_COMMAND, HOLDING_WORK};
 use axum::http::StatusCode;
 use bmo_agency_client::{
-  AgencyClient, AsideAsk, AsideSaid, ClientFailure, ExecutionChange, SupplyChoice, TurnWait,
+  AgencyClient, AsideAsk, AsideSaid, ClientFailure, ExecutionChange, SupplyChoice, ToolCallAsk, ToolCalled,
+  TurnWait,
 };
+use policy::fill_marks;
+use policy::job_review::{JOB_REVIEW, NodeTool};
+use serde_json::Value;
 
 // Filled by the pipeline's own program alone.
 static APART: OnceLock<AgencyClient> = OnceLock::new();
@@ -234,6 +238,78 @@ pub async fn waits_told() -> TurnWaits {
 
     TurnWaits::default()
   })
+}
+
+/// Who a tool node's call is made for: the job's run, as the agent that ordered it and the role it holds, in the
+/// checkout it works in.
+pub struct ToolCaller<'a> {
+  pub agent: &'a str,
+  pub role: &'a str,
+  pub checkout: &'a str,
+  pub run: &'a str,
+}
+
+/// The tool a node names called with its arguments. Its report is what the tool wrote: the text of its content, else
+/// its structured content as JSON. Where the call was refused, did not answer or the tool says it failed, the report
+/// is the policy's `tool_failed` words, as the error.
+pub async fn call_tool(
+  ground: &Ground,
+  caller: &ToolCaller<'_>,
+  tool: &NodeTool,
+) -> Result<String, String> {
+  let named = format!("{}/{}", tool.namespace, tool.name);
+  let failed = |why: &str| fill_marks(&JOB_REVIEW.tool_failed, &[("tool", &named), ("why", why)]);
+  let input = match serde_json::to_value(&tool.input) {
+    Ok(Value::Object(input)) => input,
+    Ok(_) => return Err(failed("its input is not a table")),
+    Err(why) => return Err(failed(&format!("its input does not read: {why}"))),
+  };
+
+  for (empty, what) in [
+    (caller.agent.is_empty(), "the job has no supervisor that ordered it to call for"),
+    (caller.checkout.is_empty(), "the job's checkout names no directory"),
+  ] {
+    if empty {
+      return Err(failed(what));
+    }
+  }
+
+  let ask = ToolCallAsk {
+    agent: caller.agent.to_owned(),
+    role: caller.role.to_owned(),
+    checkout: caller.checkout.to_owned(),
+    run: caller.run.to_owned(),
+    namespace: tool.namespace.clone(),
+    name: tool.name.clone(),
+    input,
+  };
+  let called = match apart() {
+    Some(agency) => agency.create_tool_calls(&ask).await.map_err(|why| why.to_string()),
+    None => tool_calls::tool_called(ground, ask).await.map_err(|refused| refused.error),
+  };
+
+  match called {
+    Ok(called) => told(&called).map_err(|why| failed(&why)),
+    Err(why) => Err(failed(&why)),
+  }
+}
+
+// What a tool's result says: its text, else its structured content; the tool's own words where it says it failed.
+fn told(called: &ToolCalled) -> Result<String, String> {
+  let result = &called.result;
+  let text = result
+    .content
+    .iter()
+    .filter(|part| part["type"] == "text")
+    .filter_map(|part| part["text"].as_str())
+    .collect::<Vec<_>>()
+    .join("\n");
+  let said = match (&result.structured_content, text.is_empty()) {
+    (Some(content), true) => content.to_string(),
+    _ => text,
+  };
+
+  if result.is_error == Some(true) { Err(said) } else { Ok(said) }
 }
 
 // A call agency refused or did not answer, as the pipeline's own route answers it.

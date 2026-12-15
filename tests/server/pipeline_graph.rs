@@ -280,6 +280,17 @@ pub(super) fn forked() -> Pipeline {
   pipeline
 }
 
+// The fork graph whose second branch calls a tool in place of running a turn.
+pub(super) fn forked_with_tool() -> Pipeline {
+  let mut pipeline = forked();
+
+  pipeline.name = "Tool fork test".to_owned();
+  pipeline.node.retain(|node| node.key != REVIEW_B);
+  pipeline.node.push(tool(REVIEW_B));
+
+  pipeline
+}
+
 // The same, with the work node's branch going on to a second node before the join.
 fn forked_in_line() -> Pipeline {
   let mut pipeline = forked();

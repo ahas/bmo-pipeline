@@ -13,7 +13,7 @@ use agent_session::{
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use policy::job_handoff::JOB_HANDOFF;
-use policy::job_review::{JOB_REVIEW, Pipeline};
+use policy::job_review::{JOB_REVIEW, Node, NodeKind, Pipeline};
 use policy::resident_turn::RESIDENT_TURN;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value as DbValue};
 use serde_json::{Value, json};
@@ -5631,6 +5631,12 @@ pub async fn launched<S: Sessions + Send + Sync>(
   id: i64,
   turn: Option<crate::job_review::Turn>,
 ) -> Result<Option<Ended>, String> {
+  // A tool node runs no turn: its tool is called, with no seat or session settled, and what the tool wrote is the
+  // stage's report. A stage sent out again after a restart calls its tool again.
+  if let Some(node) = tool_node(ground, id).await? {
+    return called_tool(ground, id, None, &node).await;
+  }
+
   // A turn of the review runs on the seat of the stage it works; the stage's agent and road are settled before
   // the turn is carried (docs/repositories.md, 「An agent an item names」).
   if turn.is_some() {
@@ -5765,6 +5771,69 @@ pub async fn launched<S: Sessions + Send + Sync>(
     &mut carrier,
   )
   .await
+}
+
+// The tool node the job stands at, none where it stands at no stage or at a node that runs a turn.
+async fn tool_node(ground: &Ground, id: i64) -> Result<Option<Node>, String> {
+  let standing = crate::job_review::standing(&ground.db, id).await.map_err(|why| why.error)?;
+  let Some(stage) = standing.stage else { return Ok(None) };
+  let pipeline = standing.pipeline();
+
+  Ok(
+    pipeline_graph::node_at(&pipeline, stage, standing.stages.len())
+      .filter(|node| node.kind == NodeKind::Tool)
+      .cloned(),
+  )
+}
+
+/// The tool `node` names called for the job, in place of a turn: the end of the stage, or none where the job was
+/// called off. Its report is what the tool wrote, and the stage's word that its step is done is said for it. A tool
+/// that failed or was refused says no word, so its report, which names why, goes to the examiner as a step left
+/// unsaid. The node of a branch of a fork names its `branch`.
+pub(crate) async fn called_tool(
+  ground: &Ground,
+  id: i64,
+  branch: Option<&str>,
+  node: &Node,
+) -> Result<Option<Ended>, String> {
+  let Some(tool) = &node.tool else {
+    return Err(format!("job {id}: its node {} is a tool node naming no tool", node.key));
+  };
+
+  if stop_asked(ground, id).await {
+    return Ok(None);
+  }
+
+  let (member, _) = job(&ground.db, id).await.map_err(|why| why.error)?;
+  let orderer = orderer_of_job(ground, id).await?;
+  let role = role_of_job(ground, id).await?;
+  let run = match branch {
+    Some(key) => format!("job-{id}{}{key}", seats::BRANCH_KEY),
+    None => format!("job-{id}"),
+  };
+  let worker = member["workerName"].as_str().unwrap_or_default();
+  let checkout = agency_server::worker_session::records::checkout_path(&ground.db, worker)
+    .await
+    .map_err(|why| format!("job {id}: its checkout {worker} could not be read: {why}"))?
+    .unwrap_or_default();
+  let caller = crate::agency::ToolCaller {
+    agent: &orderer,
+    role: &role,
+    checkout: &checkout,
+    run: &run,
+  };
+  let report = match crate::agency::call_tool(ground, &caller, tool).await {
+    Ok(report) => match crate::job_review::say_done(ground, id, branch, Vec::new(), Vec::new(), None).await
+    {
+      Ok(_) => report,
+      Err(refused) => refused.error,
+    },
+    Err(report) => report,
+  };
+
+  println!("job {id}: its tool node {} called {}/{}", node.key, tool.namespace, tool.name);
+
+  Ok(Some(("ended".to_owned(), None, Some(report), None)))
 }
 
 /// One turn of a branch of a job's fork, opened on `words` in a new session: its end, or none where the job was

@@ -27,4 +27,5 @@ pub mod scratch;
 pub mod stand_in;
 pub mod standing;
 pub mod supply;
+pub mod tool_host;
 pub mod wording;

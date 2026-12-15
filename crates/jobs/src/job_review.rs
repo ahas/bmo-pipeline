@@ -689,6 +689,14 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
     }
   }
 
+  // A tool node whose tool failed says no word, and its report already names why: the examiner is handed that alone.
+  let calls_tool = pipeline_graph::node_at(&pipeline, stage, standing.stages.len())
+    .is_some_and(|node| node.kind == NodeKind::Tool);
+
+  if calls_tool && matches!(said, Said::Unsaid | Said::Blocked { .. }) {
+    return Ran::Short(Vec::new());
+  }
+
   let mut found = Vec::new();
 
   match said {

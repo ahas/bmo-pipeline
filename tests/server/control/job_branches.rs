@@ -20,12 +20,13 @@ use policy::job_review::{Condition, Edge, NodeAgent, Pipeline};
 use serde_json::{Value, json};
 
 use super::job_reviews::{call, checkout_of, front, ground_on_peers, running_at, seated};
-use crate::server::pipeline_graph::forked;
+use crate::server::pipeline_graph::{forked, forked_with_tool, with_tool_and_instruction};
 use crate::support::grounds::{deepseek_balance, seeded_with, standalone};
 use crate::support::peers::Peers;
 use crate::support::rows::{seats_of_no_owner, taking_work};
 use crate::support::scratch::Scratch;
 use crate::support::stand_in::StandIn;
+use crate::support::tool_host;
 
 // The nodes of the fork graph, in the order a job reaches them.
 const NODES: [&str; 6] =
@@ -143,8 +144,22 @@ async fn forking_with_peers(
   worker: &str,
   job: i64,
 ) -> (Arc<Ground>, Peers) {
+  forking_over(scratch, home, pipeline, worker, job, &[]).await
+}
+
+// The same, on a ground whose variables carry `more` too.
+async fn forking_over(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  pipeline: Pipeline,
+  worker: &str,
+  job: i64,
+  more: &[(&str, String)],
+) -> (Arc<Ground>, Peers) {
   standalone(&home.join("data"));
-  let (peers, vars) = crate::support::peers::stand().await;
+  let (peers, mut vars) = crate::support::peers::stand().await;
+
+  vars.extend(more.iter().map(|(name, value)| ((*name).to_owned(), value.clone())));
   let ground = Arc::new(seeded_with(scratch.db(), home, &vars).await);
 
   deepseek_balance(&ground, 5.0).await;
@@ -855,4 +870,247 @@ async fn a_restart_hands_on_a_join_left_behind_and_carries_a_stop_through() {
 
   assert_eq!(row(&scratch, 89).await["state"], "stopped");
   assert_eq!(sessions.runs().len(), 1, "a stopped job sends no branch out");
+}
+
+// A job on `worker` at the first stage of `pipeline`, whose ground reaches a tool host standing under `home`.
+async fn tooling(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  pipeline: Pipeline,
+  worker: &str,
+  job: i64,
+) -> (Arc<Ground>, Peers, std::sync::Arc<std::sync::Mutex<tool_host::Kept>>) {
+  let socket = home.join("mcp-host.sock");
+  let host = tool_host::stand(&socket);
+  let more = tool_host::vars(&socket);
+  let (ground, peers) = forking_over(scratch, home, pipeline, worker, job, &more).await;
+
+  (ground, peers, host)
+}
+
+// The tool the node `key` of `pipeline` calls, named `name`.
+fn calling(pipeline: &mut Pipeline, key: &str, name: &str) {
+  // Pipelines are installed by name for the whole process, so a graph that differs stands under a name of its own.
+  pipeline.name = format!("{} calling {name}", pipeline.name);
+
+  let node = pipeline.node.iter_mut().find(|node| node.key == key).unwrap();
+
+  node.tool.as_mut().unwrap().name = name.to_owned();
+}
+
+// A tool node between two others calls its tool with no turn and no seat, and what the tool wrote is the report the
+// instruction node after it opens on (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_node_calls_its_tool_and_the_instruction_after_it_is_handed_what_it_wrote() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, host) =
+    tooling(&scratch, home.path(), with_tool_and_instruction(), "worker-tm", 101).await;
+  let sessions = StandIn::holding();
+
+  seated(&scratch, 101).await;
+  say_done(&ground, 101, None, vec![], vec![], None).await.unwrap();
+
+  let handed = reported(&ground, 101, "Investigated: the finding.", None, true)
+    .await
+    .expect("the job goes on");
+
+  // The instruction stage's turn is held by the stand-in, so its carrying is left running and ended with the test.
+  let carrying = tokio::spawn(carried_on(ground.clone(), sessions.clone(), 101, handed));
+
+  let turns = sent(&sessions, 1).await;
+  let (run, words) = &turns[0];
+
+  assert_eq!(run, "job-101");
+  assert!(words.contains("formatted 3 files"), "the tool's report is handed on: {words}");
+
+  {
+    let kept = host.lock().unwrap();
+
+    assert_eq!(kept.called.len(), 1, "{:?}", kept.called);
+    assert_eq!(
+      (&kept.called[0]["namespace"], &kept.called[0]["name"], &kept.called[0]["input"]),
+      (&json!("bmo"), &json!("format"), &json!({}))
+    );
+    assert_eq!(kept.revoked, ["run-token"], "the session issued for the call is taken back");
+
+    let record = &kept.issued[0];
+
+    assert_eq!(
+      (
+        &record["holderName"],
+        &record["variables"]["BMO_RUN_NAME"],
+        &record["labels"]["checkout"]
+      ),
+      (&json!("harness"), &json!("job-101"), &json!("/checkouts/worker-tm")),
+      "the call is made for the supervisor that ordered the job, in the job's run and checkout: {record}"
+    );
+  }
+
+  assert_eq!(row(&scratch, 101).await["stage"], 3);
+
+  let held = peers.lock().unwrap();
+  let report = held.reviews[&141]
+    .iter()
+    .find(|entry| entry["kind"] == "report" && entry["stage"] == 2)
+    .expect("the tool's report stands under its stage");
+
+  assert_eq!(report["body"], "formatted 3 files");
+  carrying.abort();
+}
+
+// A tool that fails, says it failed or is refused ends its stage with no word said, and its report, which names why,
+// goes to the supervisor to examine; no turn goes out for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_fails_puts_its_stage_to_the_supervisor_with_why() {
+  for (job, name, why) in [(102, "broken", "disk full"), (103, "refused", "may not call it")] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut pipeline = with_tool_and_instruction();
+
+    calling(&mut pipeline, "tool", name);
+
+    let (ground, peers, host) =
+      tooling(&scratch, home.path(), pipeline, &format!("worker-tf{job}"), job).await;
+    let sessions = StandIn::holding();
+
+    seated(&scratch, job).await;
+    say_done(&ground, job, None, vec![], vec![], None).await.unwrap();
+
+    let handed = reported(&ground, job, "Investigated: the finding.", None, true)
+      .await
+      .expect("the job goes on");
+
+    carried_on(ground.clone(), sessions.clone(), job, handed).await;
+    reviewing(&scratch, job).await;
+
+    let at = row(&scratch, job).await;
+
+    assert_eq!([&at["state"], &at["stage"]], [&json!("reviewing"), &json!(2)], "{name}: {at}");
+    assert!(sessions.runs().is_empty(), "{name}: no turn goes out for a tool: {:?}", sessions.runs());
+    assert_eq!(host.lock().unwrap().called.len(), 1);
+
+    let held = peers.lock().unwrap();
+    let entry = held.reviews[&(job + 40)]
+      .iter()
+      .rfind(|entry| entry["kind"] == "report")
+      .expect("the report is kept");
+    let body = entry["body"].as_str().unwrap_or_default();
+
+    assert!(body.contains(&format!("bmo/{name}")) && body.contains(why), "{name}: {body}");
+
+    let words = scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "review_words" LIKE '%' || $2 || '%'"#,
+        vec![job.into(), policy::job_review::JOB_REVIEW.run_on_unsaid.trim().to_owned().into()],
+      )
+      .await;
+
+    assert_eq!(words, 0, "{name}: the report already names why, so no unsaid step is told with it");
+  }
+}
+
+// Waits until the job stands under review.
+async fn reviewing(scratch: &Scratch, job: i64) {
+  for _ in 0..600 {
+    if row(scratch, job).await["state"] == "reviewing" {
+      return;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  panic!("job {job} never stood under review: {}", row(scratch, job).await);
+}
+
+// A tool node of a fork calls its tool beside the turn of the other branch, and the join hands both reports on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_node_in_a_fork_calls_its_tool_beside_the_other_branch() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, host) = tooling(&scratch, home.path(), forked_with_tool(), "worker-tb", 104).await;
+  let sessions = StandIn::holding();
+
+  seated(&scratch, 104).await;
+  forked_out(&ground, &sessions, 104).await;
+
+  // Only the other branch is a turn; the tool's branch ended with the call.
+  let turns = sent(&sessions, 1).await;
+
+  assert_eq!(turns[0].0, "job-104-branch-review_a");
+  done(&scratch, 104, "review_b").await;
+  assert_eq!(host.lock().unwrap().called.len(), 1);
+
+  finish(&ground, &sessions, 104, "review_a", "A found nothing wrong.").await;
+
+  let turns = sent(&sessions, 2).await;
+  let (run, words) = &turns[1];
+
+  assert_eq!(run, "job-104");
+
+  for report in ["A found nothing wrong.", "formatted 3 files"] {
+    assert!(words.contains(report), "{report} is not handed on: {words}");
+  }
+}
+
+// A branch whose tool failed has failed: the job's own turn is not sent, and the supervisor is asked with its report.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_node_of_a_fork_whose_tool_failed_fails_its_branch() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let mut pipeline = forked_with_tool();
+
+  calling(&mut pipeline, "review_b", "broken");
+
+  let (ground, _peers, _host) = tooling(&scratch, home.path(), pipeline, "worker-tx", 105).await;
+  let sessions = StandIn::holding();
+
+  seated(&scratch, 105).await;
+  forked_out(&ground, &sessions, 105).await;
+  asked(&scratch, 105).await;
+
+  let at = row(&scratch, 105).await;
+
+  assert_eq!(at["nodes"]["review_a"]["state"], "waiting", "the other branch is stopped: {at}");
+  assert!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 105 AND "review_words" LIKE '%disk full%'"#,
+        vec![],
+      )
+      .await
+      == 1,
+    "{at}"
+  );
+}
+
+// A job restarted at a tool node's stage calls its tool again: the stage had no turn to carry on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_calls_the_tool_of_the_stage_the_job_stood_at_again() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let mut pipeline = with_tool_and_instruction();
+
+  pipeline.name = "Tool restart test".to_owned();
+
+  let (ground, _peers, host) = tooling(&scratch, home.path(), pipeline.clone(), "worker-tr", 106).await;
+  let sessions = StandIn::holding();
+  let nodes = Progress::from_stage(&pipeline, Some(2), steps(&pipeline, &[]).len()).unwrap();
+
+  seated(&scratch, 106).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = 2, "review_nodes" = $2, "turn_words" = 'The words the stage went out on.'
+         WHERE "id" = $1"#,
+      vec![106.into(), serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+
+  assert_eq!(agency_jobs::control::work::resume_launches(&ground, Some(sessions.clone())).await, 1);
+
+  let turns = sent(&sessions, 1).await;
+
+  assert_eq!(turns[0].0, "job-106");
+  assert!(turns[0].1.contains("formatted 3 files"), "{}", turns[0].1);
+  assert_eq!(host.lock().unwrap().called.len(), 1, "the tool was called once, by the launch");
 }
