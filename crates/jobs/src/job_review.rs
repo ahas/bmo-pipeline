@@ -23,7 +23,7 @@ use agency_server::notice_settings::orderer_examines;
 
 use crate::control::work::{SPENT_ADDED, carry_review_turn, job, publish, written_end};
 use crate::job_review_moves as moves;
-use crate::pipeline_graph;
+use crate::pipeline_graph::{self, Next, Outcome, Progress};
 use crate::sessions::{self, JobSessions};
 use agency_server::control::{Call, Refused, Route, answer};
 use agency_server::outbox;
@@ -79,6 +79,8 @@ struct Standing {
   state: String,
   stages: Vec<String>,
   stage: Option<i64>,
+  /// Where each node of the job's pipeline stands, as the row keeps it; read through `nodes_in`.
+  nodes: Option<Progress>,
   round: i64,
   check: Option<String>,
   rejections: i64,
@@ -107,10 +109,26 @@ struct Standing {
   live_checks: BTreeMap<i64, Vec<String>>,
 }
 
-const STANDING: &str = r#"SELECT "item_id", "worker_name", "state", "review_stages", "review_stage", "review_round",
-  "review_check", "rejections", "review_question", "review_parked", "review_words", "review_session",
-  "review_turn", "review_waits", "assignment_id", "prompt", "review_parts", "review_finding", "resumed_from",
-  "review_live_checks"
+impl Standing {
+  // Where the job's nodes stand in a plan of `count` stages; none for a job that keeps no plan.
+  fn nodes_in(&self, count: usize) -> Option<Progress> {
+    Progress::of_row(&JOB_REVIEW.pipeline, self.nodes.clone(), self.stage, count)
+  }
+
+  // What `review_nodes` is written with beside the stage and the plan this standing holds.
+  fn kept_nodes(&self) -> Option<String> {
+    self.nodes_in(self.stages.len()).map(|nodes| written_nodes(&nodes))
+  }
+}
+
+fn written_nodes(nodes: &Progress) -> String {
+  serde_json::to_string(nodes).unwrap_or_default()
+}
+
+const STANDING: &str = r#"SELECT "item_id", "worker_name", "state", "review_stages", "review_stage",
+  "review_nodes", "review_round", "review_check", "rejections", "review_question", "review_parked",
+  "review_words", "review_session", "review_turn", "review_waits", "assignment_id", "prompt", "review_parts",
+  "review_finding", "resumed_from", "review_live_checks"
   FROM "jobs" WHERE "id" = $1"#;
 
 async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standing, Refused> {
@@ -128,6 +146,11 @@ async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standing, Refused>
     .transpose()?;
   let parts = kept(text("review_parts"), "review_parts").map_err(fail)?;
   let live_checks = kept(text("review_live_checks"), "review_live_checks").map_err(fail)?;
+  let nodes = text("review_nodes")
+    .map(|text| {
+      serde_json::from_str(&text).map_err(|why| fail(format!("its review_nodes could not be read: {why}")))
+    })
+    .transpose()?;
 
   Ok(Standing {
     item: row.try_get("", "item_id")?,
@@ -135,6 +158,7 @@ async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standing, Refused>
     state: row.try_get("", "state")?,
     stages,
     stage: row.try_get("", "review_stage")?,
+    nodes,
     round: row.try_get("", "review_round")?,
     check: text("review_check"),
     rejections: row.try_get("", "rejections")?,
@@ -492,19 +516,10 @@ struct Worked {
   examiner: Examiner,
 }
 
-/// The policy stage a numbered stage of a plan of `count` stages works (docs/job-review.md, 「Parts」): the
-/// investigation first, then the implementation of each part in the order the parts were named, and the
-/// verification last, once over the whole work. `None` for a number no stage stands at.
+/// The key of the pipeline's node a numbered stage of a plan of `count` stages works (docs/job-review.md,
+/// 「Parts」). `None` for a number no stage stands at.
 pub fn stage_key(stage: i64, count: usize) -> Option<&'static str> {
-  let count = i64::try_from(count).unwrap_or(i64::MAX);
-
-  match stage {
-    ..=0 => None,
-    1 => Some("investigation"),
-    stage if stage > count => None,
-    stage if stage == count && count > 2 => Some("verification"),
-    _ => Some("implementation"),
-  }
+  pipeline_graph::node_at(&JOB_REVIEW.pipeline, stage, count).map(|node| node.key.as_str())
 }
 
 // The task of one stage, as the policy names the stage its number stands at: no item carries steps of its own.
@@ -589,8 +604,13 @@ async fn rework_on(
 enum Ran {
   /// The stage is examined, or the job runs no plan of steps: its report is examined as any other.
   Examined,
-  /// The step is done whole: stage `next` of the plan `stages` goes out at once in a new session of its own.
-  On { next: i64, stages: Vec<String> },
+  /// The step is done whole: stage `next` of the plan `stages`, the job's nodes standing as `nodes` says, goes out
+  /// at once in a new session of its own.
+  On {
+    next: i64,
+    stages: Vec<String>,
+    nodes: Progress,
+  },
   /// The verifier ruled on the change: whether it passes, what the job's checkouts hold that does not, and what
   /// stands outside the code where it said no change to the code can make it pass.
   Verdict {
@@ -650,24 +670,48 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   found.extend(open_work(ground, id, standing).await);
 
   let plan = plan_of_job(standing);
-  let stages = i64::try_from(plan.steps.len()).unwrap_or(1);
+  let count = plan.steps.len();
+  let mut nodes = standing.nodes_in(count);
+  let went = nodes.as_mut().map(|nodes| {
+    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Done, standing.rejections)
+  });
+  let next = match went {
+    Some(Next::Run { stage }) if !plan.finished => Some(stage),
+    Some(Next::Branches(to)) => {
+      found.push(branches_refused(&to));
+      None
+    }
+    _ => {
+      found.push(JOB_REVIEW.run_on_finished.clone());
+      None
+    }
+  };
 
-  if plan.finished || stage >= stages {
-    found.push(JOB_REVIEW.run_on_finished.clone());
-  } else if plan.live == Some(stage + 1) {
-    found.push(JOB_REVIEW.run_on_live.clone());
-  } else if !carries {
-    found.push(JOB_REVIEW.run_on_unplaced.clone());
+  if next.is_some() {
+    if plan.live == next {
+      found.push(JOB_REVIEW.run_on_live.clone());
+    } else if !carries {
+      found.push(JOB_REVIEW.run_on_unplaced.clone());
+    }
   }
 
-  if !found.is_empty() {
-    return Ran::Short(found);
+  match (next, nodes) {
+    (Some(next), Some(nodes)) if found.is_empty() => Ran::On {
+      next,
+      stages: plan.steps,
+      nodes,
+    },
+    _ => Ran::Short(found),
   }
+}
 
-  Ran::On {
-    next: stage + 1,
-    stages: plan.steps,
-  }
+// Why a job goes no further where its pipeline leads on to several nodes at once, which the graph may name and no
+// job runs yet.
+fn branches_refused(to: &[String]) -> String {
+  format!(
+    "The pipeline leads on to several nodes at once ({}), which no job runs yet.",
+    to.join(", ")
+  )
 }
 
 // What the job's checkouts hold that the step does not: files no commit took, in every checkout the job holds,
@@ -826,12 +870,14 @@ async fn ran_out(
   spent: Option<Spent>,
   next: i64,
   stages: &[String],
+  nodes: Progress,
   content: &str,
   (code, who): (&str, &str),
   checks: Option<&[String]>,
 ) -> RanOut {
   let moved = Standing {
     stage: Some(next),
+    nodes: Some(nodes),
     stages: stages.to_vec(),
     round: 1,
     waits: None,
@@ -864,6 +910,7 @@ async fn ran_out(
     spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
     spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
     standing.finding.clone().into(),
+    moved.kept_nodes().into(),
   ];
 
   if let Some(kept) = &kept {
@@ -876,9 +923,9 @@ async fn ran_out(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = 1, "review_waits" = NULL,
            "review_turn" = 'work', "review_check" = NULL, "review_words" = NULL, "review_told" = NULL,
            "turn_words" = $3, "report" = $5, "state" = 'running', "review_session" = NULL,
-           "review_finding" = $11{live}, {SPENT_ADDED}
+           "review_finding" = $11, "review_nodes" = $12{live}, {SPENT_ADDED}
          WHERE "id" = $6 AND "state" IN ('starting', 'running')"#,
-      live = if kept.is_some() { r#", "review_live_checks" = $12"# } else { "" }
+      live = if kept.is_some() { r#", "review_live_checks" = $13"# } else { "" }
     ),
     params,
   )
@@ -969,13 +1016,20 @@ async fn verifier_passed(
   let merges = !unmerged(db, id, standing.assignment).await.is_empty();
   let kept = kept_checks(&standing.live_checks);
   let check = (!merges).then(|| JOB_REVIEW.check.name.clone());
+  let count = standing.stages.len();
+  let mut nodes = standing.nodes_in(count);
+
+  if let Some(nodes) = &mut nodes {
+    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass, standing.rejections);
+  }
+
   let written = run(
     db,
     &format!(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = NULL, "review_round" = 1,
            "review_waits" = $2, "review_turn" = NULL, "review_check" = $11, "review_words" = $12,
            "review_told" = $13, "turn_words" = NULL, "report" = $3, "state" = 'reviewing',
-           "review_session" = NULL, {WAIT_BEGINS}, {SPENT_ADDED}
+           "review_session" = NULL, "review_nodes" = $14, {WAIT_BEGINS}, {SPENT_ADDED}
          WHERE "id" = $6 AND "state" IN ('starting', 'running')"#
     ),
     vec![
@@ -1001,6 +1055,7 @@ async fn verifier_passed(
           )
         })
         .into(),
+      nodes.as_ref().map(written_nodes).into(),
     ],
   )
   .await;
@@ -1063,15 +1118,12 @@ async fn verifier_failed(
   spent: Option<Spent>,
   blocked: Option<String>,
 ) -> Option<Handover> {
-  // The verification checks the whole work once, after the last implementation, so the stage before it takes the
-  // work again (docs/job-review.md, 「Parts」); a verification with no implementation before it is no stage this
-  // review runs.
-  let stage = standing.stage?;
-  let implementation = stage - 1;
-
-  if stage_key(implementation, standing.stages.len()) != Some("implementation") {
-    return None;
-  }
+  // The verification checks the whole work once, after the last implementation, so its `fail` edge leads back to
+  // that part (docs/job-review.md, 「Parts」).
+  let count = standing.stages.len();
+  let mut nodes = standing.nodes_in(count)?;
+  let went =
+    pipeline_graph::next(&JOB_REVIEW.pipeline, &mut nodes, count, Outcome::Fail, standing.rejections);
 
   // Work that no change to its code can make pass goes to the orderer at once: sent back, it would only come round
   // again to the same finding until the rounds ran out (docs/job-review.md, 「Stages」).
@@ -1081,12 +1133,17 @@ async fn verifier_failed(
     return verifier_examined(ground, id, standing, &told, spent).await;
   }
 
+  let implementation = match went {
+    Next::Loop { stage } => stage,
+    Next::Bounded => return verifier_examined(ground, id, standing, words, spent).await,
+    Next::Branches(to) => {
+      let told = format!("{words}\n\n{}", branches_refused(&to));
+
+      return verifier_examined(ground, id, standing, &told, spent).await;
+    }
+    Next::Run { .. } | Next::End => return None,
+  };
   let rejections = standing.rejections + 1;
-
-  if rejections >= JOB_REVIEW.escalate_after {
-    return verifier_examined(ground, id, standing, words, spent).await;
-  }
-
   let db = &ground.db;
   let grounds = told_with(words, &standing.found);
   let body = fill_marks(&JOB_REVIEW.verifier_rejection, &[("words", &grounds)]);
@@ -1101,7 +1158,7 @@ async fn verifier_failed(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3,
            "rejections" = $5, "review_waits" = NULL, "review_turn" = 'work', "review_check" = NULL,
            "review_words" = NULL, "review_told" = NULL, "turn_words" = $6, "report" = $11,
-           "state" = 'running', "review_session" = NULL, {SPENT_ADDED}
+           "state" = 'running', "review_session" = NULL, "review_nodes" = $13, {SPENT_ADDED}
          WHERE "id" = $12 AND "state" IN ('starting', 'running')"#
     ),
     vec![
@@ -1117,6 +1174,7 @@ async fn verifier_failed(
       spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
       words.to_owned().into(),
       id.into(),
+      written_nodes(&nodes).into(),
     ],
   )
   .await;
@@ -1289,11 +1347,14 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
     None => (fixed_plan().steps, 1, None, None, None),
   };
 
+  // A new job runs its pipeline's first node, and a resumed one the node at the stage it goes on from.
+  let nodes = Progress::from_stage(&JOB_REVIEW.pipeline, Some(seed), stages.len());
+
   if let Err(why) = run(
     &ground.db,
     r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $4, "review_round" = 1, "review_turn" = $2,
          "review_parts" = COALESCE($5, "review_parts"), "review_finding" = COALESCE($6, "review_finding"),
-         "review_live_checks" = COALESCE($7, "review_live_checks")
+         "review_live_checks" = COALESCE($7, "review_live_checks"), "review_nodes" = $8
        WHERE "id" = $3"#,
     vec![
       serde_json::to_string(&stages).unwrap_or_default().into(),
@@ -1303,6 +1364,7 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
       parts.clone().into(),
       finding.clone().into(),
       live_checks.into(),
+      nodes.as_ref().map(written_nodes).into(),
     ],
   )
   .await
@@ -1313,6 +1375,7 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
   let standing = Standing {
     stages: stages.clone(),
     stage: Some(seed),
+    nodes,
     round: 1,
     parts: parts
       .as_deref()
@@ -1973,10 +2036,10 @@ pub async fn say_done(
 ) -> Result<BTreeMap<String, String>, Refused> {
   let standing = standing(&ground.db, id).await?;
 
+  let under_way = stage_key(standing.stage.unwrap_or_default(), standing.stages.len());
+
   // Only the verification rules on the work, so only it says the work cannot pass whatever its code does.
-  if blocked.is_some()
-    && stage_key(standing.stage.unwrap_or_default(), standing.stages.len()) != Some("verification")
-  {
+  if blocked.is_some() && under_way != Some("verification") {
     return Err(refused(
       StatusCode::CONFLICT,
       "not-verification",
@@ -1988,7 +2051,9 @@ pub async fn say_done(
   }
 
   // Only the investigation divides the work: the parts are what its report hands every implementation after it.
-  if !parts.is_empty() && standing.stage != Some(1) {
+  let start = pipeline_graph::start(&JOB_REVIEW.pipeline).map(|node| node.key.as_str());
+
+  if !parts.is_empty() && under_way != start {
     return Err(refused(
       StatusCode::CONFLICT,
       "not-investigation",
@@ -2385,7 +2450,11 @@ pub async fn reported(
 
         return verifier_failed(ground, id, &standing, words, spent, blocked).await;
       }
-      Ran::On { next, stages } => {
+      Ran::On {
+        next,
+        stages,
+        nodes,
+      } => {
         let left = standing.stage.unwrap_or_default();
 
         match handover_content(ground, id, &mut standing, next, stages.len(), words).await {
@@ -2400,6 +2469,7 @@ pub async fn reported(
             spent,
             next,
             &stages,
+            nodes,
             &content,
             (moves::RAN_ON, "agency"),
             Some(named_checks(&said)),
@@ -2848,17 +2918,20 @@ async fn passed(
   // told again rather than a row standing under review with nothing owed on it (docs/job-review.md,
   // 「The checks」). Every branch of a pass lets that check go: only a question's turn leaves it standing.
   standing.check = None;
-  let stages = plan.steps.len() as i64;
+  let count = plan.steps.len();
+  let mut nodes = standing.nodes_in(count);
+  let went = nodes.as_mut().map(|nodes| {
+    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass, standing.rejections)
+  });
 
   // What this round answered is not kept as a mark on the turn, which the report itself lets go: what is owed
   // next is read from what stands owed — the job's checkouts against their mains, the item's record of closes,
   // and the plan's own mark (docs/job-review.md, 「The close's turn」).
-  match standing.stage {
+  match (standing.stage, went) {
     // The stage passed: the next is handed over.
-    Some(stage) if stage < stages => {
-      let next = stage + 1;
-
+    (Some(stage), Some(Next::Run { stage: next })) => {
       standing.stage = Some(next);
+      standing.nodes = nodes;
       standing.round = 1;
       standing.waits = None;
       let report = standing.words.clone().unwrap_or_default();
@@ -2871,6 +2944,9 @@ async fn passed(
       parts_entry(ground.vars(), id, &standing, stage).await;
 
       Ok(standing)
+    }
+    (_, Some(Next::Branches(to))) => {
+      Err(refused(StatusCode::CONFLICT, "parallel-branches", branches_refused(&to)))
     }
     // The work passed: the close is handed over where the change still waits on it, and the job ends once that
     // close's report passed. No stage is kept after the verifier's pass, so a rework of a refused close passes
@@ -3391,7 +3467,8 @@ async fn carried_out(
     &ground.db,
     r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3, "rejections" = $4,
          "review_waits" = $5, "review_turn" = $6,
-         "review_check" = CASE WHEN $6 = 'question' THEN "review_check" END, "turn_words" = $7
+         "review_check" = CASE WHEN $6 = 'question' THEN "review_check" END, "turn_words" = $7,
+         "review_nodes" = $9
        WHERE "id" = $8"#,
     vec![
       serde_json::to_string(&standing.stages).unwrap_or_default().into(),
@@ -3402,6 +3479,7 @@ async fn carried_out(
       kind.into(),
       words.clone().into(),
       id.into(),
+      standing.kept_nodes().into(),
     ],
   )
   .await?;
@@ -3430,7 +3508,8 @@ async fn carried_on_new(
     &ground.db,
     r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3, "rejections" = $4,
          "review_waits" = $5, "review_turn" = $6, "review_check" = NULL, "review_words" = NULL,
-         "review_told" = NULL, "turn_words" = $7, "review_session" = NULL, "review_finding" = $9
+         "review_told" = NULL, "turn_words" = $7, "review_session" = NULL, "review_finding" = $9,
+         "review_nodes" = $10
        WHERE "id" = $8"#,
     vec![
       serde_json::to_string(&standing.stages).unwrap_or_default().into(),
@@ -3442,6 +3521,7 @@ async fn carried_on_new(
       words.clone().into(),
       id.into(),
       standing.finding.clone().into(),
+      standing.kept_nodes().into(),
     ],
   )
   .await?;

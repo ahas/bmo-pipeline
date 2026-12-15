@@ -84,6 +84,23 @@ fn a_kept_stage_number_is_read_as_its_nodes_and_back() {
 }
 
 #[test]
+fn kept_nodes_are_read_where_they_stand_at_the_rows_stage() {
+  let mut kept = Progress::from_stage(dev(), Some(2), 3).unwrap();
+
+  kept.nodes.get_mut(CODER).unwrap().loops = 2;
+
+  let read = |kept: Option<&Progress>, stage| Progress::of_row(dev(), kept.cloned(), stage, 3);
+
+  assert_eq!(read(Some(&kept), Some(2)), Some(kept.clone()));
+
+  // A row that keeps no nodes, and one whose stage moved on without them, are read from the stage.
+  for stale in [None, Some(&kept)] {
+    assert_eq!(read(stale, Some(3)), Progress::from_stage(dev(), Some(3), 3));
+    assert_eq!(read(stale, None), Progress::from_stage(dev(), None, 3));
+  }
+}
+
+#[test]
 fn a_job_of_two_parts_runs_each_and_goes_back_on_a_failed_verdict() {
   let mut progress = Progress::from_stage(dev(), Some(1), 4).unwrap();
   let mut on = |outcome| {

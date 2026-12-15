@@ -135,6 +135,15 @@ impl Progress {
     })
   }
 
+  /// The nodes of a job whose row keeps `kept` beside `stage`: the kept ones where their running node stands at that
+  /// stage, else those read from the stage, for a row that keeps no nodes or nodes of another stage.
+  pub fn of_row(pipeline: &Pipeline, kept: Option<Self>, stage: Option<i64>, count: usize) -> Option<Self> {
+    match kept {
+      Some(kept) if kept.stage(pipeline, count) == stage => Some(kept),
+      _ => Self::from_stage(pipeline, stage, count),
+    }
+  }
+
   /// The stage number of the running node in a plan of `count` stages; none where no node runs.
   pub fn stage(&self, pipeline: &Pipeline, count: usize) -> Option<i64> {
     self.running(&layout(pipeline, count)).map(number)
@@ -284,6 +293,11 @@ pub fn check(pipeline: &Pipeline) -> Result<(), String> {
     Some(node) => Err(format!("pipeline {name} repeats node {}, which is no work node", node.key)),
     None => Ok(()),
   }
+}
+
+/// The node a job starts at.
+pub fn start(pipeline: &Pipeline) -> Option<&Node> {
+  line(pipeline).first().copied()
 }
 
 // The nodes in the order a job reaches them: those no `always` or `pass` edge leads into, then where such edges
