@@ -478,6 +478,7 @@ fn job() -> Carried<'static> {
     worker: "helper",
     holder: "harness",
     prompt: "# An item\n\nDo the work.",
+    branch: None,
   }
 }
 
@@ -903,6 +904,7 @@ async fn a_job_of_a_role_whose_agents_name_no_road_goes_out_on_the_road_of_the_s
     worker: "helper",
     holder: "asking",
     prompt: "# An item\n\nDo the work.",
+    branch: None,
   };
   let (state, outcome, _, _) = carry_job(&ground, &carried, &mut carrier).await.unwrap().expect("an end");
 
@@ -1247,6 +1249,7 @@ async fn a_first_launch_on_a_fresh_support_makes_its_worktree_before_the_pane_ro
     worker: "web-w2",
     holder: "harness",
     prompt: "# An item\n\nDo the work.",
+    branch: None,
   };
   let mut carrier = Standing {
     at: cwd.clone(),

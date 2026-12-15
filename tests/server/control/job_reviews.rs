@@ -306,7 +306,7 @@ async fn review(port: u16, agent: &str, job: i64, action: &str, text: Option<&st
 }
 
 // The seat of the agent a job's turn was let in on, standing let in as a job's slot request does.
-async fn seated(scratch: &Scratch, job: i64) {
+pub(super) async fn seated(scratch: &Scratch, job: i64) {
   scratch
     .run(
       r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",

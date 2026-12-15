@@ -398,6 +398,47 @@ fn back(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], ran: Slot)
   }
 }
 
+/// The stage number of the node `key` in a plan of `count` stages.
+pub fn stage_of(pipeline: &Pipeline, key: &str, count: usize) -> Option<i64> {
+  layout(pipeline, count).iter().position(|slot| slot.node.key == key).map(number)
+}
+
+/// The nodes of the branches that meet at the join `key`, in the order a job reaches them.
+pub fn branches_of<'a>(pipeline: &'a Pipeline, key: &str) -> Vec<&'a Node> {
+  let mut found = Vec::new();
+  let mut from: Vec<&str> = into(pipeline, key).map(|edge| edge.from.as_str()).collect();
+
+  while let Some(at) = from.pop() {
+    if after(pipeline, at).count() > 1 {
+      continue;
+    }
+
+    found.push(at);
+    from.extend(into(pipeline, at).map(|edge| edge.from.as_str()));
+  }
+
+  line(pipeline).into_iter().filter(|node| found.contains(&node.key.as_str())).collect()
+}
+
+/// The nodes of branches that are under way, in the order a job reaches them.
+pub fn under_way<'a>(pipeline: &'a Pipeline, progress: &Progress) -> Vec<&'a Node> {
+  line(pipeline)
+    .into_iter()
+    .filter(|node| node.kind != NodeKind::Join)
+    .filter(|node| progress.nodes.get(&node.key).is_some_and(|at| at.state == State::Running))
+    .collect()
+}
+
+/// The node an `always` or `pass` edge leads on to from `key`.
+pub fn after_node<'a>(pipeline: &'a Pipeline, key: &str) -> Option<&'a Node> {
+  after(pipeline, key).next().and_then(|edge| pipeline.find(&edge.to))
+}
+
+/// The node an `always` or `pass` edge leads into `key` from.
+pub fn before<'a>(pipeline: &'a Pipeline, key: &str) -> Option<&'a Node> {
+  into(pipeline, key).next().and_then(|edge| pipeline.find(&edge.from))
+}
+
 /// Whether every node an `always` or `pass` edge leads from into `key` is done, as a join waits for.
 pub fn join_ready(pipeline: &Pipeline, progress: &Progress, key: &str) -> bool {
   into(pipeline, key).all(|edge| progress.nodes.get(&edge.from).is_some_and(|at| at.state == State::Done))

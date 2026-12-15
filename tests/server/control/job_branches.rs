@@ -1,13 +1,21 @@
 //! A job whose pipeline forks into branches (docs/job-review.md, 「Stages」), over the graph its row names.
 
-use agency_jobs::job_review::forget_said;
-use agency_jobs::pipeline_graph::install;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agency_jobs::job_review::{carried_on, forget_said, reported, say_done};
+use agency_jobs::pipeline_graph::{Progress, install, steps};
+use agency_server::places::Ground;
 use agency_server::queue::settings;
+use policy::job_review::{Condition, Edge, Pipeline};
 use serde_json::{Value, json};
 
-use super::job_reviews::{call, checkout_of, front, ground_on_peers, running_at};
+use super::job_reviews::{call, checkout_of, front, ground_on_peers, running_at, seated};
 use crate::server::pipeline_graph::forked;
+use crate::support::grounds::{deepseek_balance, seeded_with, standalone};
+use crate::support::rows::{seats_of_no_owner, taking_work};
 use crate::support::scratch::Scratch;
+use crate::support::stand_in::StandIn;
 
 // The nodes of the fork graph, in the order a job reaches them.
 const NODES: [&str; 6] =
@@ -104,4 +112,270 @@ async fn a_branch_s_word_is_kept_apart_from_the_job_s() {
   assert!(!kept("job_done:72:review_a").await);
   assert!(!kept("job_done:72").await);
   assert!(kept("job_done:720:review_a").await);
+}
+
+// A job on `worker` at the first stage of `pipeline`, on a ground whose roles hold seats on a road that answers.
+async fn forking(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  pipeline: Pipeline,
+  worker: &str,
+  job: i64,
+) -> Arc<Ground> {
+  standalone(&home.join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let ground = Arc::new(seeded_with(scratch.db(), home, &vars).await);
+
+  deepseek_balance(&ground, 5.0).await;
+
+  for role in ["scout", "verifier", "coder"] {
+    seats_of_no_owner(scratch.db(), role, &[("deepseek", "deepseek-flash"); 4]).await;
+  }
+
+  taking_work(scratch.db()).await;
+  install(pipeline.clone()).unwrap();
+
+  let stages = steps(&pipeline, &[]);
+  let words: Vec<&str> = stages.iter().map(String::as_str).collect();
+  let nodes = Progress::from_stage(&pipeline, Some(1), stages.len()).unwrap();
+
+  running_at(scratch, worker, job, job + 40, &words, 1).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_nodes" = $2 WHERE "id" = $1"#,
+      vec![job.into(), serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+
+  ground
+}
+
+// The job's first stage ended whole, and the branches it forked into sent out on `sessions`.
+async fn forked_out(ground: &Arc<Ground>, sessions: &Arc<StandIn>, job: i64) {
+  say_done(ground, job, None, vec![], vec![], None).await.unwrap();
+
+  let handed = reported(ground, job, "Investigated: the finding.", None, true)
+    .await
+    .expect("the job forks");
+
+  assert!(handed.branches);
+  carried_on(ground.clone(), sessions.clone(), job, handed).await;
+}
+
+// The runs of the turns handed, once `count` of them went out.
+async fn sent(sessions: &StandIn, count: usize) -> Vec<(String, String)> {
+  for _ in 0..600 {
+    if sessions.runs().len() >= count {
+      return sessions.runs();
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  panic!("{count} turns never went out: {:?}", sessions.runs());
+}
+
+// The turn of the branch `key` says its step is done and ends with `words`.
+async fn finish(ground: &Ground, sessions: &StandIn, job: i64, key: &str, words: &str) {
+  say_done(ground, job, Some(key), vec![], vec![], None).await.unwrap();
+  sessions.release(&format!("job-{job}-branch-{key}"), words);
+}
+
+async fn row(scratch: &Scratch, job: i64) -> Value {
+  let row = store::one(
+    scratch.db(),
+    r#"SELECT "state", "review_stage", "review_waits", "review_turn", "review_nodes", "stage_taken"
+       FROM "jobs" WHERE "id" = $1"#,
+    vec![job.into()],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+  let text = |column: &str| row.try_get::<Option<String>>("", column).unwrap();
+  let read = |column: &str| {
+    text(column)
+      .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+      .unwrap_or(Value::Null)
+  };
+
+  json!({
+    "state": text("state"),
+    "stage": row.try_get::<Option<i64>>("", "review_stage").unwrap(),
+    "waits": text("review_waits"),
+    "turn": text("review_turn"),
+    "nodes": read("review_nodes")["nodes"],
+    "taken": read("stage_taken"),
+  })
+}
+
+// The seats of the job's branches that stand let in, none of them keyed by a checkout.
+async fn branch_seats(scratch: &Scratch, job: i64) -> i64 {
+  scratch
+    .count(
+      r#"SELECT COUNT(*) FROM "role_slot_requests"
+         WHERE "owner" = $1 AND "state" = 'active' AND "request_key" LIKE '%-branch-%' AND "place_key" IS NULL"#,
+      vec![format!("job-{job}").into()],
+    )
+    .await
+}
+
+// Waits until the branch at `key` stands done and holds its seat no more.
+async fn done(scratch: &Scratch, job: i64, key: &str) {
+  for _ in 0..600 {
+    let at = row(scratch, job).await["nodes"][key].clone();
+    let held = scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "token" = $1 AND "state" = 'active'"#,
+        vec![at["seat"].as_str().unwrap_or_default().into()],
+      )
+      .await;
+
+    if at["state"] == "done" && held == 0 {
+      return;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  panic!("job {job}: its branch {key} never ended: {}", row(scratch, job).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_branches_run_side_by_side_and_the_join_hands_both_reports_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-fj", 81).await;
+  let sessions = StandIn::holding();
+
+  seated(&scratch, 81).await;
+  forked_out(&ground, &sessions, 81).await;
+
+  // Both turns are out before either ends.
+  let turns = sent(&sessions, 2).await;
+  let mut runs: Vec<&str> = turns.iter().map(|(run, _)| run.as_str()).collect();
+
+  runs.sort_unstable();
+  assert_eq!(runs, ["job-81-branch-review_a", "job-81-branch-review_b"]);
+  assert!(turns.iter().all(|(_, words)| words.contains("Investigated: the finding.")), "{turns:?}");
+
+  let at = row(&scratch, 81).await;
+
+  assert_eq!(
+    [&at["state"], &at["stage"], &at["waits"], &at["turn"]],
+    [&json!("reviewing"), &json!(4), &json!("branches"), &Value::Null],
+    "{at}"
+  );
+  assert_eq!(branch_seats(&scratch, 81).await, 2);
+  assert!(at["taken"]["2"]["agent"].is_string() && at["taken"]["3"]["agent"].is_string(), "{at}");
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "token" = 'seat-81' AND "state" = 'active'"#,
+        vec![],
+      )
+      .await,
+    0,
+    "the fork gives the job's own seat back"
+  );
+
+  finish(&ground, &sessions, 81, "review_a", "A found nothing wrong.").await;
+  done(&scratch, 81, "review_a").await;
+
+  let at = row(&scratch, 81).await;
+
+  assert_eq!(
+    (&at["waits"], &at["nodes"]["join"]["state"]),
+    (&json!("branches"), &json!("running")),
+    "{at}"
+  );
+  assert_eq!(sessions.runs().len(), 2, "the first branch to end hands nothing on");
+
+  finish(&ground, &sessions, 81, "review_b", "B read it all.").await;
+
+  let turns = sent(&sessions, 3).await;
+  let (run, words) = &turns[2];
+
+  assert_eq!((turns.len(), run.as_str()), (3, "job-81"));
+
+  for report in ["Investigated: the finding.", "A found nothing wrong.", "B read it all."] {
+    assert!(words.contains(report), "{report} is not handed on: {words}");
+  }
+
+  let at = row(&scratch, 81).await;
+
+  assert_eq!(
+    [&at["stage"], &at["waits"], &at["nodes"]["implementation"]["state"]],
+    [&json!(5), &Value::Null, &json!("running")],
+    "{at}"
+  );
+}
+
+// The fork graph with two more read-only branches, one more than a job holds seats for.
+fn wide() -> Pipeline {
+  let mut pipeline = forked();
+  let like = pipeline.find("review_b").unwrap().clone();
+
+  pipeline.name = "Wide fork test".to_owned();
+
+  for key in ["review_c", "review_d"] {
+    let mut node = like.clone();
+
+    node.key = key.to_owned();
+    pipeline.node.push(node);
+    pipeline.edge.extend([("investigation", key), (key, "join")].map(|(from, to)| Edge {
+      from: from.to_owned(),
+      to: to.to_owned(),
+      when: Condition::Always,
+      max: None,
+    }));
+  }
+
+  pipeline
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_holds_no_more_seats_for_its_branches_than_its_most() {
+  assert_eq!(policy::job_review::JOB_REVIEW.branch_seats_most, 3);
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), wide(), "worker-wd", 82).await;
+  let sessions = StandIn::holding();
+
+  forked_out(&ground, &sessions, 82).await;
+
+  let mut runs: Vec<String> = sent(&sessions, 3).await.into_iter().map(|(run, _)| run).collect();
+
+  runs.sort_unstable();
+  assert_eq!(runs, ["a", "b", "c"].map(|key| format!("job-82-branch-review_{key}")));
+  assert_eq!(branch_seats(&scratch, 82).await, 3);
+  assert_eq!(row(&scratch, 82).await["nodes"]["review_d"]["seat"], Value::Null);
+
+  finish(&ground, &sessions, 82, "review_b", "B read it all.").await;
+
+  assert_eq!(sent(&sessions, 4).await[3].0, "job-82-branch-review_d");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_whose_checkout_stands_on_a_node_does_not_fork() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-nd", 83).await;
+
+  scratch
+    .run(r#"UPDATE "repositories" SET "node" = 'far' WHERE "name" = 'worker-nd'"#, vec![])
+    .await;
+  say_done(&ground, 83, None, vec![], vec![], None).await.unwrap();
+
+  assert!(reported(&ground, 83, "Investigated.", None, true).await.is_none());
+
+  let at = row(&scratch, 83).await;
+  let told = scratch
+    .count(
+      r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 83 AND "review_words" LIKE '%stands on node far%'"#,
+      vec![],
+    )
+    .await;
+
+  assert_eq!((&at["stage"], &at["waits"], told), (&json!(1), &Value::Null, 1), "{at}");
 }

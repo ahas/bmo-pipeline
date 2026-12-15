@@ -1419,9 +1419,9 @@ pub(crate) fn road_parts(entry: &Entry) -> RoadParts {
 static CARRYING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, usize>>> =
   std::sync::LazyLock::new(Default::default);
 
-/// Whether this process carries a turn of the job now.
+/// Whether this process carries a turn of the job now, its own line's or a branch's.
 pub fn is_carrying(id: i64) -> bool {
-  carrying().contains_key(&id)
+  carrying().contains_key(&id) || crate::job_branches::carries(id)
 }
 
 fn carrying() -> std::sync::MutexGuard<'static, std::collections::HashMap<i64, usize>> {
@@ -1754,7 +1754,7 @@ fn let_go(end: &TurnEnd) -> bool {
   crate::agency::apart().is_some() && end.ending.as_deref() == Some(agency_server::turn_pickup::LET_GO)
 }
 
-fn was_let_go(ended: &Result<Option<Ended>, String>) -> bool {
+pub(crate) fn was_let_go(ended: &Result<Option<Ended>, String>) -> bool {
   matches!(ended, Err(why) if why == LET_GO)
 }
 
@@ -2063,11 +2063,12 @@ async fn moved_on(
     words,
     session: None,
     fresh,
+    branches: false,
   })
 }
 
 // What a turn spent added to its job's row, where the job goes on after it.
-async fn spent_added(db: &sea_orm::DatabaseConnection, id: i64, spent: Option<Spent>) {
+pub(crate) async fn spent_added(db: &sea_orm::DatabaseConnection, id: i64, spent: Option<Spent>) {
   let Some(spent) = spent else { return };
 
   if let Err(why) = run(
@@ -2489,6 +2490,51 @@ pub struct Carried<'a> {
   pub worker: &'a str,
   pub holder: &'a str,
   pub prompt: &'a str,
+  /// The branch of the job's fork this turn works, none for a turn of the job's own line.
+  pub branch: Option<&'a Branch>,
+}
+
+/// A branch of a job's fork as one turn of it is carried: its node, the role the node runs as and its stage number.
+/// Such a turn holds a seat, a session and a ledger run of its own, and writes none of what the job's row keeps of
+/// its own line of turns.
+#[derive(Clone, Debug)]
+pub struct Branch {
+  pub node: String,
+  pub role: String,
+  pub stage: i64,
+}
+
+impl Carried<'_> {
+  // The role the turn runs as.
+  async fn role(&self, ground: &Ground) -> Result<String, String> {
+    match self.branch {
+      Some(branch) => Ok(branch.role.clone()),
+      None => role_of_job(ground, self.id).await,
+    }
+  }
+
+  // The agent the turn's stage names, which no branch has.
+  async fn agent(&self, ground: &Ground) -> Option<String> {
+    match self.branch {
+      Some(_) => None,
+      None => item_agent_of_job(ground, self.id).await,
+    }
+  }
+
+  // The words the turn goes out with, kept on the job's row for its own line alone.
+  async fn keep_words(&self, db: &sea_orm::DatabaseConnection, words: &str) {
+    if self.branch.is_none() {
+      keep_turn_words(db, self.id, Some(words)).await;
+    }
+  }
+
+  // The model the turn is asked on, which only the job's own line keeps.
+  async fn model(&self, ground: &Ground, role: &str) -> Result<Option<Pin>, String> {
+    match self.branch {
+      Some(_) => Ok(None),
+      None => taken_model(ground, self.id, role).await,
+    }
+  }
 }
 
 // One road a job's turn went out on, as the job keeps and answers it.
@@ -2742,7 +2788,7 @@ async fn wait_for_road(
   let every = ground.road_wait();
   // A fallback that reads open though the job waits was left for what no reading sees, so the wait passes over the
   // roads the job left; where none does, each of them is closed by its reading and wakes the job as it reopens.
-  let role = role_of_job(ground, job.id).await?;
+  let role = job.role(ground).await?;
   let left = match fallback_for_job(ground, job, Some(&role), standing, resolution, &[]).await? {
     Some(_) => left,
     None => &[],
@@ -2768,8 +2814,8 @@ async fn wait_for_road(
       continue;
     }
 
-    let role = role_of_job(ground, job.id).await?;
-    let item = taken_model(ground, job.id, &role).await?;
+    let role = job.role(ground).await?;
+    let item = job.model(ground, &role).await?;
     let orderer = orderer_of_job(ground, job.id).await?;
     let asked_by = Some(orderer.as_str())
       .filter(|name| !name.is_empty())
@@ -2777,7 +2823,7 @@ async fn wait_for_road(
       .filter(|name| !name.is_empty());
 
     // The road the job's next turn asks first: the one it stands on, where it stands on one.
-    let user = job_carrying(ground, job.id, job.holder).await;
+    let user = job_carrying(ground, job).await;
     let now = match standing {
       Some(standing) => road::for_job_on(ground, Some(&role), standing, &[], user).await?,
       None => {
@@ -2819,14 +2865,18 @@ pub async fn carry_job<C: Carrier>(
   // places」).
   agency_server::places::checkouts::ensure_support_checkout(ground, job.worker).await?;
 
-  let role = role_of_job(ground, job.id).await?;
-  let item = taken_model(ground, job.id, &role).await?;
+  let role = job.role(ground).await?;
+  let item = job.model(ground, &role).await?;
   let item = item.as_ref();
   // The fallback road of the job's agent the job moved onto, where it did, in this turn or an earlier one: it stays
   // there to its end, so a turn of a job that moved goes out on that road again without asking the road it left
   // (docs/role-agents.md, 「An agent's roads」) — unless no seat the job may take runs it any longer, when the
   // turn goes out as its role (docs/repositories.md, 「A model no seat runs」).
-  let standing = match standing_road(ground, job.id).await {
+  let moved_road = match job.branch {
+    Some(_) => None,
+    None => standing_road(ground, job.id).await,
+  };
+  let standing = match moved_road {
     Some(road)
       if !seat_runs(
         ground,
@@ -2857,7 +2907,7 @@ pub async fn carry_job<C: Carrier>(
   let own_road = own_road_on(ground, job, role, item).await?;
   // Whom the job's runs are for: its seat's owner, else its holder's, whose logins alone its roads walk, on the
   // roads of the seats it may be let in on alone.
-  let user = job_carrying(ground, job.id, job.holder).await;
+  let user = job_carrying(ground, job).await;
   let taker = job_taker(ground, job).await?;
   let mut on_fallback: Option<agency_server::order::Entry> = standing.or_else(|| own_road.clone());
   // Why the job moved onto its fallback, kept for the road the next turn goes out on.
@@ -2878,7 +2928,7 @@ pub async fn carry_job<C: Carrier>(
   // theirs, so the job's next choice on it passes their personal supply over (docs/supply.md, 「Owned supply」).
   let mut owned_refused: Option<(String, String)> = None;
 
-  keep_turn_words(&ground.db, job.id, Some(&prompt)).await;
+  job.keep_words(&ground.db, &prompt).await;
 
   loop {
     // A job whose stage was asked to move to another seat goes out on no road.
@@ -2919,12 +2969,15 @@ pub async fn carry_job<C: Carrier>(
 
         noted_line(ground, job.id, &line).await;
         eprintln!("job {}: {line}", job.id);
-        fallback_written(ground, job.id, &fallback).await;
+        if job.branch.is_none() {
+          fallback_written(ground, job.id, &fallback).await;
+        }
+
         prompt = crate::job_handoff::ahead(
           &crate::job_handoff::road_stopped(ground, job.id).await.text,
           &format!("{line}\n\n{}", job.prompt),
         );
-        keep_turn_words(&ground.db, job.id, Some(&prompt)).await;
+        job.keep_words(&ground.db, &prompt).await;
         on_fallback = Some(fallback);
         fell_back_why = Some(line);
         left.clear();
@@ -2940,7 +2993,11 @@ pub async fn carry_job<C: Carrier>(
       // the session it had kept.
       if !answered_it_cannot_serve && on_fallback.is_some() && on_fallback != own_road {
         on_fallback = own_road.clone();
-        fallback_left(ground, job.id, asked_on.as_ref()).await;
+
+        if job.branch.is_none() {
+          fallback_left(ground, job.id, asked_on.as_ref()).await;
+        }
+
         continue;
       }
 
@@ -3017,7 +3074,10 @@ pub async fn carry_job<C: Carrier>(
     if moved {
       values.push(road_value(&taken, why.as_deref()));
       roads.push((taken.clone(), why));
-      kept_roads(ground, job.id, &roads, &values, resolution.chosen_by).await;
+
+      if job.branch.is_none() {
+        kept_roads(ground, job.id, &roads, &values, resolution.chosen_by).await;
+      }
     }
 
     let walked = resolution.walked_accounts();
@@ -3037,7 +3097,7 @@ pub async fn carry_job<C: Carrier>(
         &crate::job_handoff::road_stopped(ground, job.id).await.text,
         &continued(&taken, &closed.reason, job.prompt),
       );
-      keep_turn_words(&ground.db, job.id, Some(&prompt)).await;
+      job.keep_words(&ground.db, &prompt).await;
 
       if !wait_for_supply(ground, job, &taken, &closed, &mut supply_waits).await? {
         return Ok(Some((
@@ -3052,7 +3112,8 @@ pub async fn carry_job<C: Carrier>(
     }
 
     // The walk inside the turn keeps each Claude account it moved the turn to on the job's row as it moves.
-    if let Some((kept, kept_values)) = roads_kept(ground, job.id).await
+    if job.branch.is_none()
+      && let Some((kept, kept_values)) = roads_kept(ground, job.id).await
       && kept_values.len() > values.len()
     {
       roads = kept;
@@ -3087,7 +3148,7 @@ pub async fn carry_job<C: Carrier>(
       let handoff = crate::job_handoff::road_stopped(ground, job.id).await;
 
       prompt = crate::job_handoff::ahead(&handoff.text, &continued(&taken, &line, job.prompt));
-      keep_turn_words(&ground.db, job.id, Some(&prompt)).await;
+      job.keep_words(&ground.db, &prompt).await;
       if walked.is_empty() {
         left.push(Closed {
           account: taken.account.clone(),
@@ -3133,7 +3194,7 @@ pub async fn carry_job<C: Carrier>(
       let handoff = crate::job_handoff::road_stopped(ground, job.id).await;
 
       prompt = crate::job_handoff::ahead(&handoff.text, &continued(&ended_on, &stopped, job.prompt));
-      keep_turn_words(&ground.db, job.id, Some(&prompt)).await;
+      job.keep_words(&ground.db, &prompt).await;
       refused_everywhere = false;
       last_stop = road::BlockKind::of_words(&stopped);
       last = Some(("ended".to_owned(), outcome, report, None));
@@ -3154,7 +3215,7 @@ pub async fn carry_job<C: Carrier>(
     let handoff = crate::job_handoff::road_stopped(ground, job.id).await;
 
     prompt = crate::job_handoff::ahead(&handoff.text, &continued(&ended_on, &stopped, job.prompt));
-    keep_turn_words(&ground.db, job.id, Some(&prompt)).await;
+    job.keep_words(&ground.db, &prompt).await;
     last_stop = road::BlockKind::of_words(&stopped);
     // Every account the turn walked is a road it left, each by its own account; a road that named none is left
     // whole.
@@ -3409,7 +3470,7 @@ async fn fallback_for_job(
     .collect::<Vec<_>>()
     .join(" ");
   // Whose logins the job walks is asked once for every fallback the turn tries.
-  let carrying = job_carrying(ground, job.id, job.holder).await;
+  let carrying = job_carrying(ground, job).await;
 
   for fallback in roads.into_iter().skip(from) {
     // A road the job's turn just left, refused for its credential or a limit on its way, is not asked again.
@@ -3465,7 +3526,7 @@ async fn unnamed_roads(
 /// (docs/role-agents.md, 「Which agent a run takes」).
 async fn job_taker(ground: &Ground, job: &Carried<'_>) -> Result<Taker, String> {
   let place = stage_seats_of(ground, job.id).await?.map(|config| config.place);
-  let account = match item_agent_of_job(ground, job.id).await {
+  let account = match job.agent(ground).await {
     Some(name) => named_agent_account(&ground.db, &name).await?,
     None => None,
   };
@@ -3515,12 +3576,12 @@ async fn fallback_written(ground: &Ground, job: i64, fallback: &agency_server::o
 /// (docs/supply.md, 「Organisation supply」).
 async fn job_carrying(
   ground: &Ground,
-  job: i64,
-  holder: &str,
+  turn: &Carried<'_>,
 ) -> agency_server::control::claude_accounts::Carrying {
   use agency_server::control::claude_accounts::Carrying;
 
-  let seat = match item_agent_of_job(ground, job).await {
+  let (job, holder) = (turn.id, turn.holder);
+  let seat = match turn.agent(ground).await {
     Some(name) => agency_server::role_agents::carrying_of(&ground.db, &name).await,
     None => Carrying::Nobody,
   };
@@ -3531,7 +3592,7 @@ async fn job_carrying(
 
   match carrying_or_holder(ground, seat, holder).await {
     Carrying::Own(account) => {
-      let agent = item_agent_of_job(ground, job).await.unwrap_or_default();
+      let agent = turn.agent(ground).await.unwrap_or_default();
 
       agency_server::supply::judged_logins(ground, account, &agent, agency_server::supply::Kind::Job, job)
         .await
@@ -3581,7 +3642,7 @@ async fn roads_of_job(
   job: &Carried<'_>,
   role: Option<&str>,
 ) -> Result<Vec<agency_server::order::Entry>, String> {
-  match item_agent_of_job(ground, job.id).await {
+  match job.agent(ground).await {
     Some(name) => Ok(
       agency_server::role_agents::named(&ground.db, &name)
         .await
@@ -4531,6 +4592,8 @@ struct OnSession<'a, S: Sessions> {
   carried: Option<String>,
   // The accounts the next turn walks, as its resolution answered them.
   walked: Vec<String>,
+  // The branch of the job's fork the turn works, none for a turn of the job's own line.
+  branch: Option<&'a Branch>,
 }
 
 impl<S: Sessions + Send + Sync> OnSession<'_, S> {
@@ -4555,8 +4618,12 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       None => item_account(self.ground, id, self.member["holderName"].as_str().unwrap_or_default()).await?,
     };
     let seat_place = stage_seats_of(self.ground, id).await?.map(|config| config.place);
+    let request_key = match self.branch {
+      Some(branch) => format!("job-{id}{}{}-{}-{}", seats::BRANCH_KEY, branch.node, self.began, self.roads),
+      None => format!("job-{id}-{}-{}", self.began, self.roads),
+    };
     let asked = dispatch::Asked {
-      request_key: format!("job-{id}-{}-{}", self.began, self.roads),
+      request_key,
       owner: format!("{}{id}", dispatch::JOB_OWNER),
       wanted: dispatch::Wanted {
         role: self.role,
@@ -4564,7 +4631,8 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
         fixed: Some(fixed),
         agent: self.agent,
       },
-      place_key: Some(self.worker),
+      // One checkout holds one active request, so the branches that share it name none.
+      place_key: self.branch.is_none().then_some(self.worker),
       // The place the item stands in, whose seats take a stage naming no agent: a named agent takes the request
       // wherever it stands (docs/role-agents.md, 「The place a seat belongs to」).
       seat_place: seat_place.as_deref(),
@@ -4573,7 +4641,10 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       ..dispatch::Asked::default()
     };
 
-    job_seat(self.ground, id, &asked).await
+    match self.branch {
+      Some(branch) => branch_seat(self.ground, id, branch, &asked).await,
+      None => job_seat(self.ground, id, &asked).await,
+    }
   }
 }
 
@@ -4624,14 +4695,59 @@ pub async fn job_seat(
       .await?;
   }
 
-  let mut held = match waiting_seat(ground, id, asked).await? {
+  let held = match waiting_seat(ground, id, asked).await? {
     Some(waiting) => waiting,
     None => seats.ask(asked).await?,
   };
+
+  waited_in_line(ground, id, asked, held, None).await
+}
+
+// The seat a turn of a branch goes out on: the one the branch holds where it runs as the same role on the same
+// road, else one asked for it and kept on its node (docs/job-review.md, 「Stages」).
+async fn branch_seat(
+  ground: &Ground,
+  id: i64,
+  branch: &Branch,
+  asked: &dispatch::Asked<'_>,
+) -> Result<Option<Request>, String> {
+  let seats = seats::of(ground);
+
+  if let Some(token) = crate::job_branches::seat_of(&ground.db, id, &branch.node).await?
+    && let Some(kept) = seats.read(&token).await?
+    && matches!(kept.state.as_str(), "active" | "waiting")
+  {
+    if kept.role == asked.wanted.role && road_kept(&kept, asked.wanted.fixed.as_ref()) {
+      return waited_in_line(ground, id, asked, kept, Some(branch)).await;
+    }
+
+    seats.give_back(&kept.token, "released: its branch asks again on another road").await?;
+  }
+
+  let held = seats.ask(asked).await?;
+
+  if !crate::job_branches::keep_seat(&ground.db, id, &branch.node, &held.token).await? {
+    seats.give_back(&held.token, "cancelled: the job was called off").await?;
+
+    return Ok(None);
+  }
+
+  waited_in_line(ground, id, asked, held, Some(branch)).await
+}
+
+// A request waited on in its role's line until it is let in; none where the job was called off while it waited.
+async fn waited_in_line(
+  ground: &Ground,
+  id: i64,
+  asked: &dispatch::Asked<'_>,
+  mut held: Request,
+  branch: Option<&Branch>,
+) -> Result<Option<Request>, String> {
+  let seats = seats::of(ground);
   let mut told = false;
   // A job written waiting for its seat (docs/api.md, 「assignments and jobs」) that the line lets in at its first
   // ask after all goes out with its hold cleared.
-  let written_held = job_held(ground, id).await;
+  let written_held = branch.is_none() && job_held(ground, id).await;
   let seat = seat_words(asked.wanted.role, asked.wanted.agent);
 
   loop {
@@ -4641,8 +4757,10 @@ pub async fn job_seat(
       // A stage naming no agent is let in on a seat the line picks, and the seat it was let in on — with the
       // provider and model it goes out on — is written on the job (docs/role-agents.md, 「Which agent a run
       // takes」).
-      if asked.wanted.agent.is_none() {
-        record_admitted_seat(ground, id, &let_in).await;
+      match branch {
+        Some(branch) => crate::job_branches::seat_taken(&ground.db, id, branch, &let_in).await?,
+        None if asked.wanted.agent.is_none() => record_admitted_seat(ground, id, &let_in).await,
+        None => {}
       }
 
       if told || written_held {
@@ -4958,7 +5076,9 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     }
 
     if let Ok(end) = &carried {
-      crate::job_review::session_left(&ground.db, id, taken, end).await;
+      if self.branch.is_none() {
+        crate::job_review::session_left(&ground.db, id, taken, end).await;
+      }
 
       // A turn that answered on another session than the one it was to continue opened on the run log.
       if let (Some(named), Some(handoff)) = (&resume, &gone)
@@ -5065,14 +5185,18 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       .map_err(|fault| fault.message)?;
     // The stage of the plan this turn works, kept on the run it opens with, so every figure the turn leaves
     // is counted to a stage of the item (docs/run-records.md, 「The run ledger」).
-    let stage = agency_server::job_facts::stage_worked(&ground.db, id).await?;
+    let stage = match self.branch {
+      Some(branch) => Some(branch.stage),
+      None => agency_server::job_facts::stage_worked(&ground.db, id).await?,
+    };
     let ledger = run_ledger::open(
       &ground.db,
       &Opening {
         agent: self.worker.to_owned(),
         kind: AgentKind::Checkout,
         chat_id: member["roomId"].as_i64(),
-        work_unit: self.name.to_owned(),
+        // A branch's run counts to its job, which the sweep of runs left behind reads (docs/run-records.md).
+        work_unit: format!("job-{id}"),
         depth: 0,
         cap_ms: None,
         started_at: now_ms(),
@@ -5101,25 +5225,34 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       .flatten()
       .and_then(|row| row.try_get::<String>("", "state").ok())
       .is_some_and(|state| state == "starting");
-    let marked = run(
-      &ground.db,
-      r#"UPDATE "jobs" SET "state" = 'running', "session_id" = $1, "run_name" = $2, "model" = $3, "run_id" = $5
-         WHERE "id" = $4"#,
-      vec![
-        session.id.0.clone().into(),
-        self.name.to_owned().into(),
-        parts.mapping.model.clone().into(),
-        id.into(),
-        ledger.into(),
-      ],
-    )
-    .await;
+    let marked = match self.branch {
+      Some(branch) => {
+        crate::job_branches::turn_began(&ground.db, id, &branch.node, &session.id.0, self.name, ledger)
+          .await
+      }
+      None => run(
+        &ground.db,
+        r#"UPDATE "jobs" SET "state" = 'running', "session_id" = $1, "run_name" = $2, "model" = $3,
+             "run_id" = $5
+           WHERE "id" = $4"#,
+        vec![
+          session.id.0.clone().into(),
+          self.name.to_owned().into(),
+          parts.mapping.model.clone().into(),
+          id.into(),
+          ledger.into(),
+        ],
+      )
+      .await
+      .map(drop)
+      .map_err(|why| why.detail),
+    };
 
     // A run opened for a turn that never goes out is closed with it.
     if let Err(why) = marked {
       closed(ground, ledger, "failed", None, None).await;
       self.ended(&session.id).await;
-      return Err(why.detail);
+      return Err(why);
     }
 
     crate::job_words::session_began(&ground.db, id, &session.id.0).await;
@@ -5133,8 +5266,12 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
     }
 
     // The words kept for the job while no turn of it took them go out behind this turn's own prompt
-    // (docs/agent-control.md, 「Words for a running job」).
-    let kept = crate::job_words::carried(&ground.db, ground.peers.gate.as_ref(), id).await;
+    // (docs/agent-control.md, 「Words for a running job」). A branch takes none: they wait for a turn of the job's
+    // own line.
+    let kept = match self.branch {
+      Some(_) => crate::job_words::Carried::default(),
+      None => crate::job_words::carried(&ground.db, ground.peers.gate.as_ref(), id).await,
+    };
     let sent = self
       .sessions
       .send_turn(Turn {
@@ -5154,14 +5291,17 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
     if let Ok(end) = &sent
       && let_go(end)
     {
-      settle_let_go(ground, id, taken, parts.mapping.effort.clone(), end, kept, &parts.name).await;
+      if self.branch.is_none() {
+        settle_let_go(ground, id, taken, parts.mapping.effort.clone(), end, kept, &parts.name).await;
+      }
+
       closed(ground, ledger, agency_server::run_sweep::CUT, None, None).await;
       return Err(LET_GO.to_owned());
     }
 
     // The turn came back from its session, answered or not: its words are no longer the job's to go out with,
     // unless its stage was asked to move: the stage's new seat opens its session on them.
-    if !moved_away(ground, id).await {
+    if self.branch.is_none() && !moved_away(ground, id).await {
       keep_turn_words(&ground.db, id, None).await;
     }
 
@@ -5472,6 +5612,7 @@ pub async fn launched<S: Sessions + Send + Sync>(
     resume,
     carried,
     walked: Vec::new(),
+    branch: None,
   };
 
   carry_job(
@@ -5481,6 +5622,55 @@ pub async fn launched<S: Sessions + Send + Sync>(
       worker: &worker_name,
       holder: &holder,
       prompt: &prompt,
+      branch: None,
+    },
+    &mut carrier,
+  )
+  .await
+}
+
+/// One turn of a branch of a job's fork, opened on `words` in a new session: its end, or none where the job was
+/// called off before it came. The job's checkout stands as the turn that forked left it.
+pub(crate) async fn launched_branch<S: Sessions + Send + Sync>(
+  ground: &Ground,
+  sessions: Arc<S>,
+  id: i64,
+  branch: &Branch,
+  words: &str,
+) -> Result<Option<Ended>, String> {
+  let (member, prompt) = job(&ground.db, id).await.map_err(|why| why.error)?;
+  let worker = member["workerName"].as_str().unwrap_or_default().to_owned();
+  let holder = member["holderName"].as_str().unwrap_or_default().to_owned();
+  let orderer = orderer_of_job(ground, id).await?;
+  let title = prompt.lines().next().unwrap_or_default().trim_start_matches("# ").to_owned();
+  let name = format!("job-{id}{}{}", seats::BRANCH_KEY, branch.node);
+  let mut carrier = OnSession {
+    ground,
+    sessions,
+    member: &member,
+    worker: &worker,
+    role: &branch.role,
+    orderer: &orderer,
+    agent: None,
+    room: member["roomId"].as_i64().unwrap_or(0),
+    name: &name,
+    title: &title,
+    roads: 0,
+    began: now_ms(),
+    resume: None,
+    carried: Some(words.to_owned()),
+    walked: Vec::new(),
+    branch: Some(branch),
+  };
+
+  carry_job(
+    ground,
+    &Carried {
+      id,
+      worker: &worker,
+      holder: &holder,
+      prompt: words,
+      branch: Some(branch),
     },
     &mut carrier,
   )

@@ -1,7 +1,7 @@
 //! A backend of a test's own over the session contract, standing in for herdr where a test carries a job's turns:
 //! what it was asked to start and handed, and the answers it gives in order.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use agent_session::{
@@ -20,6 +20,9 @@ pub struct StandIn {
   pub prefix: Mutex<Option<String>>,
   /// A job whose stage is marked moved as the first turn handed is going out, so the move lands on a turn at work.
   pub moving: Mutex<Option<(sea_orm::DatabaseConnection, i64)>>,
+  /// Where set, a turn stands until `release` names the run it went out in, and answers with those words.
+  pub held: Mutex<Option<BTreeMap<String, String>>>,
+  released: tokio::sync::Notify,
 }
 
 impl StandIn {
@@ -33,6 +36,46 @@ impl StandIn {
       ),
       ..Self::default()
     })
+  }
+
+  pub fn holding() -> Arc<Self> {
+    Arc::new(Self {
+      held: Mutex::new(Some(BTreeMap::new())),
+      ..Self::default()
+    })
+  }
+
+  pub fn release(&self, run: &str, words: &str) {
+    self
+      .held
+      .lock()
+      .unwrap()
+      .as_mut()
+      .expect("the stand-in holds its turns")
+      .insert(run.into(), words.into());
+    self.released.notify_waiters();
+  }
+
+  // The run each turn handed went out in, with its words.
+  pub fn runs(&self) -> Vec<(String, String)> {
+    let run = |turn: &Turn| turn.context.work.as_ref().map(|work| work.name.clone()).unwrap_or_default();
+
+    self.sent.lock().unwrap().iter().map(|turn| (run(turn), turn.prompt.clone())).collect()
+  }
+
+  // The answer a held turn of `run` waits for.
+  async fn answered_for(&self, run: &str) -> String {
+    loop {
+      let released = self.released.notified();
+      tokio::pin!(released);
+      released.as_mut().enable();
+
+      if let Some(words) = self.held.lock().unwrap().as_mut().and_then(|held| held.remove(run)) {
+        return words;
+      }
+
+      released.await;
+    }
   }
 
   // Each turn handed, with the session it was started on: its road and the harness session it resumes.
@@ -87,7 +130,16 @@ impl Sessions for StandIn {
       _ => false,
     });
 
+    let run = turn.context.work.as_ref().map(|work| work.name.clone()).unwrap_or_default();
+    let holds = self.held.lock().unwrap().is_some();
+
     self.sent.lock().unwrap().push(turn);
+
+    if holds {
+      let words = self.answered_for(&run).await;
+
+      return Ok(TurnEnd::answered("job-run", words));
+    }
 
     let moving = self.moving.lock().unwrap().take();
 

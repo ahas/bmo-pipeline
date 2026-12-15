@@ -13,6 +13,9 @@ use bmo_agency_client::{
 
 const VARIABLE: &str = "AGENCY_JOB_SLOTS";
 
+/// What the key of a branch's slot request holds, which keeps it apart from those of the job's own line of turns.
+pub const BRANCH_KEY: &str = "-branch-";
+
 // Filled by the server program's pipeline alone, as it takes up what the last process left.
 static OVER: OnceLock<Arc<AgencySeats>> = OnceLock::new();
 
@@ -104,12 +107,20 @@ impl Seats<'_> {
     }
   }
 
-  /// An owner's newest request standing in `state`.
+  /// An owner's newest request standing in `state`, a branch's own left out.
   pub async fn newest(&self, owner: &str, state: &str) -> Result<Option<Request>, String> {
     match self {
       Self::Here(ground) => {
-        let token =
-          dispatch::newest_token(&ground.db, owner, state).await.map_err(|why| why.to_string())?;
+        let row = store::one(
+          &ground.db,
+          r#"SELECT "token" FROM "role_slot_requests"
+              WHERE "owner" = $1 AND "state" = $2 AND strpos("request_key", $3) = 0
+              ORDER BY "sequence" DESC LIMIT 1"#,
+          vec![owner.into(), state.into(), BRANCH_KEY.into()],
+        )
+        .await
+        .map_err(|why| why.detail)?;
+        let token = row.and_then(|row| row.try_get::<String>("", "token").ok());
 
         match token {
           Some(token) => dispatch::request(&ground.db, &token).await,
@@ -128,7 +139,7 @@ impl Seats<'_> {
           .map_err(said)?
           .items
           .into_iter()
-          .rfind(|held| held.state == state)
+          .rfind(|held| held.state == state && !held.request_key.contains(BRANCH_KEY))
           .map(read_as)
           .transpose()
       }
