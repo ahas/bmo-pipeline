@@ -5034,6 +5034,253 @@ async fn a_failed_verification_sends_back_the_last_part_s_implementation() {
   );
 }
 
+// Where the job's row keeps each node of its pipeline to stand, or null where it keeps none.
+async fn nodes(scratch: &Scratch, job: i64) -> Value {
+  store::one(
+    scratch.db(),
+    r#"SELECT "review_nodes" AS "n" FROM "jobs" WHERE "id" = $1"#,
+    vec![job.into()],
+  )
+  .await
+  .unwrap()
+  .and_then(|row| row.try_get::<Option<String>>("", "n").ok().flatten())
+  .and_then(|text| serde_json::from_str(&text).ok())
+  .unwrap_or(Value::Null)
+}
+
+// The default pipeline's nodes as a row keeps them: each node's state, which of its runs that is of, and how many
+// times a failed verdict led back into it.
+fn dev_nodes(
+  investigation: (&str, usize, i64),
+  implementation: (&str, usize, i64),
+  verification: (&str, usize, i64),
+) -> Value {
+  let node =
+    |(state, part, loops): (&str, usize, i64)| json!({ "state": state, "part": part, "loops": loops });
+
+  json!({ "pipeline": "AHAS Dev", "version": 1, "nodes": {
+    "investigation": node(investigation),
+    "implementation": node(implementation),
+    "verification": node(verification),
+  } })
+}
+
+// The moves the job's review wrote into its log, in order: each with its code, the stage it was made at and who
+// made it.
+async fn review_moves(scratch: &Scratch, job: i64) -> Vec<Value> {
+  store::all(
+    scratch.db(),
+    r#"SELECT "metadata" AS "m" FROM "agent_log" WHERE "job_id" = $1 AND "kind" = 'note' ORDER BY "id""#,
+    vec![job.into()],
+  )
+  .await
+  .unwrap()
+  .iter()
+  .filter_map(|row| row.try_get::<Option<String>>("", "m").ok().flatten())
+  .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+  .filter_map(|metadata| {
+    let made = metadata.get("jobReview")?;
+
+    Some(json!([made["code"], made["stage"], made["actor"]]))
+  })
+  .collect()
+}
+
+// The default pipeline from a job's first turn to its close, over work divided in two whose first verification
+// fails: the investigation, each part's implementation, the verification, the last part again and the
+// verification again, with the row keeping where each node stands at every turn (docs/job-review.md, 「Stages」 and
+// 「Parts」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_the_close() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let review = &policy::job_review::JOB_REVIEW;
+  let fixed = fixed_plan();
+  let rejection = review.verifier_rejection.split('{').next().unwrap_or_default().trim();
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(144, item(144, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-dp", 99, 144, &fixed, 1).await;
+  // The row as a job's launch leaves it, before its review opened.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stages" = NULL, "review_stage" = NULL, "review_turn" = NULL
+         WHERE "id" = 99"#,
+      vec![],
+    )
+    .await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-dp", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-dp", "work/144");
+
+  let first = agency_jobs::job_review::opened(&ground, 99).await.expect("the review opened");
+
+  assert!(first.contains("stage 1 of 3") && first.contains(fixed[0]), "{first}");
+  assert_eq!(
+    nodes(&scratch, 99).await,
+    dev_nodes(("running", 1, 0), ("waiting", 0, 0), ("waiting", 0, 0))
+  );
+
+  said_done_in(&ground, 99, &[], &["Mend the guard", "Mend its test"]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 99, "The work divides in two.", None, true)
+    .await
+    .unwrap();
+
+  assert!(handed.words.contains("stage 2 of 4"), "{}", handed.words);
+  assert!(handed.words.contains("part 1 of 2"), "{}", handed.words);
+  assert!(handed.words.contains("Mend the guard"), "{}", handed.words);
+  assert!(handed.words.contains("The work divides in two."), "{}", handed.words);
+  assert_eq!(
+    nodes(&scratch, 99).await,
+    dev_nodes(("done", 1, 0), ("running", 1, 0), ("waiting", 0, 0))
+  );
+
+  said_done(&ground, 99, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 99, "Part one is built.", None, true)
+    .await
+    .unwrap();
+
+  assert!(handed.words.contains("stage 3 of 4"), "{}", handed.words);
+  assert!(handed.words.contains("part 2 of 2"), "{}", handed.words);
+  assert!(handed.words.contains("Mend its test"), "{}", handed.words);
+  assert_eq!(
+    nodes(&scratch, 99).await,
+    dev_nodes(("done", 1, 0), ("running", 2, 0), ("waiting", 0, 0))
+  );
+
+  said_done(&ground, 99, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 99, "Part two is built.", None, true)
+    .await
+    .unwrap();
+
+  assert!(handed.words.contains("stage 4 of 4"), "{}", handed.words);
+  assert!(handed.words.contains(review.verifier_ask.trim()), "{}", handed.words);
+  assert!(handed.words.contains("Part two is built."), "{}", handed.words);
+  assert!(handed.words.contains("guard.txt"), "{}", handed.words);
+  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 0), ("running", 1, 0)));
+
+  agency_jobs::job_review::reported(&ground, 99, "The guard still bites.", None, true).await;
+
+  let words = owed_turn(&scratch, 99).await[1].as_str().unwrap_or_default().to_owned();
+
+  assert!(words.contains("stage 3 of 4"), "{words}");
+  assert!(words.contains(rejection) && words.contains("The guard still bites."), "{words}");
+  assert!(words.contains(review.run_on_ask.trim()), "{words}");
+  assert_eq!(
+    nodes(&scratch, 99).await,
+    dev_nodes(("done", 1, 0), ("running", 2, 1), ("failed", 1, 0))
+  );
+
+  said_done(&ground, 99, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 99, "The guard is mended.", None, true)
+    .await
+    .unwrap();
+
+  assert!(handed.words.contains("stage 4 of 4"), "{}", handed.words);
+  assert!(handed.words.contains("The guard is mended."), "{}", handed.words);
+  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 1), ("running", 1, 0)));
+
+  turns_held(&scratch, 99, "worker-dp").await;
+  said_done(&ground, 99, &[]).await;
+  agency_jobs::job_review::reported(&ground, 99, "The change passes every check.", None, true).await;
+
+  assert_eq!(stands(&scratch, 99).await, json!({ "stage": null, "waits": "close", "turn": null }));
+  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 1), ("done", 1, 0)));
+
+  agency_jobs::job_review::owed_turns(ground.clone(), None).await;
+
+  assert_eq!(owed_turn(&scratch, 99).await[0], json!("close"), "the close is handed over");
+  assert_eq!(
+    review_moves(&scratch, 99).await,
+    [
+      json!(["ran-on", 1, "agency"]),
+      json!(["ran-on", 2, "agency"]),
+      json!(["ran-on", 3, "agency"]),
+      json!(["verifier-rejected", 4, "verifier"]),
+      json!(["ran-on", 3, "agency"]),
+      json!(["verifier-passed", 4, "verifier"]),
+      json!(["close-handed", null, "agency"]),
+    ]
+  );
+
+  let held = peers.lock().unwrap();
+  let kinds: Vec<&str> = held.reviews[&144].iter().filter_map(|one| one["kind"].as_str()).collect();
+
+  assert_eq!(
+    kinds,
+    [
+      "opened",
+      "report",
+      "plan",
+      "report",
+      "report",
+      "report",
+      "rejection",
+      "report",
+      "report"
+    ],
+    "{kinds:?}"
+  );
+  assert!(held.instructed().is_empty(), "nothing was told to the orderer: {:?}", held.instructed());
+}
+
+// A job that was running before its row kept any node holds its stage number alone: it is read as the node of the
+// default pipeline at that stage and goes on from there, its row keeping the nodes from its next move on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_keeping_only_its_stage_number_goes_on_from_the_node_of_that_stage() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let review = &policy::job_review::JOB_REVIEW;
+  let fixed = fixed_plan();
+
+  peers.lock().unwrap().items.insert(145, item(145, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-ls", 101, 145, &fixed, 2).await;
+  checkout_of(&scratch, home.path(), "worker-ls", false, false).await;
+  assert_eq!(nodes(&scratch, 101).await, Value::Null);
+
+  said_done(&ground, 101, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 101, "The guard is mended.", None, true)
+    .await
+    .unwrap();
+
+  assert!(
+    handed.words.contains("stage 3 of 3") && handed.words.contains(fixed[2]),
+    "{}",
+    handed.words
+  );
+  assert!(handed.words.contains(review.verifier_ask.trim()), "{}", handed.words);
+  assert!(handed.words.contains("The guard is mended."), "{}", handed.words);
+  assert_eq!(stands(&scratch, 101).await, json!({ "stage": 3, "waits": null, "turn": "work" }));
+  assert_eq!(nodes(&scratch, 101).await, dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 0)));
+
+  peers.lock().unwrap().items.insert(146, item(146, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-lv", 102, 146, &fixed, 3).await;
+  checkout_of(&scratch, home.path(), "worker-lv", false, false).await;
+  assert_eq!(nodes(&scratch, 102).await, Value::Null);
+
+  agency_jobs::job_review::reported(&ground, 102, "The guard still bites.", None, true).await;
+
+  let words = owed_turn(&scratch, 102).await[1].as_str().unwrap_or_default().to_owned();
+
+  assert!(words.contains("stage 2 of 3") && words.contains("The guard still bites."), "{words}");
+  assert_eq!(stands(&scratch, 102).await, json!({ "stage": 2, "waits": null, "turn": "work" }));
+  assert_eq!(
+    nodes(&scratch, 102).await,
+    dev_nodes(("done", 1, 0), ("running", 1, 1), ("failed", 1, 0))
+  );
+}
+
 // A verification that finds no change to the code can make the work pass says so, and the work goes to the orderer
 // at once with what stands in its way, never back to its implementation to come round again (docs/job-review.md,
 // 「Stages」).
