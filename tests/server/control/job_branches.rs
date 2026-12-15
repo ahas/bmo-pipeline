@@ -6,7 +6,8 @@ use std::time::Duration;
 use agency_jobs::job_branches::take_up;
 use agency_jobs::job_review::{carried_on, forget_said, reported, say_done};
 use agency_jobs::job_turn::heard;
-use agency_jobs::pipeline_graph::{Progress, install, stage_of, steps};
+use agency_jobs::node_agents::declaration_name;
+use agency_jobs::pipeline_graph::{Progress, install, stage_of, stand, steps};
 use agency_server::job_listener::Moment;
 use agency_server::places::Ground;
 use agency_server::queue::{cancels, settings, stops};
@@ -15,7 +16,7 @@ use agency_server::turn_marks;
 use agency_server::turn_marks::Mark;
 use agency_server::turn_pickup::{self, InFlight};
 use agent_session::TurnEnd;
-use policy::job_review::{Condition, Edge, Pipeline};
+use policy::job_review::{Condition, Edge, NodeAgent, Pipeline};
 use serde_json::{Value, json};
 
 use super::job_reviews::{call, checkout_of, front, ground_on_peers, running_at, seated};
@@ -328,6 +329,64 @@ async fn two_branches_run_side_by_side_and_the_join_hands_both_reports_on() {
     [&json!(5), &Value::Null, &json!("running")],
     "{at}"
   );
+}
+
+// A branch whose node references an agent runs on it, and one whose node declares an agent runs on the seat given of
+// the declaration (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_runs_on_the_agent_its_node_references_or_declares() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let mut graph = forked();
+
+  graph.name = "Branch agent test".to_owned();
+  graph.node.iter_mut().for_each(|node| match node.key.as_str() {
+    "review_a" => node.seat = Some("verifier-pin".to_owned()),
+    "review_b" => {
+      node.declare = Some(NodeAgent {
+        prompt: "Read it twice.".to_owned(),
+        provider: "deepseek".to_owned(),
+        model: "deepseek-flash".to_owned(),
+        effort: None,
+      });
+    }
+    _ => {}
+  });
+
+  let ground = forking(&scratch, home.path(), graph.clone(), "worker-ba", 94).await;
+  let sessions = StandIn::holding();
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model")
+         VALUES ('verifier-pin', 'verifier', 'deepseek', 'deepseek-flash')"#,
+      vec![],
+    )
+    .await;
+  stand(&ground, graph.clone()).await.unwrap();
+  crate::support::rows::taking_work(scratch.db()).await;
+  seated(&scratch, 94).await;
+  forked_out(&ground, &sessions, 94).await;
+  sent(&sessions, 2).await;
+
+  let asked = store::all(
+    scratch.db(),
+    r#"SELECT "request_key", "seat" FROM "role_slot_requests"
+       WHERE "owner" = 'job-94' AND "request_key" LIKE '%-branch-%'"#,
+    vec![],
+  )
+  .await
+  .unwrap();
+  let seat_of = |key: &str| {
+    asked
+      .iter()
+      .find(|row| row.try_get::<String>("", "request_key").unwrap().contains(&format!("-branch-{key}-")))
+      .and_then(|row| row.try_get::<Option<String>>("", "seat").unwrap())
+  };
+  let declared = declaration_name(&graph.name, graph.find("review_b").unwrap());
+
+  assert_eq!(seat_of("review_a").as_deref(), Some("verifier-pin"), "{}", asked.len());
+  assert_eq!(seat_of("review_b"), Some(format!("{declared}-p")));
 }
 
 // The fork graph with two more read-only branches, one more than a job holds seats for.

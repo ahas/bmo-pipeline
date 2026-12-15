@@ -501,10 +501,12 @@ async fn words_of(
   let report = report_before(ground, id, standing, &pipeline, key).await?;
   let content = job_review::handover_content(ground, id, standing, stage, count, &report).await?;
   let words = job_review::stage_words(ground, standing, stage, &content).await;
+  let agent = work::branch_agent(ground, id, &pipeline, node).await?;
   let branch = Branch {
     node: node.key.clone(),
     role: node.agent.clone(),
     stage,
+    agent,
   };
 
   Ok((branch, words))

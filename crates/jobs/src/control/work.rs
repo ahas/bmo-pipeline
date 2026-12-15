@@ -1025,7 +1025,10 @@ impl Route for CreateJob {
     let pipeline = resumed
       .as_ref()
       .map_or_else(|| pipeline_graph::of(None), |(.., pipeline)| pipeline.clone());
-    let stage_seats = StageSeats::of(&pipeline, &item, account);
+    let node_seats = node_seats_of(call.ground(), &pipeline, account)
+      .await
+      .map_err(|why| Refused::new(StatusCode::BAD_GATEWAY, why))?;
+    let stage_seats = StageSeats::of(&pipeline, &item, account, &node_seats);
     let first_stage = resumed.as_ref().map_or(1, |&(_, stage, ..)| stage);
     let fallback_role = crate::job_review::first_stage_role(&pipeline);
     let stage_seat = resumed
@@ -2546,6 +2549,8 @@ pub struct Branch {
   pub node: String,
   pub role: String,
   pub stage: i64,
+  /// The agent the node runs on, none where it runs on a seat its role gives.
+  pub agent: Option<String>,
 }
 
 impl Carried<'_> {
@@ -2557,10 +2562,10 @@ impl Carried<'_> {
     }
   }
 
-  // The agent the turn's stage names, which no branch has.
+  // The agent the turn's stage names.
   async fn agent(&self, ground: &Ground) -> Option<String> {
     match self.branch {
-      Some(_) => None,
+      Some(branch) => branch.agent.clone(),
       None => item_agent_of_job(ground, self.id).await,
     }
   }
@@ -3904,8 +3909,15 @@ pub(super) struct StageSeats {
 
 impl StageSeats {
   /// What the item's labels name for every stage of the plan, the stage's own labels over the item's own: the
-  /// item's own `agent` and `model` name the first stage alone, and every stage after it runs as its role.
-  fn of(pipeline: &Pipeline, item: &Value, account: Option<i64>) -> Self {
+  /// item's own `agent` and `model` name the first stage alone, and every stage after it runs as its role. A stage
+  /// whose labels name neither an agent nor a model takes the agent its node names, from `agents` by node key
+  /// (docs/job-review.md, 「Stages」).
+  fn of(
+    pipeline: &Pipeline,
+    item: &Value,
+    account: Option<i64>,
+    agents: &BTreeMap<String, String>,
+  ) -> Self {
     let labels = &item["labels"];
     let place = item["queueName"]
       .as_str()
@@ -3917,10 +3929,13 @@ impl StageSeats {
       .iter()
       .enumerate()
       .map(|(at, node)| {
-        (
-          node.key.clone(),
-          agency_server::repositories::stage_seat(labels, &node.key, &node.agent, at == 0),
-        )
+        let mut seat = agency_server::repositories::stage_seat(labels, &node.key, &node.agent, at == 0);
+
+        if seat.agent.is_none() && seat.model.is_none() {
+          seat.agent = agents.get(&node.key).cloned();
+        }
+
+        (node.key.clone(), seat)
       })
       .collect();
 
@@ -3995,7 +4010,26 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   };
   let nodes = row.try_get("", "review_nodes").map_err(|why| why.to_string())?;
   let pipeline = crate::job_review::pipeline_kept(nodes).map_err(|why| format!("job {id}: {why}"))?;
-  let Some((key, seat)) = config.at(&pipeline, stage, count) else { return Ok(true) };
+  let Some(key) = crate::job_review::stage_key(&pipeline, stage, count) else {
+    return Ok(true);
+  };
+  // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names.
+  let seat = match config.stages.get(key) {
+    Some(seat) => seat.clone(),
+    None => {
+      let Some(node) = pipeline.find(key) else { return Ok(true) };
+      let Some(agent) = crate::node_agents::seat_of(ground, &pipeline.name, node, config.account).await?
+      else {
+        return Ok(true);
+      };
+
+      StageSeat {
+        agent: Some(agent),
+        model: None,
+        role: Some(node.agent.clone()).filter(|role| !role.is_empty()),
+      }
+    }
+  };
   let current_agent: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let current_model: Option<String> = row.try_get("", "item_model").map_err(|why| why.to_string())?;
   let current_role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
@@ -4164,6 +4198,42 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   }
 
   Ok(true)
+}
+
+// The agent each node of `pipeline` runs on for `account`, by node key: the one its reference names or the seat given
+// of the declaration it holds. A node that names none is left out.
+async fn node_seats_of(
+  ground: &Ground,
+  pipeline: &Pipeline,
+  account: Option<i64>,
+) -> Result<BTreeMap<String, String>, String> {
+  let mut agents = BTreeMap::new();
+
+  for node in &pipeline.node {
+    if let Some(agent) = crate::node_agents::seat_of(ground, &pipeline.name, node, account).await? {
+      agents.insert(node.key.clone(), agent);
+    }
+  }
+
+  Ok(agents)
+}
+
+// The agent a branch's node runs on: the seat the launch kept for it, else the one its node names now.
+pub(crate) async fn branch_agent(
+  ground: &Ground,
+  id: i64,
+  pipeline: &Pipeline,
+  node: &policy::job_review::Node,
+) -> Result<Option<String>, String> {
+  let config = stage_seats_of(ground, id).await?;
+
+  match config.as_ref().and_then(|config| config.stages.get(&node.key)) {
+    Some(seat) => Ok(seat.agent.clone()),
+    None => {
+      crate::node_agents::seat_of(ground, &pipeline.name, node, config.and_then(|config| config.account))
+        .await
+    }
+  }
 }
 
 // The wait of a stage that names no agent and runs as another role while the job's place holds no seat of that
@@ -5713,7 +5783,7 @@ pub(crate) async fn launched_branch<S: Sessions + Send + Sync>(
     worker: &worker,
     role: &branch.role,
     orderer: &orderer,
-    agent: None,
+    agent: branch.agent.as_deref(),
     room: member["roomId"].as_i64().unwrap_or(0),
     name: &name,
     title: &title,

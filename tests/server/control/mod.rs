@@ -17,6 +17,7 @@ mod job_roads;
 mod job_stops;
 mod jobs;
 mod loans;
+mod node_stages;
 mod pane_death;
 mod picked_up_road_wait;
 mod pickup_restart;
