@@ -144,6 +144,13 @@ impl Progress {
     }
   }
 
+  /// Takes each node's count of loops from `kept`, the nodes of a job this one took up again.
+  pub fn keep_loops(&mut self, kept: &Progress) {
+    for (key, at) in &mut self.nodes {
+      at.loops = kept.nodes.get(key).map_or(at.loops, |kept| kept.loops);
+    }
+  }
+
   /// The stage number of the running node in a plan of `count` stages; none where no node runs.
   pub fn stage(&self, pipeline: &Pipeline, count: usize) -> Option<i64> {
     self.running(&layout(pipeline, count)).map(number)

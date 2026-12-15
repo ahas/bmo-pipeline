@@ -4897,57 +4897,183 @@ async fn the_latest_running_word_keeps_the_checks_owed_once_live() {
 // as an examined one, with the ceiling reached, so the orderer may put it to the owner (docs/job-review.md,
 // 「Stages」).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_verifier_s_failed_verdict_at_the_ceiling_goes_to_the_orderer() {
+async fn a_loop_taken_its_most_stops_at_a_question_to_the_supervisor() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let review = &policy::job_review::JOB_REVIEW;
+  let rejection = review.verifier_rejection.split('{').next().unwrap_or_default().trim();
 
   peers.lock().unwrap().items.insert(122, item(122, "leased", json!({ "roomId": -5 })));
   running_at(&scratch, "worker-vc", 82, 122, &fixed_plan(), 3).await;
-  checkout_of(&scratch, home.path(), "worker-vc", false, false).await;
-  let spent = dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 9)).to_string();
 
+  let base = checkout_of(&scratch, home.path(), "worker-vc", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-vc", "work/122");
+
+  let looped = dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 8)).to_string();
+
+  // The job-wide count bounds no loop.
   scratch
     .run(
-      r#"UPDATE "jobs" SET "rejections" = 9, "review_nodes" = $1 WHERE "id" = 82"#,
-      vec![spent.into()],
+      r#"UPDATE "jobs" SET "rejections" = 20, "review_nodes" = $1 WHERE "id" = 82"#,
+      vec![looped.into()],
     )
     .await;
 
   agency_jobs::job_review::reported(&ground, 82, "The guard still refuses a good command.", None, true)
     .await;
 
+  let words = owed_turn(&scratch, 82).await[1].as_str().unwrap_or_default().to_owned();
+
+  assert!(
+    words.contains(rejection) && words.contains("The guard still refuses a good command."),
+    "{words}"
+  );
   assert_eq!(
-    stands(&scratch, 82).await,
-    json!({ "stage": 3, "waits": null, "turn": null }),
-    "the failed report stands at the orderer's check"
+    nodes(&scratch, 82).await,
+    dev_nodes(("done", 1, 0), ("running", 1, 0), ("failed", 1, 9))
   );
 
-  let (check, rejections) = store::one(
-    scratch.db(),
-    r#"SELECT "review_check" AS "c", "rejections" AS "r" FROM "jobs" WHERE "id" = 82"#,
-    vec![],
-  )
-  .await
-  .unwrap()
-  .map(|row| (row.try_get::<Option<String>>("", "c").unwrap(), row.try_get::<i64>("", "r").unwrap()))
-  .unwrap();
+  said_done(&ground, 82, &[]).await;
+  agency_jobs::job_review::reported(&ground, 82, "The guard is mended.", None, true)
+    .await
+    .expect("the rework ran on to the verification");
+  agency_jobs::job_review::reported(&ground, 82, "The guard still bites.", None, true).await;
 
-  assert_eq!((check.as_deref(), rejections), (Some("promises"), 10));
+  assert_eq!(stands(&scratch, 82).await, json!({ "stage": 3, "waits": null, "turn": null }));
+
+  let row =
+    store::one(scratch.db(), r#"SELECT "state", "review_question" FROM "jobs" WHERE "id" = 82"#, vec![])
+      .await
+      .unwrap()
+      .unwrap();
+
+  assert_eq!(row.try_get::<String>("", "state").unwrap(), "reviewing");
+  assert_eq!(row.try_get::<Option<i64>>("", "review_question").unwrap(), Some(1));
+  assert_eq!(
+    review_moves(&scratch, 82).await,
+    [
+      json!(["verifier-rejected", 3, "verifier"]),
+      json!(["ran-on", 2, "agency"]),
+      json!(["verifier-handed", 3, "verifier"]),
+      json!(["escalated", 3, "agency"]),
+    ]
+  );
+
+  let held = peers.lock().unwrap();
+  let asked: Vec<_> = held
+    .calls
+    .iter()
+    .filter(|call| call.method.as_str() == "POST" && call.path == "/questions")
+    .collect();
+
+  assert_eq!(asked.len(), 1);
+  assert_eq!(asked[0].body["addressee"], "supervisor");
+
+  let text = asked[0].body["text"].as_str().unwrap_or_default();
+
+  assert!(text.contains("The guard still bites."), "{text}");
+  assert!(held.instructed().is_empty(), "the question is the one telling: {:?}", held.instructed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spent_loop_whose_question_cannot_be_put_is_told_to_the_orderer() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(123, item(123, "leased", json!({ "roomId": -5 })));
+    held.failing.insert("/questions".to_owned());
+  }
+
+  running_at(&scratch, "worker-vq", 83, 123, &fixed_plan(), 3).await;
+  checkout_of(&scratch, home.path(), "worker-vq", false, false).await;
+
+  let looped = dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 9)).to_string();
+
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_nodes" = $1 WHERE "id" = 83"#, vec![looped.into()])
+    .await;
+
+  agency_jobs::job_review::reported(&ground, 83, "The guard still bites.", None, true).await;
 
   let order = peers
     .lock()
     .unwrap()
     .instructed()
     .into_iter()
-    .find(|body| body["kind"] == "job-review:122")
+    .find(|body| body["kind"] == "job-review:123")
     .expect("the orderer was told")["said"]["order"]
     .as_str()
     .unwrap_or_default()
     .to_owned();
 
-  assert!(order.starts_with("Job#122 review: job 82, stage "), "{order}");
   assert!(order.ends_with("check promises"), "{order}");
+}
+
+// One failed verification, the rework it sends back and that rework running on to the verification again.
+async fn failed_and_reworked(ground: &Arc<Ground>, job: i64) {
+  agency_jobs::job_review::reported(ground, job, "The guard still bites.", None, true).await;
+  said_done(ground, job, &[]).await;
+  agency_jobs::job_review::reported(ground, job, "The guard is mended.", None, true)
+    .await
+    .expect("the rework ran on to the verification");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loop_s_count_holds_across_a_restart_and_a_resumed_job() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(124, item(124, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-vr", 84, 124, &fixed_plan(), 3).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-vr", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-vr", "work/124");
+
+  for _ in 0..4 {
+    failed_and_reworked(&ground, 84).await;
+  }
+
+  drop(ground);
+
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(124, item(124, "leased", json!({ "roomId": -5 })));
+
+  for loops in 5..=9 {
+    failed_and_reworked(&ground, 84).await;
+    assert_eq!(nodes(&scratch, 84).await["nodes"]["verification"]["loops"], json!(loops));
+  }
+
+  assert!(peers.lock().unwrap().questions.is_empty());
+
+  agency_jobs::job_review::reported(&ground, 84, "The guard still bites.", None, true).await;
+
+  assert_eq!(peers.lock().unwrap().questions.len(), 1);
+  assert_eq!(stands(&scratch, 84).await, json!({ "stage": 3, "waits": null, "turn": null }));
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'stopped' WHERE "id" = 84"#, vec![]).await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent", "resumed_from")
+         VALUES (86, 124, 0, 'harness', 86, 'worker-vr', 'starting', $1, '# Mend the guard', 'worker-01', 84)"#,
+      vec![now_ms().into()],
+    )
+    .await;
+
+  agency_jobs::job_review::opened(&ground, 86)
+    .await
+    .expect("the review opens on the verification");
+
+  assert_eq!(nodes(&scratch, 86).await, dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 9)));
 }
 
 // The plan of work an investigation divided into parts: the investigation, an implementation for each part, and

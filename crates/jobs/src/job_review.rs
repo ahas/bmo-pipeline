@@ -611,8 +611,9 @@ enum Ran {
     stages: Vec<String>,
     nodes: Progress,
   },
-  /// The verifier ruled on the change: whether it passes, what the job's checkouts hold that does not, and what
-  /// stands outside the code where it said no change to the code can make it pass.
+  /// The verifier ruled on the change and no `pass` edge takes the work on: whether it passes, what the job's
+  /// checkouts hold that does not, and what stands outside the code where it said no change to the code can make it
+  /// pass.
   Verdict {
     pass: bool,
     found: Vec<String>,
@@ -640,9 +641,13 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
     return Ran::Short(vec![JOB_REVIEW.run_on_unread.clone()]);
   };
 
+  let plan = plan_of_job(standing);
+  let count = plan.steps.len();
+  let mut outcome = Outcome::Done;
+
   // The verifier's own verdict is the stage's ruling: the word with `bmo job done` says the result passes, and
-  // nothing of the job's checkouts may stand outside a commit for the close
-  // (docs/job-review.md, 「Stages」).
+  // nothing of the job's checkouts may stand outside a commit for the close. A pass a `pass` edge leads on from
+  // runs on as a work stage does (docs/job-review.md, 「Stages」).
   if step.examiner == Examiner::Verifier {
     let found = open_work(ground, id, standing).await;
     let pass = matches!(said, Said::Stands { .. }) && found.is_empty();
@@ -651,11 +656,19 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
       _ => None,
     };
 
-    return Ran::Verdict {
-      pass,
-      found,
-      blocked,
-    };
+    outcome = Outcome::Pass;
+
+    let leads_on = standing.nodes_in(count).is_some_and(|mut nodes| {
+      matches!(pipeline_graph::next(&JOB_REVIEW.pipeline, &mut nodes, count, outcome), Next::Run { .. })
+    });
+
+    if !(pass && leads_on) {
+      return Ran::Verdict {
+        pass,
+        found,
+        blocked,
+      };
+    }
   }
 
   let mut found = Vec::new();
@@ -669,12 +682,10 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
 
   found.extend(open_work(ground, id, standing).await);
 
-  let plan = plan_of_job(standing);
-  let count = plan.steps.len();
   let mut nodes = standing.nodes_in(count);
   let went = nodes
     .as_mut()
-    .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Done));
+    .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, outcome));
   let next = match went {
     Some(Next::Run { stage }) if !plan.finished => Some(stage),
     Some(Next::Branches(to)) => {
@@ -999,9 +1010,9 @@ async fn head_labels(db: &DatabaseConnection, id: i64, standing: &Standing) -> V
   labels
 }
 
-/// The verifier's pass written as the stage's ruling: its report entered, and the close owed where a commit stands
-/// outside its main, or the report put to the final examination where none does, since the verification stands
-/// last and checks the whole work once (docs/job-review.md, 「Stages」).
+/// The verifier's pass that no `pass` edge leads on from, written as the stage's ruling: its report entered, and
+/// the close owed where a commit stands outside its main, or the report put to the final examination where none
+/// does (docs/job-review.md, 「Stages」).
 async fn verifier_passed(
   ground: &Ground,
   id: i64,
@@ -1107,9 +1118,8 @@ async fn verifier_passed(
 }
 
 /// The verifier's failed verdict written as the stage's ruling: its report entered, and the implementation handed
-/// the work again with the verifier's grounds (docs/job-review.md, 「Stages」). Where the work was sent back as
-/// often as the review's ceiling, the report is handed to the orderer as an examined one, which may put it to the
-/// owner.
+/// the work again with the verifier's grounds (docs/job-review.md, 「Stages」). Where the `fail` edge was taken its
+/// most, the report stands examined and is put to the supervisor as a question.
 async fn verifier_failed(
   ground: &Ground,
   id: i64,
@@ -1129,16 +1139,16 @@ async fn verifier_failed(
   if let Some(why) = blocked {
     let told = fill_marks(&JOB_REVIEW.verifier_blocked, &[("why", &why), ("words", words)]);
 
-    return verifier_examined(ground, id, standing, &told, spent).await;
+    return verifier_examined(ground, id, standing, &told, spent, false).await;
   }
 
   let implementation = match went {
     Next::Loop { stage } => stage,
-    Next::Bounded => return verifier_examined(ground, id, standing, words, spent).await,
+    Next::Bounded => return verifier_examined(ground, id, standing, words, spent, true).await,
     Next::Branches(to) => {
       let told = format!("{words}\n\n{}", branches_refused(&to));
 
-      return verifier_examined(ground, id, standing, &told, spent).await;
+      return verifier_examined(ground, id, standing, &told, spent, false).await;
     }
     Next::Run { .. } | Next::End => return None,
   };
@@ -1216,14 +1226,16 @@ async fn verifier_failed(
   })
 }
 
-/// The verifier's failed report handed to the orderer once the work was sent back as often as the review's
-/// ceiling: the report stands at the `promises` check, and the orderer may put it to the owner.
+/// The verifier's failed report that sends no work back, standing at the `promises` check. Where the loop is
+/// `spent_out` it is put to the supervisor as a question; otherwise, or where the question could not be put, the
+/// orderer is told of the check.
 async fn verifier_examined(
   ground: &Ground,
   id: i64,
   standing: &Standing,
   words: &str,
   spent: Option<Spent>,
+  spent_out: bool,
 ) -> Option<Handover> {
   let db = &ground.db;
   let check = JOB_REVIEW.check.name.clone();
@@ -1266,17 +1278,28 @@ async fn verifier_examined(
   let labels = head_labels(db, id, standing).await;
 
   entry(ground.vars(), id, standing, "report", &told, &standing.worker, labels).await;
-  tell_check(db, ground.vars(), id, &moved, Heard::Report, &Said::Unsaid, None).await;
   moves::moved(db, id, moves::VERIFIER_HANDED, "verifier", standing.stage, standing.round).await;
+
+  let asked = spent_out
+    && match escalated(ground, &JOB_REVIEW.actor, id, &moved, &told).await {
+      Ok(_) => true,
+      Err(why) => {
+        eprintln!("job {id}: its spent loop was not put to the supervisor: {}", why.error);
+        false
+      }
+    };
+
+  if !asked {
+    tell_check(db, ground.vars(), id, &moved, Heard::Report, &Said::Unsaid, None).await;
+    println!(
+      "job {id}: the verifier failed stage {}, which the orderer takes as its check",
+      standing.stage.unwrap_or_default()
+    );
+  }
 
   if let Ok((member, _)) = job(db, id).await {
     publish(ground, "job.changed", member);
   }
-
-  println!(
-    "job {id}: the verifier failed stage {}, which the orderer takes as its check",
-    standing.stage.unwrap_or_default()
-  );
 
   None
 }
@@ -1341,13 +1364,25 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
     Some(from) => stopped_review(&ground.db, from).await?,
     None => None,
   };
-  let (stages, seed, parts, finding, live_checks) = match stopped {
-    Some(stopped) => (stopped.stages, stopped.stage, stopped.parts, stopped.finding, stopped.live_checks),
-    None => (fixed_plan().steps, 1, None, None, None),
+  let (stages, seed, parts, finding, live_checks, looped) = match stopped {
+    Some(stopped) => (
+      stopped.stages,
+      stopped.stage,
+      stopped.parts,
+      stopped.finding,
+      stopped.live_checks,
+      stopped.nodes,
+    ),
+    None => (fixed_plan().steps, 1, None, None, None, None),
   };
 
   // A new job runs its pipeline's first node, and a resumed one the node at the stage it goes on from.
-  let nodes = Progress::from_stage(&JOB_REVIEW.pipeline, Some(seed), stages.len());
+  let mut nodes = Progress::from_stage(&JOB_REVIEW.pipeline, Some(seed), stages.len());
+
+  // The loops of the job taken up count against the same most.
+  if let (Some(nodes), Some(looped)) = (&mut nodes, &looped) {
+    nodes.keep_loops(looped);
+  }
 
   if let Err(why) = run(
     &ground.db,
@@ -1410,13 +1445,15 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
 }
 
 /// What the review of a job resumed from kept: the plan it ran, the stage it goes on from, the parts and the
-/// finding the investigation left, and the checks owed once the change is live, as the row writes them.
+/// finding the investigation left, the checks owed once the change is live, as the row writes them, and its nodes,
+/// whose counts of loops go on.
 struct Stopped {
   stages: Vec<String>,
   stage: i64,
   parts: Option<String>,
   finding: Option<String>,
   live_checks: Option<String>,
+  nodes: Option<Progress>,
 }
 
 // The review a job resumed from kept, where it stood past its first stage; none where it did not. A job past its
@@ -1427,7 +1464,8 @@ async fn stopped_review(db: &DatabaseConnection, id: i64) -> Result<Option<Stopp
   };
   let Some(row) = one(
     db,
-    r#"SELECT "review_stages", "review_stage", "review_parts", "review_finding", "review_live_checks"
+    r#"SELECT "review_stages", "review_stage", "review_parts", "review_finding", "review_live_checks",
+         "review_nodes"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
@@ -1454,6 +1492,7 @@ async fn stopped_review(db: &DatabaseConnection, id: i64) -> Result<Option<Stopp
     parts: text("review_parts")?,
     finding: text("review_finding")?,
     live_checks: text("review_live_checks")?,
+    nodes: kept(text("review_nodes")?, "review_nodes").map_err(|why| format!("job {id}: {why}"))?,
   }))
 }
 
