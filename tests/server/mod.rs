@@ -24,6 +24,7 @@ mod pipeline_answers;
 mod pipeline_apart;
 mod pipeline_graph;
 mod pipeline_restarts;
+mod pipeline_store;
 mod places;
 mod queue;
 mod review_sessions;

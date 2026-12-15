@@ -67,14 +67,21 @@ pub fn runnable(pipeline: &Pipeline) -> Pipeline {
   view
 }
 
+/// The line a job runs for `pipeline`, its reviews that stand aside taken out, where both the definition as written
+/// and that line can be run; else why not.
+pub fn verify(pipeline: &Pipeline) -> Result<Pipeline, String> {
+  check(pipeline)?;
+
+  let view = runnable(pipeline);
+
+  check(&view)?;
+  Ok(view)
+}
+
 /// Stands `pipeline` under its name and version, where it can be run: its definition as written is checked, and so
 /// is the line a job runs, which has its reviews that stand aside taken out.
 pub fn install(pipeline: Pipeline) -> Result<(), String> {
-  check(&pipeline)?;
-
-  let view = Arc::new(runnable(&pipeline));
-
-  check(&view)?;
+  let view = Arc::new(verify(&pipeline)?);
 
   let key = (pipeline.name.clone(), pipeline.version);
 
@@ -102,8 +109,13 @@ pub async fn stand(ground: &Ground, pipeline: Pipeline) -> Result<(), String> {
 /// Takes the pipeline named `name` off as the one its name stands for, with the agents its nodes declared and the
 /// seats given of them. Its versions stay, so a job that began on one runs on it to its end.
 pub async fn remove(ground: &Ground, name: &str) -> Result<(), String> {
-  INSTALLED.write().unwrap_or_else(PoisonError::into_inner).remove(name);
+  retire(name);
   crate::node_agents::withdraw(ground, name).await
+}
+
+/// Takes the pipeline named `name` off as the one its name stands for, keeping its versions.
+pub fn retire(name: &str) {
+  INSTALLED.write().unwrap_or_else(PoisonError::into_inner).remove(name);
 }
 
 /// The latest pipeline installed under `name`, else the policy's own.

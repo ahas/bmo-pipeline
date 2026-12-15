@@ -14,10 +14,21 @@ use policy::queue_idle::QUEUE_IDLE;
 use crate::control::work;
 use crate::places::item_sweep::{StoreCluster, Sweep};
 use crate::watches::{deploy_failures, deploy_flush, machine_turn, queue_idle};
-use crate::{job_branches, job_leases, job_review, queue, sessions};
+use crate::{job_branches, job_leases, job_review, pipeline_store, queue, sessions};
 
 /// The jobs the process before left taken up as this one starts, before the routes stand.
 pub async fn take_up(ground: &Arc<Ground>, front: &Front) {
+  // The pipelines the store holds are stood before any job is read, so a job finds the version it began on; the
+  // policy's own is written first where nobody has written one under its name.
+  if let Err(why) = pipeline_store::install_default(&ground.db).await {
+    eprintln!("agency: the default pipeline: {why}");
+  }
+
+  match pipeline_store::load_all(&ground.db).await {
+    Ok(left_out) => left_out.iter().for_each(|why| eprintln!("agency: a pipeline version left out: {why}")),
+    Err(why) => eprintln!("agency: the pipelines the store holds: {why}"),
+  }
+
   // A job whose turn had not gone out when the last process went away is launched again from what its row
   // keeps, before the pass that ends a job left running reads it (docs/api.md, 「assignments and jobs」).
   let resumed = work::resume_launches(ground, sessions::of_front(front)).await;
