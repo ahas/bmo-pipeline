@@ -1,15 +1,19 @@
 //! The graph executor over the default pipeline, `AHAS Dev`, and over graphs made from it.
 
 use agency_jobs::pipeline_graph::{
-  Next, Outcome, Progress, State, check, join_ready, next, node_at, steps,
+  Next, Outcome, Progress, State, branch_ended, check, install, join_ready, named, next, node_at, steps,
 };
-use policy::job_review::{Condition, Edge, JOB_REVIEW, Pipeline, Repeat};
+use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline, Repeat};
 use serde_json::json;
 
 const SCOUT: &str = "investigation";
 const CODER: &str = "implementation";
 const VERIFIER: &str = "verification";
 const RELEASE: &str = "release";
+const REVIEW_A: &str = "review_a";
+const REVIEW_B: &str = "review_b";
+const REVIEW_C: &str = "review_c";
+const JOIN: &str = "join";
 
 type Break = fn(&mut Pipeline);
 
@@ -231,28 +235,260 @@ fn a_repeated_node_is_written_once_for_each_part() {
   assert!(divided[1].contains("the store") && divided[2].contains("the screen"), "{divided:?}");
 }
 
+fn node(like: &str, key: &str) -> Node {
+  let mut node = dev().find(like).unwrap().clone();
+
+  node.key = key.to_owned();
+  node
+}
+
+fn edge(from: &str, to: &str, when: Condition, max: Option<i64>) -> Edge {
+  Edge {
+    from: from.to_owned(),
+    to: to.to_owned(),
+    when,
+    max,
+  }
+}
+
+// The default pipeline with a check and a read-only work node run side by side between the investigation and the
+// implementation: the check goes back to the investigation once.
+fn forked() -> Pipeline {
+  let mut pipeline = dev().clone();
+  let mut join = node(SCOUT, JOIN);
+
+  join.kind = NodeKind::Join;
+  pipeline.name = "Fork test".to_owned();
+  pipeline.node.extend([node(VERIFIER, REVIEW_A), node(SCOUT, REVIEW_B), join]);
+  pipeline.edge.retain(|edge| edge.from != SCOUT);
+  pipeline.edge.extend([
+    always(SCOUT, REVIEW_A),
+    always(SCOUT, REVIEW_B),
+    edge(REVIEW_A, JOIN, Condition::Pass, None),
+    edge(REVIEW_A, SCOUT, Condition::Fail, Some(1)),
+    always(REVIEW_B, JOIN),
+    always(JOIN, CODER),
+  ]);
+
+  pipeline
+}
+
+// The same, with the work node's branch going on to a second node before the join.
+fn forked_in_line() -> Pipeline {
+  let mut pipeline = forked();
+
+  pipeline.node.push(node(SCOUT, REVIEW_C));
+  pipeline.edge.retain(|edge| edge.from != REVIEW_B);
+  pipeline.edge.extend([always(REVIEW_B, REVIEW_C), always(REVIEW_C, JOIN)]);
+
+  pipeline
+}
+
+fn state(progress: &Progress, key: &str) -> State {
+  progress.nodes[key].state
+}
+
 #[test]
-fn edges_that_lead_on_at_once_are_answered_together_and_a_join_waits_for_all() {
-  let mut forked = dev().clone();
-
-  forked.edge.push(always(SCOUT, VERIFIER));
-
-  let mut progress = Progress::from_stage(&forked, Some(1), 3).unwrap();
-  let before = progress.clone();
+fn edges_that_lead_on_at_once_fork_the_job_and_a_join_waits_for_all() {
+  let graph = forked();
+  let mut progress = Progress::from_stage(&graph, Some(1), 6).unwrap();
 
   assert_eq!(
-    next(&forked, &mut progress, 3, Outcome::Done),
-    Next::Branches(vec![CODER.to_owned(), VERIFIER.to_owned()])
+    next(&graph, &mut progress, 6, Outcome::Done),
+    Next::Fork {
+      nodes: vec![REVIEW_A.to_owned(), REVIEW_B.to_owned()]
+    }
   );
+  assert_eq!(
+    [SCOUT, REVIEW_A, REVIEW_B, JOIN, CODER].map(|key| state(&progress, key)),
+    [State::Done, State::Running, State::Running, State::Running, State::Waiting]
+  );
+  assert_eq!(progress.stage(&graph, 6), Some(4));
+  assert_eq!(node_at(&graph, 4, 6).unwrap().key, JOIN);
+  assert_eq!(Progress::of_row(&graph, Some(progress.clone()), Some(4), 6), Some(progress.clone()));
+  assert!(!join_ready(&graph, &progress, JOIN));
+
+  assert_eq!(branch_ended(&graph, &mut progress, 6, REVIEW_A, Outcome::Pass), Next::Waits);
+  assert_eq!(progress.stage(&graph, 6), Some(4));
+  assert!(!join_ready(&graph, &progress, JOIN));
+
+  assert_eq!(branch_ended(&graph, &mut progress, 6, REVIEW_B, Outcome::Done), Next::Run { stage: 5 });
+  assert_eq!(
+    [REVIEW_A, REVIEW_B, JOIN, CODER].map(|key| state(&progress, key)),
+    [State::Done, State::Done, State::Done, State::Running]
+  );
+  assert!(join_ready(&graph, &progress, JOIN));
+}
+
+#[test]
+fn a_failed_branch_takes_its_siblings_back_until_its_loop_is_spent() {
+  let graph = forked();
+  let mut progress = Progress::from_stage(&graph, Some(1), 6).unwrap();
+
+  next(&graph, &mut progress, 6, Outcome::Done);
+  progress.nodes.get_mut(REVIEW_B).unwrap().session = Some("beside".to_owned());
+
+  assert_eq!(branch_ended(&graph, &mut progress, 6, REVIEW_A, Outcome::Fail), Next::Loop { stage: 1 });
+  assert_eq!(
+    [SCOUT, REVIEW_A, REVIEW_B, JOIN].map(|key| state(&progress, key)),
+    [State::Running, State::Failed, State::Waiting, State::Waiting]
+  );
+  assert_eq!(progress.nodes[REVIEW_A].loops, 1);
+  assert_eq!(progress.stage(&graph, 6), Some(1));
+  // The stopped sibling still names the session to be cancelled, until it runs anew.
+  assert_eq!(progress.nodes[REVIEW_B].session.as_deref(), Some("beside"));
+
+  assert!(matches!(next(&graph, &mut progress, 6, Outcome::Done), Next::Fork { .. }));
+  assert_eq!(progress.nodes[REVIEW_B].session, None);
+
+  let before = progress.clone();
+
+  assert_eq!(branch_ended(&graph, &mut progress, 6, REVIEW_A, Outcome::Fail), Next::Bounded);
   assert_eq!(progress, before);
+  // A branch with no fail edge has no way back at all.
+  assert_eq!(branch_ended(&graph, &mut progress, 6, REVIEW_B, Outcome::Fail), Next::Bounded);
+  assert_eq!(progress, before);
+}
 
-  progress.nodes.get_mut(SCOUT).unwrap().state = State::Done;
+#[test]
+fn a_branch_of_two_nodes_runs_both_before_the_join_each_round() {
+  let graph = forked_in_line();
+  let mut progress = Progress::from_stage(&graph, Some(1), 7).unwrap();
 
-  assert!(!join_ready(&forked, &progress, VERIFIER));
+  assert_eq!(check(&graph), Ok(()));
+  // The join stands behind the whole of its longest branch.
+  assert_eq!(node_at(&graph, 5, 7).unwrap().key, JOIN);
 
-  progress.nodes.get_mut(CODER).unwrap().state = State::Done;
+  for round in 0..2 {
+    assert!(
+      matches!(next(&graph, &mut progress, 7, Outcome::Done), Next::Fork { .. }),
+      "round {round}"
+    );
+    assert_eq!(state(&progress, REVIEW_C), State::Waiting, "round {round}");
+    assert_eq!(branch_ended(&graph, &mut progress, 7, REVIEW_B, Outcome::Done), Next::Waits);
+    assert_eq!(state(&progress, REVIEW_C), State::Running, "round {round}");
 
-  assert!(join_ready(&forked, &progress, VERIFIER));
+    if round == 0 {
+      assert_eq!(branch_ended(&graph, &mut progress, 7, REVIEW_C, Outcome::Done), Next::Waits);
+      assert_eq!(branch_ended(&graph, &mut progress, 7, REVIEW_A, Outcome::Fail), Next::Loop { stage: 1 });
+    }
+  }
+
+  assert_eq!(branch_ended(&graph, &mut progress, 7, REVIEW_A, Outcome::Pass), Next::Waits);
+  assert_eq!(branch_ended(&graph, &mut progress, 7, REVIEW_C, Outcome::Done), Next::Run { stage: 6 });
+}
+
+#[test]
+fn an_installed_pipeline_is_read_by_its_name_and_a_refused_one_is_not_installed() {
+  let mut refused = forked();
+
+  refused.name = "Refused test".to_owned();
+  refused
+    .node
+    .iter_mut()
+    .filter(|node| node.key == REVIEW_B)
+    .for_each(|node| node.commits = true);
+
+  assert!(install(refused).is_err());
+  assert_eq!(named("Refused test").name, dev().name);
+
+  assert_eq!(install(forked()), Ok(()));
+  assert_eq!(named("Fork test").node.len(), forked().node.len());
+  assert_eq!(named(&dev().name).node.len(), dev().node.len());
+}
+
+#[test]
+fn a_committing_node_beside_another_is_refused() {
+  let mut graph = forked_in_line();
+
+  // A node further down a branch runs beside the other branch too.
+  graph
+    .node
+    .iter_mut()
+    .filter(|node| node.key == REVIEW_C)
+    .for_each(|node| node.commits = true);
+
+  let why = check(&graph).unwrap_err();
+
+  assert!(why.contains("only nodes that commit nothing run in parallel"), "{why}");
+
+  let mut progress = Progress::from_stage(&graph, Some(1), 7).unwrap();
+  let before = progress.clone();
+
+  assert_eq!(next(&graph, &mut progress, 7, Outcome::Done), Next::Refused(why.clone()));
+  assert_eq!(branch_ended(&graph, &mut progress, 7, REVIEW_A, Outcome::Pass), Next::Refused(why));
+  assert_eq!(progress, before);
+}
+
+#[test]
+fn a_fork_no_job_can_run_is_refused() {
+  assert_eq!(check(&forked()), Ok(()));
+
+  let broken: [(&str, Break); 9] = [
+    ("which is no join", |pipeline| {
+      pipeline
+        .node
+        .iter_mut()
+        .filter(|node| node.key == JOIN)
+        .for_each(|node| node.kind = NodeKind::Work);
+    }),
+    ("fewer than two branches", |pipeline| {
+      pipeline
+        .node
+        .iter_mut()
+        .filter(|node| node.key == VERIFIER)
+        .for_each(|node| node.kind = NodeKind::Join);
+    }),
+    ("before any join", |pipeline| {
+      pipeline.node.push(node(SCOUT, REVIEW_C));
+      pipeline.edge.push(always(SCOUT, REVIEW_C));
+    }),
+    ("inside a branch", |pipeline| {
+      pipeline.node.push(node(SCOUT, REVIEW_C));
+      pipeline.edge.push(always(REVIEW_B, REVIEW_C));
+    }),
+    ("straight into join", |pipeline| pipeline.edge.push(always(SCOUT, JOIN))),
+    ("meet at no one join", |pipeline| {
+      let mut other = node(SCOUT, RELEASE);
+
+      other.kind = NodeKind::Join;
+      pipeline.node.extend([other, node(SCOUT, "review_d"), node(SCOUT, "review_e")]);
+      pipeline.edge.extend([
+        always(SCOUT, "review_d"),
+        always(SCOUT, "review_e"),
+        always("review_d", RELEASE),
+        always("review_e", RELEASE),
+      ]);
+    }),
+    ("repeats node review_b beside another", |pipeline| {
+      let repeated = pipeline.node.iter_mut().filter(|node| node.key == REVIEW_B);
+
+      repeated.for_each(|node| node.repeat = Some(Repeat::Parts));
+    }),
+    ("nor before it", |pipeline| {
+      let failing = pipeline
+        .edge
+        .iter_mut()
+        .filter(|edge| edge.from == REVIEW_A && edge.when == Condition::Fail);
+
+      failing.for_each(|edge| edge.to = CODER.to_owned());
+    }),
+    ("into a branch or a join", |pipeline| {
+      let failing = pipeline.edge.iter_mut().filter(|edge| edge.from == VERIFIER);
+
+      failing.for_each(|edge| edge.to = REVIEW_B.to_owned());
+    }),
+  ];
+
+  for (why, breaks) in broken {
+    let mut pipeline = forked();
+
+    breaks(&mut pipeline);
+
+    let refused = check(&pipeline).unwrap_err();
+
+    assert!(refused.contains(why), "{why}: {refused}");
+  }
 }
 
 #[test]

@@ -1,11 +1,35 @@
-//! The graph a job runs in (docs/job-review.md, 「Stages」): the line its nodes stand in, where each node stands,
-//! and which node comes after one that ended. A job's stage number is a place on that line, counted from 1.
+//! The graph a job runs in (docs/job-review.md, 「Stages」): the pipelines standing under their names, the line a
+//! graph's nodes stand in, where each node stands, and what comes after one that ended. A job's stage number is a
+//! place on that line, counted from 1.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use policy::fill_marks;
 use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline, Repeat};
 use serde::{Deserialize, Serialize};
+
+static INSTALLED: RwLock<BTreeMap<String, Arc<Pipeline>>> = RwLock::new(BTreeMap::new());
+
+static DEFAULT: LazyLock<Arc<Pipeline>> = LazyLock::new(|| Arc::new(JOB_REVIEW.pipeline.clone()));
+
+/// Stands `pipeline` under its name, where it can be run.
+pub fn install(pipeline: Pipeline) -> Result<(), String> {
+  check(&pipeline)?;
+
+  let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
+
+  installed.insert(pipeline.name.clone(), Arc::new(pipeline));
+
+  Ok(())
+}
+
+/// The pipeline installed under `name`, else the policy's own.
+pub fn named(name: &str) -> Arc<Pipeline> {
+  let installed = INSTALLED.read().unwrap_or_else(PoisonError::into_inner);
+
+  installed.get(name).unwrap_or(&DEFAULT).clone()
+}
 
 /// One place on the line: the node standing there, and which of that node's runs it is, counted from 1.
 #[derive(Clone, Copy)]
@@ -69,14 +93,23 @@ pub enum State {
   Failed,
 }
 
-/// Where one node stands: its state, which of its runs that is of, none while it waits, and how many times its
-/// `fail` edge was taken.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+/// Where one node stands: its state, which of its runs that is of, none while it waits, how many times its `fail`
+/// edge was taken, and, for a node of a branch, what its own run holds: its session, its run's name, its seat's
+/// request and its run in the ledger.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeProgress {
   pub state: State,
   pub part: usize,
   pub loops: i64,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub session: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub run: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub seat: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ledger: Option<i64>,
 }
 
 /// Where each node of a job's pipeline stands, as the job's row keeps it in `review_nodes`.
@@ -122,7 +155,7 @@ impl Progress {
           NodeProgress {
             state,
             part,
-            loops: 0,
+            ..NodeProgress::default()
           },
         )
       })
@@ -151,26 +184,48 @@ impl Progress {
     }
   }
 
-  /// The stage number of the running node in a plan of `count` stages; none where no node runs.
+  /// The stage number of the running node in a plan of `count` stages, the join's while its branches run; none
+  /// where no node runs.
   pub fn stage(&self, pipeline: &Pipeline, count: usize) -> Option<i64> {
     self.running(&layout(pipeline, count)).map(number)
   }
 
   fn running(&self, slots: &[Slot]) -> Option<usize> {
-    slots.iter().position(|slot| {
+    let runs = |slot: &Slot| {
       self
         .nodes
         .get(&slot.node.key)
         .is_some_and(|at| at.state == State::Running && at.part == slot.part)
-    })
+    };
+
+    slots
+      .iter()
+      .position(|slot| slot.node.kind == NodeKind::Join && runs(slot))
+      .or_else(|| slots.iter().position(runs))
   }
 
+  // A node put under way starts a run of its own, which holds nothing of the one before.
   fn put(&mut self, slot: Slot, state: State) -> &mut NodeProgress {
     let at = self.nodes.entry(slot.node.key.clone()).or_default();
+
+    if state == State::Running {
+      *at = NodeProgress {
+        loops: at.loops,
+        ..NodeProgress::default()
+      };
+    }
 
     at.state = state;
     at.part = slot.part;
     at
+  }
+
+  // Sets `key` back to waiting. What its run holds is left on it, for whoever stops that run.
+  fn wait(&mut self, key: &str) {
+    if let Some(at) = self.nodes.get_mut(key) {
+      at.state = State::Waiting;
+      at.part = 0;
+    }
   }
 }
 
@@ -182,42 +237,43 @@ pub enum Outcome {
   Fail,
 }
 
-impl Outcome {
-  fn goes(self, when: Condition) -> bool {
-    match self {
-      Self::Done | Self::Pass => matches!(when, Condition::Always | Condition::Pass),
-      Self::Fail => when == Condition::Fail,
-    }
-  }
-}
-
-/// Where a job goes once its running node ended.
+/// Where a job goes once a node ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
   /// Stage `stage` goes out.
   Run { stage: i64 },
   /// The work goes back along a `fail` edge to stage `stage`.
   Loop { stage: i64 },
-  /// The work cannot go back once more: the running node's `fail` edge was taken its most, or it has none.
+  /// The work cannot go back once more: the ended node's `fail` edge was taken its most, or it has none.
   Bounded,
   /// No stage stands behind the one that ended.
   End,
-  /// Several edges lead on at once, to these nodes, which no job runs yet.
-  Branches(Vec<String>),
+  /// Several edges lead on at once: these nodes run side by side, and the job stands at the join they meet at.
+  Fork { nodes: Vec<String> },
+  /// The join still waits for a branch.
+  Waits,
+  /// The pipeline cannot be run, and why.
+  Refused(String),
 }
 
 /// Moves `progress` on from its running node, which ended as `outcome` says, in a plan of `count` stages.
-/// `Bounded` and `Branches` leave it as it stood.
+/// `Bounded` and `Refused` leave it as it stood.
 pub fn next(pipeline: &Pipeline, progress: &mut Progress, count: usize, outcome: Outcome) -> Next {
+  if let Err(why) = check(pipeline) {
+    return Next::Refused(why);
+  }
+
   let slots = layout(pipeline, count);
   let Some(at) = progress.running(&slots) else {
     return Next::End;
   };
   let ran = slots[at];
 
-  if outcome != Outcome::Fail
-    && let Some(&part) = slots.get(at + 1).filter(|slot| slot.node.key == ran.node.key)
-  {
+  if outcome == Outcome::Fail {
+    return back(pipeline, progress, &slots, ran);
+  }
+
+  if let Some(&part) = slots.get(at + 1).filter(|slot| slot.node.key == ran.node.key) {
     progress.put(part, State::Running);
 
     return Next::Run {
@@ -225,45 +281,115 @@ pub fn next(pipeline: &Pipeline, progress: &mut Progress, count: usize, outcome:
     };
   }
 
-  let edges: Vec<&Edge> = pipeline
-    .edge
-    .iter()
-    .filter(|edge| edge.from == ran.node.key && outcome.goes(edge.when))
-    .collect();
+  progress.put(ran, State::Done);
+  go_on(pipeline, progress, &slots, &ran.node.key)
+}
 
-  if edges.len() > 1 {
-    return Next::Branches(edges.iter().map(|edge| edge.to.clone()).collect());
+/// Moves `progress` on from the node `key` of a branch, which ended as `outcome` says, in a plan of `count` stages.
+/// `Waits` leaves the next node of its branch running where the branch goes on; `Bounded` and `Refused` leave
+/// `progress` as it stood.
+pub fn branch_ended(
+  pipeline: &Pipeline,
+  progress: &mut Progress,
+  count: usize,
+  key: &str,
+  outcome: Outcome,
+) -> Next {
+  if let Err(why) = check(pipeline) {
+    return Next::Refused(why);
   }
 
-  let edge = edges.first();
+  let slots = layout(pipeline, count);
+  let Some(&ran) = slots.iter().find(|slot| slot.node.key == key) else {
+    return Next::End;
+  };
 
   if outcome == Outcome::Fail {
-    // Back to the last run of the node the edge leads to.
-    let taken = progress.nodes[&ran.node.key].loops;
-    let back = edge
-      .filter(|edge| edge.max.is_some_and(|max| taken < max))
-      .and_then(|edge| slots.iter().rposition(|slot| slot.node.key == edge.to));
-    let Some(back) = back else {
-      return Next::Bounded;
-    };
-
-    progress.put(ran, State::Failed).loops += 1;
-    progress.put(slots[back], State::Running);
-
-    return Next::Loop {
-      stage: number(back),
-    };
+    return back(pipeline, progress, &slots, ran);
   }
 
   progress.put(ran, State::Done);
 
-  match edge.and_then(|edge| slots.iter().position(|slot| slot.node.key == edge.to)) {
-    Some(on) => {
-      progress.put(slots[on], State::Running);
+  let on = after(pipeline, key)
+    .next()
+    .and_then(|edge| slots.iter().find(|slot| slot.node.key == edge.to));
+  let Some(&on) = on else {
+    return Next::End;
+  };
 
-      Next::Run { stage: number(on) }
+  if on.node.kind != NodeKind::Join {
+    progress.put(on, State::Running);
+
+    return Next::Waits;
+  }
+
+  if !join_ready(pipeline, progress, &on.node.key) {
+    return Next::Waits;
+  }
+
+  progress.put(on, State::Done);
+  go_on(pipeline, progress, &slots, &on.node.key)
+}
+
+// Puts under way what the edges of `from`, which ended, lead on to: the one node behind it, or the first node of
+// each branch and the join they meet at.
+fn go_on(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], from: &str) -> Next {
+  let on: Vec<&str> = after(pipeline, from).map(|edge| edge.to.as_str()).collect();
+  let place = |key: &str| slots.iter().position(|slot| slot.node.key == key);
+
+  if on.len() > 1 {
+    for (nodes, join) in on.iter().filter_map(|head| branch(pipeline, head).ok()) {
+      // A node further down a branch may stand done from a round before, which the join would count.
+      for node in &nodes {
+        progress.wait(&node.key);
+      }
+
+      for at in [nodes.first().and_then(|head| place(&head.key)), place(&join.key)]
+        .into_iter()
+        .flatten()
+      {
+        progress.put(slots[at], State::Running);
+      }
+    }
+
+    return Next::Fork {
+      nodes: on.into_iter().map(str::to_owned).collect(),
+    };
+  }
+
+  match on.first().and_then(|key| place(key)) {
+    Some(at) => {
+      progress.put(slots[at], State::Running);
+
+      Next::Run { stage: number(at) }
     }
     None => Next::End,
+  }
+}
+
+// Takes the `fail` edge of `ran` where it has a loop left: the node failed, the last run of the node the edge
+// leads to goes out, and everything behind that one waits again.
+fn back(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], ran: Slot) -> Next {
+  let taken = progress.nodes[&ran.node.key].loops;
+  let back = pipeline
+    .edge
+    .iter()
+    .find(|edge| edge.from == ran.node.key && edge.when == Condition::Fail)
+    .filter(|edge| edge.max.is_some_and(|max| taken < max))
+    .and_then(|edge| slots.iter().rposition(|slot| slot.node.key == edge.to));
+  let Some(back) = back else {
+    return Next::Bounded;
+  };
+
+  for key in reached(pipeline, &slots[back].node.key) {
+    progress.wait(key);
+  }
+
+  progress.put(ran, State::Failed).loops += 1;
+  progress.put(slots[back], State::Running);
+
+  Next::Loop {
+    stage: number(back),
   }
 }
 
@@ -300,10 +426,133 @@ pub fn check(pipeline: &Pipeline) -> Result<(), String> {
     }
   }
 
-  match pipeline.node.iter().find(|node| node.repeat.is_some() && node.kind != NodeKind::Work) {
-    Some(node) => Err(format!("pipeline {name} repeats node {}, which is no work node", node.key)),
-    None => Ok(()),
+  if let Some(node) = pipeline.node.iter().find(|node| node.repeat.is_some() && node.kind != NodeKind::Work)
+  {
+    return Err(format!("pipeline {name} repeats node {}, which is no work node", node.key));
   }
+
+  check_forks(pipeline)
+}
+
+// Why the forks and joins of `pipeline` cannot be run: each fork's branches are lines of nodes that commit and
+// repeat nothing, all meeting at one join no other edge leads into, and no `fail` edge leaves one past its fork or
+// leads into one.
+fn check_forks(pipeline: &Pipeline) -> Result<(), String> {
+  let name = &pipeline.name;
+
+  for node in &pipeline.node {
+    let led = into(pipeline, &node.key).count();
+
+    if node.kind == NodeKind::Join && led < 2 {
+      return Err(format!(
+        "pipeline {name} has join {}, which fewer than two branches lead into",
+        node.key
+      ));
+    }
+
+    if node.kind != NodeKind::Join && led > 1 {
+      return Err(format!("pipeline {name} has branches meeting at node {}, which is no join", node.key));
+    }
+  }
+
+  // Each node of a branch, with the node that forked it.
+  let mut forked: BTreeMap<&str, &str> = BTreeMap::new();
+
+  for fork in &pipeline.node {
+    let heads: Vec<&str> = after(pipeline, &fork.key).map(|edge| edge.to.as_str()).collect();
+
+    if heads.len() < 2 {
+      continue;
+    }
+
+    let mut met: Option<&Node> = None;
+
+    for head in &heads {
+      let (nodes, join) = branch(pipeline, head)?;
+
+      if nodes.is_empty() {
+        return Err(format!("pipeline {name} forks at node {} straight into join {}", fork.key, join.key));
+      }
+
+      if met.is_some_and(|met| met.key != join.key) {
+        return Err(format!(
+          "pipeline {name} forks at node {} into branches that meet at no one join",
+          fork.key
+        ));
+      }
+
+      met = Some(join);
+
+      for node in nodes {
+        if node.commits {
+          return Err(format!(
+            "pipeline {name} runs node {}, which commits, beside another: only nodes that commit nothing run in \
+             parallel",
+            node.key
+          ));
+        }
+
+        if node.repeat.is_some() {
+          return Err(format!("pipeline {name} repeats node {} beside another", node.key));
+        }
+
+        forked.insert(&node.key, &fork.key);
+      }
+    }
+
+    if let Some(join) = met.filter(|join| into(pipeline, &join.key).count() != heads.len()) {
+      return Err(format!(
+        "pipeline {name} leads into join {} from outside the branches of node {}",
+        join.key, fork.key
+      ));
+    }
+  }
+
+  for edge in pipeline.edge.iter().filter(|edge| !forward(edge)) {
+    let joins = pipeline.find(&edge.to).is_some_and(|to| to.kind == NodeKind::Join);
+
+    if joins || forked.contains_key(edge.to.as_str()) {
+      return Err(format!("pipeline {name} has a fail edge from {} into a branch or a join", edge.from));
+    }
+
+    if let Some(&fork) = forked.get(edge.from.as_str())
+      && !reached(pipeline, &edge.to).contains(&fork)
+    {
+      return Err(format!(
+        "pipeline {name} has a fail edge from {}, a node of a branch, that leads neither to node {fork}, which \
+         forked it, nor before it",
+        edge.from
+      ));
+    }
+  }
+
+  Ok(())
+}
+
+// The branch a fork starts at `head`: its nodes in order and the join it ends before, or why it is no branch. It
+// ends where no node is led into twice, as `check_forks` requires first.
+fn branch<'a>(pipeline: &'a Pipeline, head: &str) -> Result<(Vec<&'a Node>, &'a Node), String> {
+  let name = &pipeline.name;
+  let missing = |key: &str| format!("pipeline {name} has no node {key}");
+  let mut at = pipeline.find(head).ok_or_else(|| missing(head))?;
+  let mut nodes = Vec::new();
+
+  while at.kind != NodeKind::Join {
+    let mut on = after(pipeline, &at.key);
+
+    at = match (on.next(), on.next()) {
+      (Some(edge), None) => {
+        nodes.push(at);
+        pipeline.find(&edge.to).ok_or_else(|| missing(&edge.to))?
+      }
+      (None, _) => {
+        return Err(format!("pipeline {name} ends a branch at node {}, before any join", at.key));
+      }
+      _ => return Err(format!("pipeline {name} forks again at node {}, inside a branch", at.key)),
+    };
+  }
+
+  Ok((nodes, at))
 }
 
 /// The node a job starts at.
@@ -311,17 +560,20 @@ pub fn start(pipeline: &Pipeline) -> Option<&Node> {
   line(pipeline).first().copied()
 }
 
-// The nodes in the order a job reaches them: those no `always` or `pass` edge leads into, then where such edges
-// lead, each node once.
+// The nodes in the order a job reaches them: those no `always` or `pass` edge leads into, then each node once
+// every node such an edge leads into it from stands before it.
 fn line(pipeline: &Pipeline) -> Vec<&Node> {
   let mut line: Vec<&Node> =
     pipeline.node.iter().filter(|node| into(pipeline, &node.key).next().is_none()).collect();
   let mut at = 0;
 
   while let Some(from) = line.get(at).copied() {
-    for edge in pipeline.edge.iter().filter(|edge| edge.from == from.key && forward(edge)) {
+    for edge in after(pipeline, &from.key) {
+      let stands = |key: &str, line: &[&Node]| line.iter().any(|node| node.key == key);
+
       if let Some(to) = pipeline.find(&edge.to)
-        && !line.iter().any(|node| node.key == to.key)
+        && !stands(&to.key, &line)
+        && into(pipeline, &to.key).all(|edge| stands(&edge.from, &line[..=at]))
       {
         line.push(to);
       }
@@ -333,8 +585,30 @@ fn line(pipeline: &Pipeline) -> Vec<&Node> {
   line
 }
 
+// `from` and every node the `always` and `pass` edges reach from it.
+fn reached<'a>(pipeline: &'a Pipeline, from: &'a str) -> Vec<&'a str> {
+  let mut reached = vec![from];
+  let mut at = 0;
+
+  while let Some(key) = reached.get(at).copied() {
+    for edge in after(pipeline, key) {
+      if !reached.contains(&edge.to.as_str()) {
+        reached.push(&edge.to);
+      }
+    }
+
+    at += 1;
+  }
+
+  reached
+}
+
 fn forward(edge: &Edge) -> bool {
   edge.when != Condition::Fail
+}
+
+fn after<'a>(pipeline: &'a Pipeline, key: &'a str) -> impl Iterator<Item = &'a Edge> {
+  pipeline.edge.iter().filter(move |edge| edge.from == key && forward(edge))
 }
 
 fn into<'a>(pipeline: &'a Pipeline, key: &'a str) -> impl Iterator<Item = &'a Edge> {

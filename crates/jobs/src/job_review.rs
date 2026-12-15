@@ -688,8 +688,12 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
     .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, outcome));
   let next = match went {
     Some(Next::Run { stage }) if !plan.finished => Some(stage),
-    Some(Next::Branches(to)) => {
-      found.push(branches_refused(&to));
+    Some(Next::Fork { nodes }) => {
+      found.push(branches_refused(&nodes));
+      None
+    }
+    Some(Next::Refused(why)) => {
+      found.push(why);
       None
     }
     _ => {
@@ -1145,12 +1149,12 @@ async fn verifier_failed(
   let implementation = match went {
     Next::Loop { stage } => stage,
     Next::Bounded => return verifier_examined(ground, id, standing, words, spent, true).await,
-    Next::Branches(to) => {
-      let told = format!("{words}\n\n{}", branches_refused(&to));
+    Next::Refused(why) => {
+      let told = format!("{words}\n\n{why}");
 
       return verifier_examined(ground, id, standing, &told, spent, false).await;
     }
-    Next::Run { .. } | Next::End => return None,
+    Next::Run { .. } | Next::End | Next::Fork { .. } | Next::Waits => return None,
   };
   let rejections = standing.rejections + 1;
   let db = &ground.db;
@@ -2983,9 +2987,10 @@ async fn passed(
 
       Ok(standing)
     }
-    (_, Some(Next::Branches(to))) => {
-      Err(refused(StatusCode::CONFLICT, "parallel-branches", branches_refused(&to)))
+    (_, Some(Next::Fork { nodes })) => {
+      Err(refused(StatusCode::CONFLICT, "parallel-branches", branches_refused(&nodes)))
     }
+    (_, Some(Next::Refused(why))) => Err(refused(StatusCode::CONFLICT, "pipeline-refused", why)),
     // The work passed: the close is handed over where the change still waits on it, and the job ends once that
     // close's report passed. No stage is kept after the verifier's pass, so a rework of a refused close passes
     // here too (docs/job-review.md, 「The close's turn」).
