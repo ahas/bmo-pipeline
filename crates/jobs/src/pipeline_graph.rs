@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use agency_server::places::Ground;
 use policy::fill_marks;
-use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline, Repeat};
+use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline};
 use serde::{Deserialize, Serialize};
 
 static INSTALLED: RwLock<BTreeMap<String, Arc<Pipeline>>> = RwLock::new(BTreeMap::new());
@@ -57,21 +57,24 @@ pub struct Slot<'a> {
   pub part: usize,
 }
 
-/// The places of a plan of `count` stages. A repeated node takes the places the other nodes leave it, one at
-/// least, and a plan shorter than the line ends where its count does.
+/// The places of a plan of `count` stages. Repeated nodes that follow one another take turns: each round of them
+/// runs every one of the group once, in the order they stand, and a plan has as many rounds as the places the other
+/// nodes leave allow, one at least. A plan shorter than the line ends where its count does.
 pub fn layout(pipeline: &Pipeline, count: usize) -> Vec<Slot<'_>> {
-  let line = line(pipeline);
-  let repeats = count.saturating_sub(line.len().saturating_sub(1)).max(1);
+  let groups = groups(line(pipeline));
+  let repeating: usize = groups.iter().filter(|group| repeated(group)).map(Vec::len).sum();
+  let outside = groups.iter().map(Vec::len).sum::<usize>() - repeating;
+  let rounds = (count.saturating_sub(outside) / repeating.max(1)).max(1);
+  let mut slots = Vec::new();
 
-  line
-    .into_iter()
-    .flat_map(|node| {
-      let runs = if node.repeat.is_some() { repeats } else { 1 };
+  for group in &groups {
+    for part in 1..=if repeated(group) { rounds } else { 1 } {
+      slots.extend(group.iter().map(|&node| Slot { node, part }));
+    }
+  }
 
-      (1..=runs).map(move |part| Slot { node, part })
-    })
-    .take(count)
-    .collect()
+  slots.truncate(count);
+  slots
 }
 
 /// The node at stage `stage` of a plan of `count` stages; none for a number no stage stands at. A job that keeps
@@ -82,24 +85,41 @@ pub fn node_at(pipeline: &Pipeline, stage: i64, count: usize) -> Option<&Node> {
   layout(pipeline, count.max(1)).get(at).map(|slot| slot.node)
 }
 
-/// The words of each stage of a job whose investigation named `parts`: one for each node, and for a node repeated
-/// by parts one for each part where there are two or more.
+/// The words of each stage of a job whose investigation named `parts`: one for each node, and for nodes repeated by
+/// parts one round of them for each part where there are two or more. A work node of a round says its part; any
+/// other node says what it holds.
 pub fn steps(pipeline: &Pipeline, parts: &[String]) -> Vec<String> {
   let count = parts.len().to_string();
-  let part_step = |(at, part): (usize, &String)| {
+  let part_step = |at: usize, part: &String| {
     let index = (at + 1).to_string();
     let fills = [("index", index.as_str()), ("count", count.as_str()), ("part", part.as_str())];
 
     fill_marks(&JOB_REVIEW.part_work, &fills)
   };
+  let mut steps = Vec::new();
 
-  line(pipeline)
-    .into_iter()
-    .flat_map(|node| match node.repeat {
-      Some(Repeat::Parts) if parts.len() > 1 => parts.iter().enumerate().map(part_step).collect(),
-      _ => vec![node.instruction.clone()],
-    })
-    .collect()
+  for group in groups(line(pipeline)) {
+    if repeated(&group) && parts.len() > 1 {
+      for (at, part) in parts.iter().enumerate() {
+        steps.extend(group.iter().map(|node| match node.kind {
+          NodeKind::Work => part_step(at, part),
+          _ => words(node),
+        }));
+      }
+    } else {
+      steps.extend(group.iter().map(|node| words(node)));
+    }
+  }
+
+  steps
+}
+
+// What a node's stage says: its instruction, or for a tool node with none the tool it calls.
+fn words(node: &Node) -> String {
+  match &node.tool {
+    Some(tool) if node.instruction.trim().is_empty() => format!("{}/{}", tool.namespace, tool.name),
+    _ => node.instruction.clone(),
+  }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -165,7 +185,7 @@ impl Progress {
         let (state, part) = match under_way {
           None => (State::Done, runs(&slots).max(1)),
           Some((_, slot)) if slot.node.key == node.key => (State::Running, slot.part),
-          Some((at, _)) if runs(&slots[..at]) > 0 => (State::Done, runs(&slots)),
+          Some((at, _)) if runs(&slots[..at]) > 0 => (State::Done, runs(&slots[..at])),
           Some(_) => (State::Waiting, 0),
         };
 
@@ -292,15 +312,19 @@ pub fn next(pipeline: &Pipeline, progress: &mut Progress, count: usize, outcome:
     return back(pipeline, progress, &slots, ran);
   }
 
-  if let Some(&part) = slots.get(at + 1).filter(|slot| slot.node.key == ran.node.key) {
-    progress.put(part, State::Running);
+  progress.put(ran, State::Done);
+
+  // Within a group of repeated nodes the next place is the one that follows, whichever node stands there.
+  if let Some(&on) =
+    slots.get(at + 1).filter(|slot| ran.node.repeat.is_some() && slot.node.repeat.is_some())
+  {
+    progress.put(on, State::Running);
 
     return Next::Run {
       stage: number(at + 1),
     };
   }
 
-  progress.put(ran, State::Done);
   go_on(pipeline, progress, &slots, &ran.node.key)
 }
 
@@ -426,8 +450,9 @@ fn meet(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], join: &str
   }
 }
 
-// Takes the `fail` edge of `ran` where it has a loop left: the node failed, the last run of the node the edge
-// leads to goes out, and everything behind that one waits again.
+// Takes the `fail` edge of `ran` where it has a loop left: the node failed, a run of the node the edge leads to goes
+// out, and everything behind that one waits again. That run is the same part's where both nodes take turns in one
+// group of repeated nodes, else the last.
 fn back(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], ran: Slot) -> Next {
   let taken = progress.nodes[&ran.node.key].loops;
   let back = pipeline
@@ -435,7 +460,15 @@ fn back(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], ran: Slot)
     .iter()
     .find(|edge| edge.from == ran.node.key && edge.when == Condition::Fail)
     .filter(|edge| edge.max.is_some_and(|max| taken < max))
-    .and_then(|edge| slots.iter().rposition(|slot| slot.node.key == edge.to));
+    .and_then(|edge| {
+      let leads = |slot: &Slot| slot.node.key == edge.to;
+
+      if in_one_group(pipeline, &ran.node.key, &edge.to) {
+        slots.iter().position(|slot| leads(slot) && slot.part == ran.part)
+      } else {
+        slots.iter().rposition(leads)
+      }
+    });
   let Some(back) = back else {
     return Next::Bounded;
   };
@@ -511,6 +544,29 @@ pub fn before<'a>(pipeline: &'a Pipeline, key: &str) -> Option<&'a Node> {
   into(pipeline, key).next().and_then(|edge| pipeline.find(&edge.from))
 }
 
+/// The node whose seat the turns of the node `key` run on: a work or check node, or an instruction node that names
+/// its agent, is its own; a review node, and an instruction node that names none, take the seat of the nearest node
+/// before them that has one. A tool node and a join run no turn, so none stands for them, and none is found where
+/// no node before has a seat.
+pub fn seat_node<'a>(pipeline: &'a Pipeline, key: &str) -> Option<&'a Node> {
+  let mut at = pipeline.find(key)?;
+
+  if matches!(at.kind, NodeKind::Tool | NodeKind::Join) {
+    return None;
+  }
+
+  for _ in 0..pipeline.node.len() {
+    match at.kind {
+      NodeKind::Work | NodeKind::Check => return Some(at),
+      NodeKind::Instruction if !at.agent.trim().is_empty() => return Some(at),
+      NodeKind::Join => return None,
+      NodeKind::Instruction | NodeKind::Tool | NodeKind::Review => at = before(pipeline, &at.key)?,
+    }
+  }
+
+  None
+}
+
 /// Whether every node an `always` or `pass` edge leads from into `key` is done, as a join waits for.
 pub fn join_ready(pipeline: &Pipeline, progress: &Progress, key: &str) -> bool {
   into(pipeline, key).all(|edge| progress.nodes.get(&edge.from).is_some_and(|at| at.state == State::Done))
@@ -544,13 +600,97 @@ pub fn check(pipeline: &Pipeline) -> Result<(), String> {
     }
   }
 
-  if let Some(node) = pipeline.node.iter().find(|node| node.repeat.is_some() && node.kind != NodeKind::Work)
-  {
-    return Err(format!("pipeline {name} repeats node {}, which is no work node", node.key));
-  }
-
+  check_kinds(pipeline)?;
   check_agents(pipeline)?;
   check_forks(pipeline)
+}
+
+// Why a node cannot do what its kind says: the job starts on a work node, a tool node names its tool and no other
+// node does, a work or check node names its role, an instruction node has a seat to run on and every node but a
+// tool node has words, a review reviews the work or instruction node right before it and sends it back to it, and
+// only a work node, or a review right after a repeated node, repeats.
+fn check_kinds(pipeline: &Pipeline) -> Result<(), String> {
+  let name = &pipeline.name;
+
+  if let Some(start) = pipeline.node.iter().find(|node| into(pipeline, &node.key).next().is_none())
+    && start.kind != NodeKind::Work
+  {
+    return Err(format!("pipeline {name} starts at node {}, which is no work node", start.key));
+  }
+
+  for node in &pipeline.node {
+    let key = &node.key;
+    let kind = node.kind;
+
+    if (kind == NodeKind::Tool) != node.tool.is_some() {
+      return Err(format!(
+        "pipeline {name} has node {key} {}",
+        if kind == NodeKind::Tool {
+          "calling no tool"
+        } else {
+          "holding a tool, and only a tool node calls one"
+        }
+      ));
+    }
+
+    if matches!(kind, NodeKind::Work | NodeKind::Check) && node.agent.trim().is_empty() {
+      return Err(format!("pipeline {name} has node {key} with no agent"));
+    }
+
+    if kind == NodeKind::Instruction && seat_node(pipeline, key).is_none() {
+      return Err(format!(
+        "pipeline {name} has instruction node {key}, which no node before it gives a seat"
+      ));
+    }
+
+    if kind != NodeKind::Tool && node.instruction.trim().is_empty() {
+      return Err(format!("pipeline {name} has node {key} with no instruction"));
+    }
+
+    if kind == NodeKind::Review {
+      check_review(pipeline, node)?;
+    }
+
+    if node.repeat.is_some() {
+      let after_repeated =
+        kind == NodeKind::Review && before(pipeline, key).is_some_and(|before| before.repeat.is_some());
+
+      if kind != NodeKind::Work && !after_repeated {
+        return Err(format!(
+          "pipeline {name} repeats node {key}, which is neither a work node nor a review right after a repeated node"
+        ));
+      }
+    }
+  }
+
+  Ok(())
+}
+
+fn check_review(pipeline: &Pipeline, review: &Node) -> Result<(), String> {
+  let name = &pipeline.name;
+  let key = &review.key;
+
+  if into(pipeline, key).count() != 1 {
+    return Err(format!("pipeline {name} has review {key}, which not one edge leads into"));
+  }
+
+  let reviewed =
+    before(pipeline, key).filter(|node| matches!(node.kind, NodeKind::Work | NodeKind::Instruction));
+  let Some(reviewed) = reviewed else {
+    return Err(format!(
+      "pipeline {name} has review {key} after a node that is no work or instruction node"
+    ));
+  };
+  let back = pipeline.edge.iter().find(|edge| edge.from == *key && edge.when == Condition::Fail);
+
+  if back.is_none_or(|edge| edge.to != reviewed.key) {
+    return Err(format!(
+      "pipeline {name} has review {key} with no fail edge back to node {}, the one it reviews",
+      reviewed.key
+    ));
+  }
+
+  Ok(())
 }
 
 // Why a node's own agent cannot be taken: it names a reference and declares one, declares one with a part missing,
@@ -567,6 +707,15 @@ fn check_agents(pipeline: &Pipeline) -> Result<(), String> {
 
     if node.kind == NodeKind::Join && (node.seat.is_some() || node.declare.is_some()) {
       return Err(format!("pipeline {name} has join {key} naming an agent, and a join runs no turn"));
+    }
+
+    if matches!(node.kind, NodeKind::Tool | NodeKind::Review)
+      && (node.seat.is_some() || node.declare.is_some())
+    {
+      return Err(format!(
+        "pipeline {name} has {} {key} naming an agent, and it takes the seat of the node it follows",
+        if node.kind == NodeKind::Tool { "tool" } else { "review" }
+      ));
     }
 
     if node.seat.as_deref().is_some_and(|seat| seat.trim().is_empty()) {
@@ -588,8 +737,8 @@ fn check_agents(pipeline: &Pipeline) -> Result<(), String> {
 }
 
 // Why the forks and joins of `pipeline` cannot be run: each fork's branches are lines of nodes that commit and
-// repeat nothing, all meeting at one join no other edge leads into, and no `fail` edge leaves one past its fork or
-// leads into one.
+// repeat nothing and review none, all meeting at one join no other edge leads into, and no `fail` edge leaves one
+// past its fork or leads into one.
 fn check_forks(pipeline: &Pipeline) -> Result<(), String> {
   let name = &pipeline.name;
 
@@ -659,6 +808,14 @@ fn check_forks(pipeline: &Pipeline) -> Result<(), String> {
         join.key, fork.key
       ));
     }
+  }
+
+  if let Some(review) = pipeline
+    .node
+    .iter()
+    .find(|node| node.kind == NodeKind::Review && forked.contains_key(node.key.as_str()))
+  {
+    return Err(format!("pipeline {name} runs review {} inside a branch", review.key));
   }
 
   for edge in pipeline.edge.iter().filter(|edge| !forward(edge)) {
@@ -754,6 +911,32 @@ fn reached<'a>(pipeline: &'a Pipeline, from: &'a str) -> Vec<&'a str> {
   }
 
   reached
+}
+
+// The line in groups: each run of repeated nodes that follow one another, and each other node alone.
+fn groups(line: Vec<&Node>) -> Vec<Vec<&Node>> {
+  let mut groups: Vec<Vec<&Node>> = Vec::new();
+
+  for node in line {
+    match groups.last_mut() {
+      Some(last) if node.repeat.is_some() && repeated(last) => last.push(node),
+      _ => groups.push(vec![node]),
+    }
+  }
+
+  groups
+}
+
+fn repeated(group: &[&Node]) -> bool {
+  group.first().is_some_and(|node| node.repeat.is_some())
+}
+
+fn in_one_group(pipeline: &Pipeline, one: &str, other: &str) -> bool {
+  let holds = |group: &Vec<&Node>, key: &str| group.iter().any(|node| node.key == key);
+
+  groups(line(pipeline))
+    .iter()
+    .any(|group| repeated(group) && holds(group, one) && holds(group, other))
 }
 
 fn forward(edge: &Edge) -> bool {

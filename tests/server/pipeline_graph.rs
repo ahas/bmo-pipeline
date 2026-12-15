@@ -1,10 +1,12 @@
 //! The graph executor over the default pipeline, `AHAS Dev`, and over graphs made from it.
 
 use agency_jobs::pipeline_graph::{
-  Next, Outcome, Progress, State, branch_ended, check, fork_stage, install, join_ready, named, next,
-  node_at, steps,
+  Next, Outcome, Progress, State, branch_ended, check, fork_stage, install, join_ready, layout, named,
+  next, node_at, seat_node, steps,
 };
-use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeAgent, NodeKind, Pipeline, Repeat};
+use policy::job_review::{
+  Condition, Edge, JOB_REVIEW, Node, NodeAgent, NodeKind, NodeTool, Pipeline, Repeat,
+};
 use serde_json::json;
 
 const SCOUT: &str = "investigation";
@@ -15,8 +17,12 @@ const REVIEW_A: &str = "review_a";
 const REVIEW_B: &str = "review_b";
 const REVIEW_C: &str = "review_c";
 const JOIN: &str = "join";
+const PART_REVIEW: &str = "part_review";
+const FORMAT: &str = "format";
+const TOOL: &str = "tool";
 
 type Break = fn(&mut Pipeline);
+type Build = fn() -> Pipeline;
 
 fn dev() -> &'static Pipeline {
   &JOB_REVIEW.pipeline
@@ -613,6 +619,334 @@ fn a_node_naming_its_agent_wrongly_is_refused() {
     breaks(&mut pipeline);
 
     let refused = check(&pipeline).unwrap_err();
+
+    assert!(refused.contains(why), "{why}: {refused}");
+  }
+}
+
+// The investigation, the implementation and a review of each part taking turns, and the verification: the review
+// goes back to the implementation twice at most, and the verification three times.
+fn interleaved() -> Pipeline {
+  let mut pipeline = dev().clone();
+  let mut review = node(VERIFIER, PART_REVIEW);
+
+  review.kind = NodeKind::Review;
+  review.agent = String::new();
+  review.repeat = Some(Repeat::Parts);
+  review.instruction = "Review the part.".to_owned();
+  pipeline.name = "Interleaved test".to_owned();
+  pipeline.node.insert(2, review);
+  pipeline.edge.retain(|edge| edge.from == SCOUT);
+  pipeline.edge.extend([
+    always(CODER, PART_REVIEW),
+    edge(PART_REVIEW, VERIFIER, Condition::Pass, None),
+    edge(PART_REVIEW, CODER, Condition::Fail, Some(2)),
+    edge(VERIFIER, CODER, Condition::Fail, Some(3)),
+  ]);
+
+  pipeline
+}
+
+fn running(progress: &Progress) -> Vec<(&str, State, usize)> {
+  progress
+    .nodes
+    .iter()
+    .filter(|(_, at)| at.state == State::Running)
+    .map(|(key, at)| (key.as_str(), at.state, at.part))
+    .collect()
+}
+
+#[test]
+fn nodes_that_repeat_in_turn_are_laid_out_and_worded_part_by_part() {
+  let graph = interleaved();
+
+  assert_eq!(check(&graph), Ok(()));
+
+  let places = |count| {
+    layout(&graph, count)
+      .iter()
+      .map(|slot| (slot.node.key.clone(), slot.part))
+      .collect::<Vec<_>>()
+  };
+  let slot = |key: &str, part| (key.to_owned(), part);
+
+  assert_eq!(
+    places(6),
+    [
+      slot(SCOUT, 1),
+      slot(CODER, 1),
+      slot(PART_REVIEW, 1),
+      slot(CODER, 2),
+      slot(PART_REVIEW, 2),
+      slot(VERIFIER, 1)
+    ]
+  );
+  assert_eq!(places(4), [slot(SCOUT, 1), slot(CODER, 1), slot(PART_REVIEW, 1), slot(VERIFIER, 1)]);
+  assert_eq!(places(10).len(), 10);
+  assert_eq!(places(3), [slot(SCOUT, 1), slot(CODER, 1), slot(PART_REVIEW, 1)]);
+
+  let parts = ["the store".to_owned(), "the screen".to_owned()];
+  let divided = steps(&graph, &parts);
+  let node = |key: &str| graph.find(key).unwrap().instruction.clone();
+
+  assert_eq!(divided.len(), 6);
+  assert!(divided[1].contains("the store") && divided[3].contains("the screen"), "{divided:?}");
+  assert_eq!((divided[2].clone(), divided[4].clone()), (node(PART_REVIEW), node(PART_REVIEW)));
+  assert_eq!(steps(&graph, &parts[..1]).len(), 4);
+  assert_eq!(steps(&graph, &[]).len(), 4);
+
+  // A kept stage is read as its node and part, with the nodes of the part before done.
+  let progress = Progress::from_stage(&graph, Some(4), 6).unwrap();
+
+  assert_eq!(running(&progress), [(CODER, State::Running, 2)]);
+  assert_eq!(progress.nodes[PART_REVIEW].state, State::Done);
+  assert_eq!(progress.nodes[PART_REVIEW].part, 1);
+  assert_eq!(progress.stage(&graph, 6), Some(4));
+}
+
+#[test]
+fn a_review_between_parts_sends_a_part_back_and_a_failed_verification_the_last_part() {
+  let graph = interleaved();
+  let mut progress = Progress::from_stage(&graph, Some(1), 6).unwrap();
+  let mut on = |outcome| {
+    let went = next(&graph, &mut progress, 6, outcome);
+
+    (went, running(&progress).first().map(|(key, _, part)| (key.to_string(), *part)))
+  };
+  let at = |key: &str, part| Some((key.to_owned(), part));
+
+  assert_eq!(on(Outcome::Done), (Next::Run { stage: 2 }, at(CODER, 1)));
+  assert_eq!(on(Outcome::Done), (Next::Run { stage: 3 }, at(PART_REVIEW, 1)));
+  // The review of part 1 sends it back to the part 1's implementation, not the last.
+  assert_eq!(on(Outcome::Fail), (Next::Loop { stage: 2 }, at(CODER, 1)));
+  assert_eq!(on(Outcome::Done), (Next::Run { stage: 3 }, at(PART_REVIEW, 1)));
+  assert_eq!(on(Outcome::Pass), (Next::Run { stage: 4 }, at(CODER, 2)));
+  assert_eq!(on(Outcome::Done), (Next::Run { stage: 5 }, at(PART_REVIEW, 2)));
+  assert_eq!(on(Outcome::Fail), (Next::Loop { stage: 4 }, at(CODER, 2)));
+  assert_eq!(on(Outcome::Done), (Next::Run { stage: 5 }, at(PART_REVIEW, 2)));
+  assert_eq!(on(Outcome::Pass), (Next::Run { stage: 6 }, at(VERIFIER, 1)));
+  // The verification goes back to the last part, whose review comes after it again.
+  assert_eq!(on(Outcome::Fail), (Next::Loop { stage: 4 }, at(CODER, 2)));
+  assert_eq!(on(Outcome::Done), (Next::Run { stage: 5 }, at(PART_REVIEW, 2)));
+  assert_eq!(on(Outcome::Pass), (Next::Run { stage: 6 }, at(VERIFIER, 1)));
+
+  let (went, _) = on(Outcome::Pass);
+
+  assert_eq!(went, Next::End);
+  assert_eq!(progress.nodes[PART_REVIEW].loops, 2);
+  assert_eq!(progress.nodes[VERIFIER].loops, 1);
+  assert_eq!(progress.stage(&graph, 6), None);
+}
+
+#[test]
+fn the_loops_of_a_review_are_counted_over_every_part_and_stop_at_its_most() {
+  let graph = interleaved();
+  let mut progress = Progress::from_stage(&graph, Some(3), 6).unwrap();
+  let mut on = |outcome| next(&graph, &mut progress, 6, outcome);
+
+  assert_eq!(on(Outcome::Fail), Next::Loop { stage: 2 });
+  assert_eq!(on(Outcome::Done), Next::Run { stage: 3 });
+  assert_eq!(on(Outcome::Pass), Next::Run { stage: 4 });
+  assert_eq!(on(Outcome::Done), Next::Run { stage: 5 });
+  assert_eq!(on(Outcome::Fail), Next::Loop { stage: 4 });
+  assert_eq!(on(Outcome::Done), Next::Run { stage: 5 });
+
+  let before = progress.clone();
+
+  assert_eq!(next(&graph, &mut progress, 6, Outcome::Fail), Next::Bounded);
+  assert_eq!(progress, before);
+  assert_eq!(progress.stage(&graph, 6), Some(5));
+}
+
+fn instruction(key: &str, agent: &str) -> Node {
+  let mut node = node(SCOUT, key);
+
+  node.kind = NodeKind::Instruction;
+  node.agent = agent.to_owned();
+  node
+}
+
+fn tool(key: &str) -> Node {
+  let mut node = node(SCOUT, key);
+
+  node.kind = NodeKind::Tool;
+  node.agent = String::new();
+  node.instruction = String::new();
+  node.tool = Some(NodeTool {
+    namespace: "bmo".to_owned(),
+    name: "format".to_owned(),
+    input: Default::default(),
+  });
+  node
+}
+
+// The investigation, a tool node, an instruction node that takes the investigation's seat, and the implementation.
+fn with_tool_and_instruction() -> Pipeline {
+  let mut pipeline = dev().clone();
+
+  pipeline.name = "Tool test".to_owned();
+  pipeline.node.extend([tool(TOOL), instruction(FORMAT, "")]);
+  pipeline.edge.retain(|edge| edge.from != SCOUT);
+  pipeline.edge.extend([always(SCOUT, TOOL), always(TOOL, FORMAT), always(FORMAT, CODER)]);
+
+  pipeline
+}
+
+#[test]
+fn a_tool_and_an_instruction_node_run_in_line_and_a_seat_comes_from_the_node_before() {
+  let graph = with_tool_and_instruction();
+
+  assert_eq!(check(&graph), Ok(()));
+
+  let mut progress = Progress::from_stage(&graph, Some(1), 5).unwrap();
+
+  assert_eq!(next(&graph, &mut progress, 5, Outcome::Done), Next::Run { stage: 2 });
+  assert_eq!(node_at(&graph, 2, 5).unwrap().key, TOOL);
+  assert_eq!(next(&graph, &mut progress, 5, Outcome::Done), Next::Run { stage: 3 });
+  assert_eq!(next(&graph, &mut progress, 5, Outcome::Done), Next::Run { stage: 4 });
+
+  // A tool node's step reads as the tool it calls, an instruction node's as its instruction.
+  let words = steps(&graph, &[]);
+
+  assert_eq!(words[1], "bmo/format");
+  assert_eq!(words[2], graph.find(FORMAT).unwrap().instruction);
+
+  let seat = |graph: &Pipeline, key: &str| seat_node(graph, key).map(|node| node.key.clone());
+
+  assert_eq!(seat(&graph, FORMAT).as_deref(), Some(SCOUT));
+  assert_eq!(seat(&graph, SCOUT).as_deref(), Some(SCOUT));
+  assert_eq!(seat(&graph, VERIFIER).as_deref(), Some(VERIFIER));
+  assert_eq!(seat(&graph, TOOL), None);
+  assert_eq!(seat(&graph, "nowhere"), None);
+
+  let mut named = graph.clone();
+
+  at(&mut named, FORMAT).agent = "coder".to_owned();
+  assert_eq!(check(&named), Ok(()));
+  assert_eq!(seat(&named, FORMAT).as_deref(), Some(FORMAT));
+
+  let interleaved = interleaved();
+
+  assert_eq!(seat(&interleaved, PART_REVIEW).as_deref(), Some(CODER));
+}
+
+#[test]
+fn a_node_that_cannot_do_what_its_kind_says_is_refused() {
+  let broken: [(&str, Build); 15] = [
+    ("which is no work node", || {
+      let mut pipeline = with_tool_and_instruction();
+
+      at(&mut pipeline, SCOUT).kind = NodeKind::Instruction;
+      pipeline
+    }),
+    ("calling no tool", || {
+      let mut pipeline = with_tool_and_instruction();
+
+      at(&mut pipeline, TOOL).tool = None;
+      pipeline
+    }),
+    ("only a tool node calls one", || {
+      let mut pipeline = with_tool_and_instruction();
+
+      at(&mut pipeline, FORMAT).tool = tool(TOOL).tool;
+      pipeline
+    }),
+    ("tool tool naming an agent", || {
+      let mut pipeline = with_tool_and_instruction();
+
+      at(&mut pipeline, TOOL).seat = Some("critic".to_owned());
+      pipeline
+    }),
+    ("review part_review naming an agent", || {
+      let mut pipeline = interleaved();
+
+      at(&mut pipeline, PART_REVIEW).declare = Some(declaring("p", "q", "m"));
+      pipeline
+    }),
+    ("with no agent", || {
+      let mut pipeline = dev().clone();
+
+      at(&mut pipeline, CODER).agent = " ".to_owned();
+      pipeline
+    }),
+    ("which no node before it gives a seat", || {
+      let mut pipeline = forked();
+
+      pipeline.node.push(instruction("after_join", ""));
+      pipeline.edge.retain(|edge| edge.from != JOIN);
+      pipeline.edge.extend([always(JOIN, "after_join"), always("after_join", CODER)]);
+      pipeline
+    }),
+    ("with no instruction", || {
+      let mut pipeline = with_tool_and_instruction();
+
+      at(&mut pipeline, FORMAT).instruction = " ".to_owned();
+      pipeline
+    }),
+    ("which not one edge leads into", || {
+      let mut pipeline = interleaved();
+
+      pipeline.edge.push(always(SCOUT, PART_REVIEW));
+      pipeline
+    }),
+    ("after a node that is no work or instruction node", || {
+      let mut pipeline = with_tool_and_instruction();
+      let mut review = interleaved().find(PART_REVIEW).unwrap().clone();
+
+      review.repeat = None;
+      pipeline.node.push(review);
+      pipeline.edge.retain(|edge| edge.from != TOOL);
+      pipeline.edge.extend([always(TOOL, PART_REVIEW), always(PART_REVIEW, FORMAT)]);
+      pipeline.edge.push(edge(PART_REVIEW, SCOUT, Condition::Fail, Some(1)));
+      pipeline
+    }),
+    ("with no fail edge back to node implementation", || {
+      let mut pipeline = interleaved();
+
+      pipeline.edge.retain(|edge| !(edge.from == PART_REVIEW && edge.when == Condition::Fail));
+      pipeline
+    }),
+    ("with no fail edge back to node implementation", || {
+      let mut pipeline = interleaved();
+
+      pipeline
+        .edge
+        .iter_mut()
+        .filter(|edge| edge.from == PART_REVIEW && edge.when == Condition::Fail)
+        .for_each(|edge| edge.to = SCOUT.to_owned());
+      pipeline
+    }),
+    ("inside a branch", || {
+      let mut pipeline = forked();
+      let mut review = interleaved().find(PART_REVIEW).unwrap().clone();
+
+      review.repeat = None;
+      review.key = "branch_review".to_owned();
+      pipeline.node.push(review);
+      pipeline.edge.retain(|edge| edge.from != REVIEW_B);
+      pipeline.edge.extend([
+        always(REVIEW_B, "branch_review"),
+        always("branch_review", JOIN),
+        edge("branch_review", REVIEW_B, Condition::Fail, Some(1)),
+      ]);
+      pipeline
+    }),
+    ("neither a work node nor a review right after a repeated node", || {
+      let mut pipeline = with_tool_and_instruction();
+
+      at(&mut pipeline, FORMAT).repeat = Some(Repeat::Parts);
+      pipeline
+    }),
+    ("neither a work node nor a review right after a repeated node", || {
+      let mut pipeline = interleaved();
+
+      at(&mut pipeline, CODER).repeat = None;
+      pipeline
+    }),
+  ];
+
+  for (why, build) in broken {
+    let refused = check(&build()).unwrap_err();
 
     assert!(refused.contains(why), "{why}: {refused}");
   }
