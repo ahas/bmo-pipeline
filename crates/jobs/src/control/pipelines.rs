@@ -68,7 +68,7 @@ fn path_name(call: &Call) -> Result<String, Refused> {
 // The nodes and the edges of a call as the policy's types: the two share their field names, so the one is read
 // through the other's JSON.
 fn definition(nodes: &[PipelineNode], edges: &[PipelineEdge]) -> Result<(Vec<Node>, Vec<Edge>), Refused> {
-  let converted = |value: Result<Value, serde_json::Error>| value.map_err(|why| invalid(why));
+  let converted = |value: Result<Value, serde_json::Error>| value.map_err(invalid);
   let node = serde_json::from_value(converted(serde_json::to_value(nodes))?)
     .map_err(|why| invalid(format!("a node of the pipeline cannot be read: {why}")))?;
   let edge = serde_json::from_value(converted(serde_json::to_value(edges))?)
