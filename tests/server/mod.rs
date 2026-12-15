@@ -16,6 +16,7 @@ mod job_waits;
 mod job_wake;
 mod job_word_rest;
 mod job_words;
+mod node_agents;
 mod old_tokens;
 mod outbox;
 mod peers;

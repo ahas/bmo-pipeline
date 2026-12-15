@@ -4,7 +4,7 @@ use agency_jobs::pipeline_graph::{
   Next, Outcome, Progress, State, branch_ended, check, fork_stage, install, join_ready, named, next,
   node_at, steps,
 };
-use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline, Repeat};
+use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeAgent, NodeKind, Pipeline, Repeat};
 use serde_json::json;
 
 const SCOUT: &str = "investigation";
@@ -556,5 +556,64 @@ fn the_default_pipeline_can_be_run_and_a_broken_one_is_refused() {
     breaks(&mut pipeline);
 
     assert!(check(&pipeline).is_err(), "{what}");
+  }
+}
+
+fn declaring(prompt: &str, provider: &str, model: &str) -> NodeAgent {
+  NodeAgent {
+    prompt: prompt.to_owned(),
+    provider: provider.to_owned(),
+    model: model.to_owned(),
+    effort: None,
+  }
+}
+
+fn at<'a>(pipeline: &'a mut Pipeline, key: &str) -> &'a mut Node {
+  pipeline.node.iter_mut().find(|node| node.key == key).unwrap()
+}
+
+#[test]
+fn a_node_naming_its_agent_wrongly_is_refused() {
+  let broken: [(&str, Break); 7] = [
+    ("naming an agent and declaring one", |pipeline| {
+      let node = at(pipeline, REVIEW_A);
+
+      node.seat = Some("critic".to_owned());
+      node.declare = Some(declaring("p", "q", "m"));
+    }),
+    ("declaring an agent with no prompt", |pipeline| {
+      at(pipeline, REVIEW_A).declare = Some(declaring(" ", "q", "m"));
+    }),
+    ("declaring an agent with no provider", |pipeline| {
+      at(pipeline, REVIEW_A).declare = Some(declaring("p", "", "m"));
+    }),
+    ("declaring an agent with no model", |pipeline| {
+      at(pipeline, REVIEW_A).declare = Some(declaring("p", "q", ""));
+    }),
+    ("naming an agent with no key", |pipeline| {
+      at(pipeline, REVIEW_A).seat = Some(String::new())
+    }),
+    ("naming an agent, and a join runs no turn", |pipeline| {
+      at(pipeline, JOIN).seat = Some("critic".to_owned());
+    }),
+    ("naming an agent, and a join runs no turn", |pipeline| {
+      at(pipeline, JOIN).declare = Some(declaring("p", "q", "m"));
+    }),
+  ];
+
+  let mut named = forked();
+
+  at(&mut named, REVIEW_A).seat = Some("critic".to_owned());
+  at(&mut named, REVIEW_B).declare = Some(declaring("p", "q", "m"));
+  assert_eq!(check(&named), Ok(()));
+
+  for (why, breaks) in broken {
+    let mut pipeline = forked();
+
+    breaks(&mut pipeline);
+
+    let refused = check(&pipeline).unwrap_err();
+
+    assert!(refused.contains(why), "{why}: {refused}");
   }
 }

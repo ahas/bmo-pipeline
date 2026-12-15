@@ -535,7 +535,42 @@ pub fn check(pipeline: &Pipeline) -> Result<(), String> {
     return Err(format!("pipeline {name} repeats node {}, which is no work node", node.key));
   }
 
+  check_agents(pipeline)?;
   check_forks(pipeline)
+}
+
+// Why a node's own agent cannot be taken: it names a reference and declares one, declares one with a part missing,
+// or is a join, which runs no turn.
+fn check_agents(pipeline: &Pipeline) -> Result<(), String> {
+  let name = &pipeline.name;
+
+  for node in &pipeline.node {
+    let key = &node.key;
+
+    if node.seat.is_some() && node.declare.is_some() {
+      return Err(format!("pipeline {name} has node {key} naming an agent and declaring one"));
+    }
+
+    if node.kind == NodeKind::Join && (node.seat.is_some() || node.declare.is_some()) {
+      return Err(format!("pipeline {name} has join {key} naming an agent, and a join runs no turn"));
+    }
+
+    if node.seat.as_deref().is_some_and(|seat| seat.trim().is_empty()) {
+      return Err(format!("pipeline {name} has node {key} naming an agent with no key"));
+    }
+
+    if let Some(agent) = &node.declare {
+      for (part, text) in
+        [("prompt", &agent.prompt), ("provider", &agent.provider), ("model", &agent.model)]
+      {
+        if text.trim().is_empty() {
+          return Err(format!("pipeline {name} has node {key} declaring an agent with no {part}"));
+        }
+      }
+    }
+  }
+
+  Ok(())
 }
 
 // Why the forks and joins of `pipeline` cannot be run: each fork's branches are lines of nodes that commit and
