@@ -108,6 +108,7 @@ async fn left_in_flight(
       chat_id: Some(7),
       ledger: None,
       job,
+      seat: None,
       started_at: kept_since,
     },
   )

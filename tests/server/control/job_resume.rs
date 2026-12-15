@@ -102,6 +102,7 @@ async fn the_start_launches_again_every_job_whose_turn_had_not_gone_out_and_leav
       chat_id: Some(7),
       ledger: None,
       job: Some(7105),
+      seat: None,
       started_at: old,
     },
   )

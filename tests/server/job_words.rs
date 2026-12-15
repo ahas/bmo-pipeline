@@ -161,6 +161,7 @@ async fn a_word_said_to_a_running_job_goes_into_the_turn_it_works_now_and_waits_
       chat_id: Some(5),
       ledger: None,
       job: Some(62),
+      seat: None,
       started_at: now_ms(),
     },
   )
@@ -439,6 +440,7 @@ async fn a_word_in_another_language_is_kept_as_said_and_goes_into_the_turn_and_t
       chat_id: Some(5),
       ledger: None,
       job: Some(JOB),
+      seat: None,
       started_at: now_ms(),
     },
   )

@@ -257,7 +257,7 @@ async fn a_launch_is_refused_while_the_agent_s_job_is_on_the_model_checks_rests_
   assert_eq!(free_everywhere(db, agent, item_for(82, "second", agent)).await, BUSY);
 
   // The route shows the job's slot carried and the agent busy.
-  let seats = agency_server::control::role_agents::Standing::of_role(db, "worker").await.unwrap();
+  let seats = agency_server::control::role_agents::Standing::of_role(&ground, "worker").await.unwrap();
   let shown = agency_server::control::role_agents::view(&agents[0], false, &seats);
 
   assert_eq!((&shown["carries"], &shown["busy"]), (&json!(true), &json!(true)), "{shown}");

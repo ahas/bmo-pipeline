@@ -284,6 +284,7 @@ async fn a_stopped_job_s_turn_is_cut_short_first_and_its_checkout_takes_the_next
       chat_id: None,
       ledger: None,
       job: Some(8),
+      seat: None,
       started_at: now_ms() - 1_000,
     },
   )

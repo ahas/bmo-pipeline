@@ -83,6 +83,7 @@ async fn a_run_whose_turn_ended_without_closing_it_is_closed_as_cut_and_its_log_
       chat_id: Some(-5),
       ledger: Some(2),
       job: None,
+      seat: None,
       started_at: old,
     },
   )
@@ -101,6 +102,7 @@ async fn a_run_whose_turn_ended_without_closing_it_is_closed_as_cut_and_its_log_
       chat_id: None,
       ledger: Some(9),
       job: None,
+      seat: None,
       started_at: old,
     },
   )

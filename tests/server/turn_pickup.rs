@@ -99,6 +99,7 @@ fn in_flight(
     chat_id,
     ledger,
     job,
+    seat: None,
     started_at: now_ms() - 1_000,
   }
 }

@@ -384,6 +384,7 @@ async fn carried_by_a_program(scratch: &Scratch) {
       chat_id: None,
       ledger: None,
       job: Some(7),
+      seat: None,
       started_at: now_ms() - 1_000,
     },
   )

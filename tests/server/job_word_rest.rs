@@ -304,6 +304,7 @@ async fn stood_in(job: i64, status: &str, shape: Shape) -> Resting {
       chat_id: Some(7),
       ledger: None,
       job: Some(job),
+      seat: None,
       started_at: began,
     },
   )

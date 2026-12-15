@@ -849,6 +849,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
       chat_id: Some(5),
       ledger: None,
       job: Some(64),
+      seat: None,
       started_at: agency_server::now_ms(),
     },
   )
