@@ -23,6 +23,7 @@ use agency_server::notice_settings::orderer_examines;
 
 use crate::control::work::{SPENT_ADDED, carry_review_turn, job, publish, written_end};
 use crate::job_review_moves as moves;
+use crate::pipeline_graph;
 use crate::sessions::{self, JobSessions};
 use agency_server::control::{Call, Refused, Route, answer};
 use agency_server::outbox;
@@ -1691,15 +1692,11 @@ struct Plan {
   finished: bool,
 }
 
-// The plan every job runs in, as the policy names its stages (docs/job-review.md, 「Stages」): the investigation,
-// implementation and verification, each with whether its report is examined. No item carries steps of its own,
-// so nothing is read for it.
+// The plan every job runs in before its investigation names parts: the investigation, implementation and
+// verification, each with whether its report is examined. No item carries steps of its own, so nothing is read for
+// it.
 fn fixed_plan() -> Plan {
-  Plan {
-    steps: JOB_REVIEW.pipeline.node.iter().map(|node| node.instruction.clone()).collect(),
-    live: None,
-    finished: false,
-  }
+  planned(&[])
 }
 
 // The plan a job runs in as the parts its investigation named leave it (docs/job-review.md, 「Parts」): the
@@ -1707,26 +1704,12 @@ fn fixed_plan() -> Plan {
 // of the work at a time, and one verification of the whole work after the last; the fixed plan where fewer than
 // two parts were named, since one part is the work as one line.
 fn plan_of_job(standing: &Standing) -> Plan {
-  if standing.parts.len() < 2 {
-    return fixed_plan();
-  }
+  planned(&standing.parts)
+}
 
-  let count = standing.parts.len();
-  let policy = |key: &str| JOB_REVIEW.pipeline.find(key).map(|node| node.instruction.clone());
-  let mut steps: Vec<String> = policy("investigation").into_iter().collect();
-
-  for (at, part) in standing.parts.iter().enumerate() {
-    let index = (at + 1).to_string();
-    let count = count.to_string();
-    let fills = [("index", index.as_str()), ("count", count.as_str()), ("part", part.as_str())];
-
-    steps.push(fill_marks(&JOB_REVIEW.part_work, &fills));
-  }
-
-  steps.extend(policy("verification"));
-
+fn planned(parts: &[String]) -> Plan {
   Plan {
-    steps,
+    steps: pipeline_graph::steps(&JOB_REVIEW.pipeline, parts),
     live: None,
     finished: false,
   }

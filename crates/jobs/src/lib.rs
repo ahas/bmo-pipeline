@@ -22,6 +22,7 @@ pub mod job_turn;
 pub mod job_waits;
 pub mod job_wake;
 pub mod job_words;
+pub mod pipeline_graph;
 pub mod seats;
 pub mod sessions;
 pub mod words;
