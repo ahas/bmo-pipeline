@@ -2466,6 +2466,131 @@ async fn the_read_names_the_part_each_stage_works() {
   );
 }
 
+// The nodes of the interleaved plan in the order a job of two parts reaches them, the investigation, each part's
+// implementation and review in turn, and the verification.
+const INTERLEAVED: [&str; 6] = [
+  "investigation",
+  "implementation",
+  "part_review",
+  "implementation",
+  "part_review",
+  "verification",
+];
+
+// A job of two parts on `worker` whose row names the interleaved plan, standing at `stage`.
+async fn interleaved_job(scratch: &Scratch, worker: &str, job: i64, item: i64, stage: i64) {
+  agency_jobs::pipeline_graph::install(crate::server::pipeline_graph::interleaved()).unwrap();
+  running_at(scratch, worker, job, item, &INTERLEAVED, stage).await;
+
+  let node = |state: &str, part: i64| json!({ "state": state, "part": part, "loops": 0, "run": null });
+  let nodes = json!({ "pipeline": "Interleaved test", "version": 1, "nodes": {
+    "investigation": node("done", 1),
+    "implementation": node("done", 1),
+    "part_review": node("running", 1),
+    "verification": node("waiting", 1),
+  } });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_parts" = $2, "review_nodes" = $3 WHERE "id" = $1"#,
+      vec![
+        job.into(),
+        json!(["The road in", "The road out"]).to_string().into(),
+        nodes.to_string().into(),
+      ],
+    )
+    .await;
+}
+
+// A plan whose parts take turns with their reviews names, for each stage, the role of the node whose seat its turns
+// run on and the part its place in the line is, not a part counted from the plan's length
+// (docs/job-review.md, 「Parts」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_read_names_the_seat_and_the_part_of_each_stage_of_an_interleaved_plan() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  interleaved_job(&scratch, "worker-il", 57, 117, 3).await;
+  scratch.run(r#"UPDATE "jobs" SET "role" = 'coder' WHERE "id" = 57"#, vec![]).await;
+
+  let seats = read(port, 57).await["review"]["stageSeats"].clone();
+  let stages: Vec<Value> = seats
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|seat| json!([seat["key"], seat["role"], seat["part"], seat["partIndex"], seat["parts"]]))
+    .collect();
+
+  assert_eq!(
+    stages,
+    vec![
+      json!(["investigation", "scout", null, null, 2]),
+      json!(["implementation", "coder", "The road in", 1, 2]),
+      json!(["part_review", "coder", "The road in", 1, 2]),
+      json!(["implementation", "coder", "The road out", 2, 2]),
+      json!(["part_review", "coder", "The road out", 2, 2]),
+      json!(["verification", "verifier", null, null, 2]),
+    ],
+    "{seats}"
+  );
+}
+
+// The stage of a review runs on the seat of the node it examines: its turns take the implementation's seat and
+// keep it under the review's own number (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_stage_settles_the_seat_of_the_node_it_examines() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model")
+         VALUES ('coder-seat', 'worker', 'registered', 'example-one')"#,
+      vec![],
+    )
+    .await;
+  interleaved_job(&scratch, "worker-is", 58, 118, 3).await;
+
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": { "implementation": { "agent": "coder-seat", "model": null, "role": "worker" } }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_turn" = 'work', "stage_seats" = $1, "item_agent" = 'coder-seat',
+           "role" = 'worker', "item_provider" = 'registered', "item_model" = 'example-one' WHERE "id" = 58"#,
+      vec![seats.to_string().into()],
+    )
+    .await;
+
+  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
+
+  work::carry_review_turn(
+    ground,
+    Some(sessions),
+    58,
+    agency_jobs::job_review::Turn {
+      words: "Review the part.".into(),
+      resume: None,
+      fresh: false,
+    },
+  )
+  .await;
+
+  assert_eq!(
+    taken(&scratch, 58).await,
+    json!({
+      "3": { "role": "worker", "agent": "coder-seat", "provider": "registered", "model": "example-one" }
+    }),
+    "the review took the seat of the implementation it examines, which its own node names none of"
+  );
+}
+
 // A check told while the receiver is cut — nothing listening at its address — stays owed with its line whole, and
 // once the receiver stands again and agency starts again the line is told: one line naming the item, the job, the
 // stage, the round and the check, a whisper (docs/job-review.md, 「The checks」).

@@ -626,7 +626,7 @@ fn a_node_naming_its_agent_wrongly_is_refused() {
 
 // The investigation, the implementation and a review of each part taking turns, and the verification: the review
 // goes back to the implementation twice at most, and the verification three times.
-fn interleaved() -> Pipeline {
+pub(super) fn interleaved() -> Pipeline {
   let mut pipeline = dev().clone();
   let mut review = node(VERIFIER, PART_REVIEW);
 

@@ -218,27 +218,25 @@ pub struct TakenSeat {
 /// Every stage's taken seat by its number, counted from 1; a stage the job never reached holds no row.
 pub type TakenSeats = BTreeMap<i64, TakenSeat>;
 
-// The role the pipeline names for a stage of the plan, which the stage runs as where nothing names it another.
+// The role the pipeline names for a stage of the plan, which the stage runs as where nothing names it another: the
+// role of the node whose seat its turns run on, none for a stage that runs no turn.
 fn role_of(pipeline: &Pipeline, key: &str) -> Option<String> {
-  pipeline.find(key).map(|node| node.agent.clone())
+  pipeline_graph::seat_node(pipeline, key).map(|node| node.agent.clone())
 }
 
 // Each stage of the plan as a read of the job answers it, in the plan's own order: what its turn runs as, and
 // what it took as its seat once its turn opened. The array is as long as the plan, so a stage the job has not
 // reached is answered too, with its role alone and `taken` false (docs/api.md, 「assignments and jobs」).
 fn stage_seats(pipeline: &Pipeline, stages: &[String], parts: &[String], taken: &TakenSeats) -> Vec<Value> {
-  // The parts are named only where the plan runs them: a job of n parts runs the investigation, an implementation
-  // for each part and one verification, and the fixed plan of three stages where it runs none
-  // (docs/job-review.md, 「Parts」).
-  let divided = parts.len() > 1 && stages.len() == parts.len() + 2;
-  // Every part's implementation stands after the investigation in the order the parts were named, so the part a
-  // stage works is its number less the investigation's; the verification after them works none.
+  // The parts are named where the plan runs its repeated nodes by them: the slot of a repeated node says which of
+  // its runs it is, and that run works the part of that number (docs/job-review.md, 「Parts」).
+  let divided = parts.len() > 1 && pipeline.node.iter().any(|node| node.repeat.is_some());
   let part_of = |number: i64| {
-    let index = number - 1;
+    let slot = pipeline_graph::slot_at(pipeline, number, stages.len())?;
 
-    divided.then_some(index).filter(|index| *index > 0).and_then(|index| {
-      usize::try_from(index - 1).ok().and_then(|at| parts.get(at).map(|part| (index, part)))
-    })
+    (divided && slot.node.repeat.is_some())
+      .then(|| parts.get(slot.part.checked_sub(1)?).map(|part| (slot.part, part)))
+      .flatten()
   };
 
   (1..=i64::try_from(stages.len()).unwrap_or_default())
@@ -255,7 +253,7 @@ fn stage_seats(pipeline: &Pipeline, stages: &[String], parts: &[String], taken: 
         "model": seat.and_then(|seat| seat.model.clone()),
         "taken": seat.is_some(),
         "part": part.map(|(_, part)| part.clone()),
-        "partIndex": part.map(|(index, _)| index),
+        "partIndex": part.and_then(|(index, _)| i64::try_from(index).ok()),
         "parts": divided.then_some(i64::try_from(parts.len()).unwrap_or_default()),
       })
     })
@@ -1877,9 +1875,7 @@ async fn changed_diff(ground: &Ground, item: i64, worker: &str) -> Result<String
 /// The role the plan's first stage runs as; the role a job runs as where the plan names no stage
 /// (docs/job-review.md, 「Stages」).
 pub fn first_stage_role(pipeline: &Pipeline) -> String {
-  pipeline
-    .node
-    .first()
+  pipeline_graph::seat_node_at(pipeline, 1, 1)
     .map(|node| node.agent.clone())
     .unwrap_or_else(|| agency_server::agent_roles::job_role().to_owned())
 }

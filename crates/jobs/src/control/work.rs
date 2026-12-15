@@ -3924,12 +3924,17 @@ impl StageSeats {
       .filter(|place| !place.is_empty())
       .unwrap_or(agency_server::queue::GLOBAL_PLACE)
       .to_owned();
+    let first = pipeline_graph::node_at(pipeline, 1, 1).map(|node| node.key.as_str());
     let stages = pipeline
       .node
       .iter()
-      .enumerate()
-      .map(|(at, node)| {
-        let mut seat = agency_server::repositories::stage_seat(labels, &node.key, &node.agent, at == 0);
+      .map(|node| {
+        let mut seat = agency_server::repositories::stage_seat(
+          labels,
+          &node.key,
+          &node.agent,
+          first == Some(node.key.as_str()),
+        );
 
         if seat.agent.is_none() && seat.model.is_none() {
           seat.agent = agents.get(&node.key).cloned();
@@ -3948,23 +3953,21 @@ impl StageSeats {
 
   /// The seat the plan's first stage names; the item's own where the plan names no stage.
   fn first(&self, pipeline: &Pipeline, item: &Value, role: &str) -> StageSeat {
-    pipeline
-      .node
-      .first()
+    pipeline_graph::seat_node_at(pipeline, 1, 1)
       .and_then(|node| self.stages.get(&node.key).cloned())
       .unwrap_or_else(|| agency_server::repositories::stage_seat(&item["labels"], "", role, true))
   }
 
-  /// What the stage at `stage`, counted from 1, of a plan of `count` stages names for its seat: every part's
-  /// implementation runs as the implementation's seat and the verification as the verification's
-  /// (docs/job-review.md, 「Parts」).
+  /// What the stage at `stage`, counted from 1, of a plan of `count` stages names for its seat: the seat of the node
+  /// whose seat its turns run on, so every part's implementation runs as the implementation's seat, a review as the
+  /// seat of the node it examines and the verification as the verification's (docs/job-review.md, 「Parts」).
   fn at<'a>(
     &'a self,
     pipeline: &'a Pipeline,
     stage: i64,
     count: usize,
   ) -> Option<(&'a str, &'a StageSeat)> {
-    let key = crate::job_review::stage_key(pipeline, stage, count)?;
+    let key = pipeline_graph::seat_node_at(pipeline, stage, count)?.key.as_str();
 
     self.stages.get(key).map(|seat| (key, seat))
   }
@@ -4010,14 +4013,17 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   };
   let nodes = row.try_get("", "review_nodes").map_err(|why| why.to_string())?;
   let pipeline = crate::job_review::pipeline_kept(nodes).map_err(|why| format!("job {id}: {why}"))?;
-  let Some(key) = crate::job_review::stage_key(&pipeline, stage, count) else {
+  // A stage that runs no turn of its own, a tool node, has no seat to settle; a review or an instruction node that
+  // names no agent runs on the seat of the node before it.
+  let Some(seat_node) = pipeline_graph::seat_node_at(&pipeline, stage, count) else {
     return Ok(true);
   };
+  let key = seat_node.key.as_str();
   // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names.
   let seat = match config.stages.get(key) {
     Some(seat) => seat.clone(),
     None => {
-      let Some(node) = pipeline.find(key) else { return Ok(true) };
+      let node = seat_node;
       let Some(agent) = crate::node_agents::seat_of(ground, &pipeline.name, node, config.account).await?
       else {
         return Ok(true);

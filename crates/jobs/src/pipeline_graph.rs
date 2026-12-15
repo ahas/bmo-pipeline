@@ -80,9 +80,19 @@ pub fn layout(pipeline: &Pipeline, count: usize) -> Vec<Slot<'_>> {
 /// The node at stage `stage` of a plan of `count` stages; none for a number no stage stands at. A job that keeps
 /// no plan has its first stage all the same.
 pub fn node_at(pipeline: &Pipeline, stage: i64, count: usize) -> Option<&Node> {
+  slot_at(pipeline, stage, count).map(|slot| slot.node)
+}
+
+/// The place at stage `stage` of a plan of `count` stages: its node and which of that node's runs it is.
+pub fn slot_at(pipeline: &Pipeline, stage: i64, count: usize) -> Option<Slot<'_>> {
   let at = usize::try_from(stage).ok()?.checked_sub(1)?;
 
-  layout(pipeline, count.max(1)).get(at).map(|slot| slot.node)
+  layout(pipeline, count.max(1)).get(at).copied()
+}
+
+/// The node whose seat stage `stage` of a plan of `count` stages runs its turns on; none where no node does.
+pub fn seat_node_at(pipeline: &Pipeline, stage: i64, count: usize) -> Option<&Node> {
+  seat_node(pipeline, &node_at(pipeline, stage, count)?.key)
 }
 
 /// The words of each stage of a job whose investigation named `parts`: one for each node, and for nodes repeated by
