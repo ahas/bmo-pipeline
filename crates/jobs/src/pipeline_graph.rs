@@ -69,8 +69,8 @@ pub enum State {
   Failed,
 }
 
-/// Where one node stands: its state, which of its runs that is of, none while it waits, and how many times a
-/// `fail` edge led back into it.
+/// Where one node stands: its state, which of its runs that is of, none while it waits, and how many times its
+/// `fail` edge was taken.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeProgress {
@@ -191,7 +191,7 @@ pub enum Next {
   Run { stage: i64 },
   /// The work goes back along a `fail` edge to stage `stage`.
   Loop { stage: i64 },
-  /// The work cannot go back once more: the `fail` edge is at its most, or none leads back.
+  /// The work cannot go back once more: the running node's `fail` edge was taken its most, or it has none.
   Bounded,
   /// No stage stands behind the one that ended.
   End,
@@ -199,15 +199,9 @@ pub enum Next {
   Branches(Vec<String>),
 }
 
-/// Moves `progress` on from its running node, which ended as `outcome` says, in a plan of `count` stages of a job
-/// whose work was sent back `rejections` times before. `Bounded` and `Branches` leave it as it stood.
-pub fn next(
-  pipeline: &Pipeline,
-  progress: &mut Progress,
-  count: usize,
-  outcome: Outcome,
-  rejections: i64,
-) -> Next {
+/// Moves `progress` on from its running node, which ended as `outcome` says, in a plan of `count` stages.
+/// `Bounded` and `Branches` leave it as it stood.
+pub fn next(pipeline: &Pipeline, progress: &mut Progress, count: usize, outcome: Outcome) -> Next {
   let slots = layout(pipeline, count);
   let Some(at) = progress.running(&slots) else {
     return Next::End;
@@ -238,15 +232,16 @@ pub fn next(
 
   if outcome == Outcome::Fail {
     // Back to the last run of the node the edge leads to.
+    let taken = progress.nodes[&ran.node.key].loops;
     let back = edge
-      .filter(|edge| edge.max.is_some_and(|max| rejections + 1 < max))
+      .filter(|edge| edge.max.is_some_and(|max| taken < max))
       .and_then(|edge| slots.iter().rposition(|slot| slot.node.key == edge.to));
     let Some(back) = back else {
       return Next::Bounded;
     };
 
-    progress.put(ran, State::Failed);
-    progress.put(slots[back], State::Running).loops += 1;
+    progress.put(ran, State::Failed).loops += 1;
+    progress.put(slots[back], State::Running);
 
     return Next::Loop {
       stage: number(back),
@@ -284,8 +279,17 @@ pub fn check(pipeline: &Pipeline) -> Result<(), String> {
       return Err(format!("pipeline {name} has an edge naming node {key}, which it does not have"));
     }
 
-    if edge.when == Condition::Fail && edge.max.is_none() {
-      return Err(format!("pipeline {name} has a fail edge from {} with no most", edge.from));
+    if edge.when == Condition::Fail {
+      if edge.max.is_none() {
+        return Err(format!("pipeline {name} has a fail edge from {} with no most", edge.from));
+      }
+
+      // A node's count of loops is its one fail edge's.
+      let failing = |other: &&Edge| other.from == edge.from && other.when == Condition::Fail;
+
+      if pipeline.edge.iter().filter(failing).count() > 1 {
+        return Err(format!("pipeline {name} has more than one fail edge from {}", edge.from));
+      }
     }
   }
 

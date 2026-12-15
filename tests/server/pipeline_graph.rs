@@ -9,6 +9,7 @@ use serde_json::json;
 const SCOUT: &str = "investigation";
 const CODER: &str = "implementation";
 const VERIFIER: &str = "verification";
+const RELEASE: &str = "release";
 
 type Break = fn(&mut Pipeline);
 
@@ -104,7 +105,7 @@ fn kept_nodes_are_read_where_they_stand_at_the_rows_stage() {
 fn a_job_of_two_parts_runs_each_and_goes_back_on_a_failed_verdict() {
   let mut progress = Progress::from_stage(dev(), Some(1), 4).unwrap();
   let mut on = |outcome| {
-    let went = next(dev(), &mut progress, 4, outcome, 0);
+    let went = next(dev(), &mut progress, 4, outcome);
 
     (went, progress.clone())
   };
@@ -120,8 +121,8 @@ fn a_job_of_two_parts_runs_each_and_goes_back_on_a_failed_verdict() {
     serde_json::to_value(&back).unwrap(),
     json!({ "pipeline": "AHAS Dev", "version": 1, "nodes": {
       "investigation": { "state": "done", "part": 1, "loops": 0 },
-      "implementation": { "state": "running", "part": 2, "loops": 1 },
-      "verification": { "state": "failed", "part": 1, "loops": 0 },
+      "implementation": { "state": "running", "part": 2, "loops": 0 },
+      "verification": { "state": "failed", "part": 1, "loops": 1 },
     } })
   );
 
@@ -131,22 +132,88 @@ fn a_job_of_two_parts_runs_each_and_goes_back_on_a_failed_verdict() {
 
   assert_eq!(went, Next::End);
   assert_eq!(stands(&ended), [(State::Done, 1), (State::Done, 2), (State::Done, 1)]);
-  assert_eq!(ended.nodes[CODER].loops, 1);
+  assert_eq!(ended.nodes[VERIFIER].loops, 1);
   assert_eq!(ended.stage(dev(), 4), None);
 }
 
 #[test]
 fn a_failed_verdict_stops_at_the_most_of_its_edge() {
   let verifying = Progress::from_stage(dev(), Some(3), 3).unwrap();
-  let failed = |rejections| {
+  let failed = |loops| {
     let mut progress = verifying.clone();
-    let went = next(dev(), &mut progress, 3, Outcome::Fail, rejections);
+
+    progress.nodes.get_mut(VERIFIER).unwrap().loops = loops;
+
+    let went = next(dev(), &mut progress, 3, Outcome::Fail);
 
     (went, progress)
   };
 
-  assert_eq!(failed(8).0, Next::Loop { stage: 2 });
-  assert_eq!(failed(9), (Next::Bounded, verifying.clone()));
+  let (went, back) = failed(8);
+
+  assert_eq!(went, Next::Loop { stage: 2 });
+  assert_eq!(back.nodes[VERIFIER].loops, 9);
+
+  let (went, stood) = failed(9);
+
+  assert_eq!(went, Next::Bounded);
+  assert_eq!(stood.nodes[VERIFIER].loops, 9);
+  assert_eq!(stands(&stood), stands(&verifying));
+}
+
+// The implementation and a check of two loops at most, with a node its pass leads on to.
+fn checked_then_released() -> Pipeline {
+  let mut pipeline = dev().clone();
+  let mut release = pipeline.find(CODER).unwrap().clone();
+
+  release.key = RELEASE.to_owned();
+  release.repeat = None;
+  pipeline.node.push(release);
+  pipeline
+    .edge
+    .iter_mut()
+    .filter(|edge| edge.when == Condition::Fail)
+    .for_each(|edge| edge.max = Some(2));
+  pipeline.edge.push(Edge {
+    from: VERIFIER.to_owned(),
+    to: RELEASE.to_owned(),
+    when: Condition::Pass,
+    max: None,
+  });
+
+  pipeline
+}
+
+#[test]
+fn a_loop_runs_to_the_most_of_its_edge_and_stops() {
+  let graph = checked_then_released();
+  let mut progress = Progress::from_stage(&graph, Some(3), 4).unwrap();
+  let mut on = |outcome| next(&graph, &mut progress, 4, outcome);
+
+  for _ in 0..2 {
+    assert_eq!(on(Outcome::Fail), Next::Loop { stage: 2 });
+    assert_eq!(on(Outcome::Done), Next::Run { stage: 3 });
+  }
+
+  assert_eq!(on(Outcome::Fail), Next::Bounded);
+  assert_eq!(progress.stage(&graph, 4), Some(3));
+  assert_eq!(progress.nodes[VERIFIER].loops, 2);
+}
+
+#[test]
+fn a_passed_check_leaves_its_loop_along_the_pass_edge() {
+  let graph = checked_then_released();
+
+  assert_eq!(check(&graph), Ok(()));
+
+  let mut progress = Progress::from_stage(&graph, Some(3), 4).unwrap();
+  let mut on = |outcome| next(&graph, &mut progress, 4, outcome);
+
+  assert_eq!(on(Outcome::Fail), Next::Loop { stage: 2 });
+  assert_eq!(on(Outcome::Done), Next::Run { stage: 3 });
+  assert_eq!(on(Outcome::Pass), Next::Run { stage: 4 });
+  assert_eq!((progress.nodes[VERIFIER].state, progress.nodes[VERIFIER].loops), (State::Done, 1));
+  assert_eq!(progress.nodes[RELEASE].state, State::Running);
 }
 
 #[test]
@@ -174,7 +241,7 @@ fn edges_that_lead_on_at_once_are_answered_together_and_a_join_waits_for_all() {
   let before = progress.clone();
 
   assert_eq!(
-    next(&forked, &mut progress, 3, Outcome::Done, 0),
+    next(&forked, &mut progress, 3, Outcome::Done),
     Next::Branches(vec![CODER.to_owned(), VERIFIER.to_owned()])
   );
   assert_eq!(progress, before);
@@ -192,11 +259,19 @@ fn edges_that_lead_on_at_once_are_answered_together_and_a_join_waits_for_all() {
 fn the_default_pipeline_can_be_run_and_a_broken_one_is_refused() {
   assert_eq!(check(dev()), Ok(()));
 
-  let broken: [(&str, Break); 4] = [
+  let broken: [(&str, Break); 5] = [
     ("two starts", |pipeline| pipeline.edge.retain(|edge| edge.from != SCOUT)),
     ("an edge to no node", |pipeline| pipeline.edge.push(always(SCOUT, "nowhere"))),
     ("a fail edge with no most", |pipeline| {
       pipeline.edge.iter_mut().for_each(|edge| edge.max = None)
+    }),
+    ("two fail edges from one node", |pipeline| {
+      pipeline.edge.push(Edge {
+        from: VERIFIER.to_owned(),
+        to: SCOUT.to_owned(),
+        when: Condition::Fail,
+        max: Some(1),
+      });
     }),
     ("a repeated check", |pipeline| {
       pipeline.node.iter_mut().for_each(|node| node.repeat = Some(Repeat::Parts));

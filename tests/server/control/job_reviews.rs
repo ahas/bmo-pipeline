@@ -4905,7 +4905,14 @@ async fn the_verifier_s_failed_verdict_at_the_ceiling_goes_to_the_orderer() {
   peers.lock().unwrap().items.insert(122, item(122, "leased", json!({ "roomId": -5 })));
   running_at(&scratch, "worker-vc", 82, 122, &fixed_plan(), 3).await;
   checkout_of(&scratch, home.path(), "worker-vc", false, false).await;
-  scratch.run(r#"UPDATE "jobs" SET "rejections" = 9 WHERE "id" = 82"#, vec![]).await;
+  let spent = dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 9)).to_string();
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "rejections" = 9, "review_nodes" = $1 WHERE "id" = 82"#,
+      vec![spent.into()],
+    )
+    .await;
 
   agency_jobs::job_review::reported(&ground, 82, "The guard still refuses a good command.", None, true)
     .await;
@@ -5049,7 +5056,7 @@ async fn nodes(scratch: &Scratch, job: i64) -> Value {
 }
 
 // The default pipeline's nodes as a row keeps them: each node's state, which of its runs that is of, and how many
-// times a failed verdict led back into it.
+// times its fail edge was taken.
 fn dev_nodes(
   investigation: (&str, usize, i64),
   implementation: (&str, usize, i64),
@@ -5176,7 +5183,7 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
   assert!(words.contains(review.run_on_ask.trim()), "{words}");
   assert_eq!(
     nodes(&scratch, 99).await,
-    dev_nodes(("done", 1, 0), ("running", 2, 1), ("failed", 1, 0))
+    dev_nodes(("done", 1, 0), ("running", 2, 0), ("failed", 1, 1))
   );
 
   said_done(&ground, 99, &[]).await;
@@ -5187,14 +5194,14 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
 
   assert!(handed.words.contains("stage 4 of 4"), "{}", handed.words);
   assert!(handed.words.contains("The guard is mended."), "{}", handed.words);
-  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 1), ("running", 1, 0)));
+  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 0), ("running", 1, 1)));
 
   turns_held(&scratch, 99, "worker-dp").await;
   said_done(&ground, 99, &[]).await;
   agency_jobs::job_review::reported(&ground, 99, "The change passes every check.", None, true).await;
 
   assert_eq!(stands(&scratch, 99).await, json!({ "stage": null, "waits": "close", "turn": null }));
-  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 1), ("done", 1, 0)));
+  assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 0), ("done", 1, 1)));
 
   agency_jobs::job_review::owed_turns(ground.clone(), None).await;
 
@@ -5277,7 +5284,7 @@ async fn a_job_keeping_only_its_stage_number_goes_on_from_the_node_of_that_stage
   assert_eq!(stands(&scratch, 102).await, json!({ "stage": 2, "waits": null, "turn": "work" }));
   assert_eq!(
     nodes(&scratch, 102).await,
-    dev_nodes(("done", 1, 0), ("running", 1, 1), ("failed", 1, 0))
+    dev_nodes(("done", 1, 0), ("running", 1, 0), ("failed", 1, 1))
   );
 }
 

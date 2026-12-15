@@ -672,9 +672,9 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   let plan = plan_of_job(standing);
   let count = plan.steps.len();
   let mut nodes = standing.nodes_in(count);
-  let went = nodes.as_mut().map(|nodes| {
-    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Done, standing.rejections)
-  });
+  let went = nodes
+    .as_mut()
+    .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Done));
   let next = match went {
     Some(Next::Run { stage }) if !plan.finished => Some(stage),
     Some(Next::Branches(to)) => {
@@ -1020,7 +1020,7 @@ async fn verifier_passed(
   let mut nodes = standing.nodes_in(count);
 
   if let Some(nodes) = &mut nodes {
-    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass, standing.rejections);
+    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass);
   }
 
   let written = run(
@@ -1122,8 +1122,7 @@ async fn verifier_failed(
   // that part (docs/job-review.md, 「Parts」).
   let count = standing.stages.len();
   let mut nodes = standing.nodes_in(count)?;
-  let went =
-    pipeline_graph::next(&JOB_REVIEW.pipeline, &mut nodes, count, Outcome::Fail, standing.rejections);
+  let went = pipeline_graph::next(&JOB_REVIEW.pipeline, &mut nodes, count, Outcome::Fail);
 
   // Work that no change to its code can make pass goes to the orderer at once: sent back, it would only come round
   // again to the same finding until the rounds ran out (docs/job-review.md, 「Stages」).
@@ -2920,9 +2919,9 @@ async fn passed(
   standing.check = None;
   let count = plan.steps.len();
   let mut nodes = standing.nodes_in(count);
-  let went = nodes.as_mut().map(|nodes| {
-    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass, standing.rejections)
-  });
+  let went = nodes
+    .as_mut()
+    .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass));
 
   // What this round answered is not kept as a mark on the turn, which the report itself lets go: what is owed
   // next is read from what stands owed — the job's checkouts against their mains, the item's record of closes,
