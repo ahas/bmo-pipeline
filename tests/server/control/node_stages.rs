@@ -51,7 +51,7 @@ fn declares(model: &str) -> NodeAgent {
 
 // A ground whose roles hold seats of no owner on a road that answers, with the coder's role's seat `pinned-coder`
 // and the job service it names.
-async fn ground_with_seats(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, Peers) {
+pub(super) async fn ground_with_seats(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, Peers) {
   standalone(&home.join("data"));
   let (peers, vars) = stand_peers().await;
   let ground = Arc::new(seeded_with(scratch.db(), home, &vars).await);

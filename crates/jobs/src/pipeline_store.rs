@@ -224,6 +224,28 @@ pub async fn current(db: &DatabaseConnection, name: &str) -> Result<Option<Pipel
   read(name, version, parsed(&text, name, version)?).map(Some)
 }
 
+/// The pipeline a launch runs, stood where a job reads its graph from: the one `label` names, else the one the
+/// default setting names; none where it is removed or was never written. The policy's own pipeline is written
+/// first where nobody has written one under its name, as take-up does.
+pub async fn chosen(db: &DatabaseConnection, label: Option<&str>) -> Result<Option<Pipeline>, Failure> {
+  let name = match label.map(str::trim).filter(|label| !label.is_empty()) {
+    Some(label) => label.to_owned(),
+    None => default_name(db).await?,
+  };
+  let mut found = current(db, &name).await?;
+
+  if found.is_none() && name == JOB_REVIEW.pipeline.name {
+    install_default(db).await?;
+    found = current(db, &name).await?;
+  }
+
+  if let Some(pipeline) = &found {
+    pipeline_graph::install(pipeline.clone()).map_err(Failure::Invalid)?;
+  }
+
+  Ok(found)
+}
+
 /// One version a pipeline was written as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Written {

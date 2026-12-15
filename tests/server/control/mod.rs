@@ -21,6 +21,7 @@ mod node_stages;
 mod pane_death;
 mod picked_up_road_wait;
 mod pickup_restart;
+mod pipeline_pins;
 mod pipelines;
 mod preamble;
 mod resumed_launches;

@@ -965,6 +965,41 @@ async fn resumable(
   )
 }
 
+/// The label that names the pipeline an item's job runs.
+pub const PIPELINE_LABEL: &str = "pipeline";
+
+/// The line a new job runs: the pipeline the item's `pipeline` label names, else the default one, at its latest
+/// version. Refused 409 `no-pipeline` where it is removed or was never written, and never replaced by another.
+async fn launched_pipeline(
+  db: &sea_orm::DatabaseConnection,
+  item: &Value,
+) -> Result<Arc<Pipeline>, Refused> {
+  let label = item["labels"][PIPELINE_LABEL].as_str();
+  let found = crate::pipeline_store::chosen(db, label).await.map_err(|why| match why {
+    crate::pipeline_store::Failure::Invalid(why) => {
+      Refused::new(StatusCode::CONFLICT, why).with_code("pipeline-invalid")
+    }
+    crate::pipeline_store::Failure::Store(why) => Refused::failed(why),
+  })?;
+  let Some(pipeline) = found else {
+    let named = match label.map(str::trim).filter(|label| !label.is_empty()) {
+      Some(label) => format!("the pipeline {label}, which {PIPELINE_LABEL} names,"),
+      None => "the default pipeline".to_owned(),
+    };
+
+    return Err(
+      Refused::new(StatusCode::CONFLICT, format!("{named} is not defined or was removed"))
+        .with_code("no-pipeline"),
+    );
+  };
+
+  Ok(pipeline_graph::of(Some(&pipeline_graph::Progress {
+    pipeline: pipeline.name,
+    version: pipeline.version,
+    nodes: Default::default(),
+  })))
+}
+
 /// Run an item on its assigned worker.
 pub struct CreateJob;
 
@@ -1022,9 +1057,17 @@ impl Route for CreateJob {
     // stage's seat is taken now, and each later stage's is taken as its turn goes out
     // (docs/repositories.md, 「An agent an item names」).
     let resumed = if resume { Some(resumable(db, item_id).await?) } else { None };
-    let pipeline = resumed
-      .as_ref()
-      .map_or_else(|| pipeline_graph::of(None), |(.., pipeline)| pipeline.clone());
+    let pipeline = match &resumed {
+      Some((.., pipeline)) => pipeline.clone(),
+      None => launched_pipeline(db, &item).await?,
+    };
+    // The job keeps the name and version of the pipeline it begins on, so an edit of the pipeline made while it
+    // runs never reaches it (docs/api.md, 「Pipelines」).
+    let pinned = crate::job_review::written_nodes(&pipeline_graph::Progress {
+      pipeline: pipeline.name.clone(),
+      version: pipeline.version,
+      nodes: Default::default(),
+    });
     let node_seats = node_seats_of(call.ground(), &pipeline, account)
       .await
       .map_err(|why| Refused::new(StatusCode::BAD_GATEWAY, why))?;
@@ -1103,9 +1146,9 @@ impl Route for CreateJob {
       r#"INSERT INTO "jobs" ("item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
               "room_id", "state", "token_count", "started_at", "prompt", "instruction", "role", "item_provider",
               "item_model", "chosen_by", "item_agent", "notes_through", "named_repositories", "ordered_by",
-              "stage_seats", "stage_taken", "resumed_from")
+              "stage_seats", "stage_taken", "resumed_from", "review_nodes")
          VALUES ($1, $2, $3, $4, $5, $6, 'starting', 0, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 $19, $20)
+                 $19, $20, $21)
          RETURNING "id""#,
       vec![
         item_id.into(),
@@ -1130,6 +1173,7 @@ impl Route for CreateJob {
         serde_json::to_string(&stage_seats).ok().into(),
         taken.into(),
         resumed.as_ref().map(|&(from, ..)| from).into(),
+        pinned.into(),
       ],
     )
     .await?
