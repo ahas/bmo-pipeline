@@ -11,7 +11,7 @@ use agency_server::control::{Front, router};
 use agency_server::places::Ground;
 use agency_server::turn_marks;
 use agency_server::turn_marks::Mark;
-use policy::job_review::{JOB_REVIEW, NodeAgent, Pipeline};
+use policy::job_review::{NodeAgent, Pipeline};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -29,7 +29,7 @@ const PLAN: [&str; 3] = ["plan one", "plan two", "plan three"];
 
 // The default graph under `name`, its implementation node naming `seat` or declaring `declare`.
 fn graph(name: &str, seat: Option<&str>, declare: Option<NodeAgent>) -> Pipeline {
-  let mut graph = JOB_REVIEW.pipeline.clone();
+  let mut graph = agency_jobs::pipeline_graph::default().as_ref().clone();
 
   graph.name = name.to_owned();
   graph.node.iter_mut().filter(|node| node.key == CODER).for_each(|node| {

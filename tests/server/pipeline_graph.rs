@@ -1,13 +1,14 @@
 //! The graph executor over the default pipeline, `AHAS Dev`, and over graphs made from it.
 
 use agency_jobs::pipeline_graph::{
-  Next, Outcome, Progress, State, branch_ended, check, fork_stage, install, join_ready, layout, named,
-  next, node_at, seat_node, steps,
+  Next, Outcome, Progress, State, branch_ended, check, default, fork_stage, install, join_ready, layout,
+  named, next, node_at, runnable, seat_node, send_back_most, steps,
 };
 use policy::job_review::{
   Condition, Edge, JOB_REVIEW, Node, NodeAgent, NodeKind, NodeTool, Pipeline, Repeat,
 };
 use serde_json::json;
+use std::sync::{Arc, LazyLock};
 
 const SCOUT: &str = "investigation";
 const CODER: &str = "implementation";
@@ -24,8 +25,10 @@ const TOOL: &str = "tool";
 type Break = fn(&mut Pipeline);
 type Build = fn() -> Pipeline;
 
+static DEV: LazyLock<Arc<Pipeline>> = LazyLock::new(default);
+
 fn dev() -> &'static Pipeline {
-  &JOB_REVIEW.pipeline
+  &DEV
 }
 
 // The state and run of the investigation, the implementation and the verification, in that order.
@@ -961,4 +964,206 @@ fn a_node_that_cannot_do_what_its_kind_says_is_refused() {
 
     assert!(refused.contains(why), "{why}: {refused}");
   }
+}
+
+const ASIDE: &str = "verification-review";
+
+fn aside_review(key: &str) -> Node {
+  let mut node = node(SCOUT, key);
+
+  node.kind = NodeKind::Review;
+  node.agent = String::new();
+  node.aside = true;
+  node
+}
+
+// The default pipeline with a review that stands aside behind its verification.
+fn aside_after_check(name: &str) -> Pipeline {
+  let mut pipeline = dev().clone();
+
+  pipeline.name = name.to_owned();
+  pipeline.node.push(aside_review(ASIDE));
+  pipeline.edge.extend([
+    edge(VERIFIER, ASIDE, Condition::Pass, None),
+    edge(ASIDE, VERIFIER, Condition::Fail, Some(3)),
+  ]);
+  pipeline
+}
+
+fn edges_of(pipeline: &Pipeline) -> Vec<(&str, &str, Condition, Option<i64>)> {
+  pipeline
+    .edge
+    .iter()
+    .map(|edge| (edge.from.as_str(), edge.to.as_str(), edge.when, edge.max))
+    .collect()
+}
+
+#[test]
+fn the_runnable_view_of_the_policy_pipeline_is_its_three_node_graph() {
+  let full = &JOB_REVIEW.pipeline;
+  let view = runnable(full);
+
+  assert_eq!(check(full), Ok(()));
+  assert_eq!(full.node.len(), 6);
+  assert_eq!(
+    view.node.iter().map(|node| node.key.as_str()).collect::<Vec<_>>(),
+    [SCOUT, CODER, VERIFIER]
+  );
+  assert_eq!(
+    format!("{:?}", view.node),
+    format!("{:?}", full.node.iter().filter(|node| !node.aside).collect::<Vec<_>>())
+  );
+  assert_eq!(
+    edges_of(&view),
+    [
+      (SCOUT, CODER, Condition::Always, None),
+      (CODER, VERIFIER, Condition::Always, None),
+      (VERIFIER, CODER, Condition::Fail, Some(9)),
+    ]
+  );
+  assert_eq!((view.name.as_str(), view.version), (full.name.as_str(), full.version));
+  assert_eq!(format!("{:?}", default()), format!("{view:?}"));
+  assert_eq!(check(&view), Ok(()));
+}
+
+#[test]
+fn a_pipeline_without_a_review_aside_runs_as_it_is_written() {
+  let pipeline = interleaved();
+  let view = runnable(&pipeline);
+
+  assert_eq!(format!("{view:?}"), format!("{pipeline:?}"));
+}
+
+#[test]
+fn a_review_aside_after_a_check_is_taken_and_one_that_does_not_stand_aside_is_refused() {
+  let pipeline = aside_after_check("Aside after check test");
+
+  assert_eq!(check(&pipeline), Ok(()));
+  assert_eq!(edges_of(&runnable(&pipeline)), edges_of(dev()));
+
+  let mut plain = pipeline.clone();
+
+  at(&mut plain, ASIDE).aside = false;
+
+  let why = check(&plain).unwrap_err();
+
+  assert!(
+    why.contains("review verification-review after a node that is no work or instruction node"),
+    "{why}"
+  );
+}
+
+#[test]
+fn a_pipeline_with_a_node_or_an_edge_that_cannot_be_gone_through_is_refused_by_name() {
+  let aside_on = |key: &str| {
+    let mut pipeline = dev().clone();
+
+    at(&mut pipeline, key).aside = true;
+    pipeline
+  };
+  let mut forward_out = aside_after_check("Aside out test");
+  let mut two_pass = aside_after_check("Aside two test");
+  let mut cycle = dev().clone();
+  let mut exitless = dev().clone();
+  let mut detached = dev().clone();
+  let mut two_starts = dev().clone();
+
+  forward_out.node.push(node(CODER, RELEASE));
+  forward_out.edge.push(always(ASIDE, RELEASE));
+  two_pass.node.extend([node(CODER, RELEASE), node(CODER, "other")]);
+  two_pass
+    .edge
+    .extend([edge(ASIDE, RELEASE, Condition::Pass, None), edge(ASIDE, "other", Condition::Pass, None)]);
+  cycle.node.push(node(CODER, RELEASE));
+  cycle
+    .edge
+    .extend([edge(VERIFIER, RELEASE, Condition::Pass, None), always(RELEASE, CODER)]);
+  exitless.node.extend([node(CODER, "left"), node(CODER, "right")]);
+  exitless.edge.extend([
+    edge(VERIFIER, "left", Condition::Pass, None),
+    always("left", "right"),
+    always("right", "left"),
+  ]);
+  detached.node.extend([node(CODER, "left"), node(CODER, "right")]);
+  detached.edge.extend([always("left", "right"), always("right", "left")]);
+  two_starts.node.push(node(SCOUT, "second"));
+
+  let broken: [(&str, Pipeline); 7] = [
+    ("has node implementation standing aside, and only a review node does", aside_on(CODER)),
+    ("edge verification-review -> release that is no pass edge", forward_out),
+    ("review verification-review standing aside with more than one pass edge", two_pass),
+    ("a loop with no most along edge release -> implementation", cycle),
+    ("a loop with no most along edge right -> left", exitless),
+    ("a loop with no most along edge right -> left", detached),
+    ("2 nodes it could start at, not one: investigation, second", two_starts),
+  ];
+
+  for (why, pipeline) in broken {
+    let refused = check(&pipeline).unwrap_err();
+
+    assert!(refused.contains(why), "{why}: {refused}");
+    assert!(install(pipeline).is_err(), "{why}");
+  }
+}
+
+#[test]
+fn the_work_goes_back_as_often_as_the_review_aside_behind_the_node_allows() {
+  let mut written = JOB_REVIEW.pipeline.clone();
+
+  written.name = "Send back test".to_owned();
+  written
+    .edge
+    .iter_mut()
+    .filter(|edge| edge.from == "implementation-review" && edge.when == Condition::Fail)
+    .for_each(|edge| edge.max = Some(4));
+
+  assert_eq!(install(written.clone()), Ok(()));
+
+  let first = named("Send back test");
+
+  assert_eq!(first.node.len(), 3);
+  assert_eq!(
+    [SCOUT, CODER, VERIFIER].map(|key| send_back_most(&first, key)),
+    [JOB_REVIEW.escalate_after, 4, JOB_REVIEW.escalate_after]
+  );
+  assert_eq!(send_back_most(&first, "no-such-node"), JOB_REVIEW.escalate_after);
+  assert_eq!(send_back_most(dev(), CODER), JOB_REVIEW.escalate_after);
+
+  let mut renamed = dev().clone();
+
+  renamed.name = "Never installed".to_owned();
+  assert_eq!(send_back_most(&renamed, CODER), JOB_REVIEW.escalate_after);
+
+  // A later version has its own most, and a job that began on the first keeps the first's.
+  written.version = 2;
+  written
+    .edge
+    .iter_mut()
+    .filter(|edge| edge.from == "implementation-review" && edge.when == Condition::Fail)
+    .for_each(|edge| edge.max = Some(7));
+  assert_eq!(install(written), Ok(()));
+
+  let on = |version| Progress {
+    pipeline: "Send back test".to_owned(),
+    version,
+    nodes: Default::default(),
+  };
+  let most = |version| {
+    let held = agency_jobs::pipeline_graph::of(Some(&on(version)));
+
+    (held.version, send_back_most(&held, CODER))
+  };
+
+  assert_eq!(most(1), (1, 4));
+  assert_eq!(most(2), (2, 7));
+  // A version nothing holds is read as the latest under its name; a name nothing holds as the policy's own.
+  assert_eq!(most(9), (2, 7));
+
+  let unknown = Progress {
+    pipeline: "Nobody's".to_owned(),
+    ..on(1)
+  };
+
+  assert_eq!(agency_jobs::pipeline_graph::of(Some(&unknown)).name, dev().name);
+  assert_eq!(agency_jobs::pipeline_graph::of(None).name, dev().name);
 }

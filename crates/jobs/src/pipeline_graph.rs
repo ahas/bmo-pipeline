@@ -2,7 +2,7 @@
 //! graph's nodes stand in, where each node stands, and what comes after one that ended. A job's stage number is a
 //! place on that line, counted from 1.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use agency_server::places::Ground;
@@ -10,17 +10,84 @@ use policy::fill_marks;
 use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline};
 use serde::{Deserialize, Serialize};
 
+type Held = BTreeMap<(String, i64), Arc<Pipeline>>;
+
+// The latest version of each pipeline by name, as it is run.
 static INSTALLED: RwLock<BTreeMap<String, Arc<Pipeline>>> = RwLock::new(BTreeMap::new());
 
-static DEFAULT: LazyLock<Arc<Pipeline>> = LazyLock::new(|| Arc::new(JOB_REVIEW.pipeline.clone()));
+// Every version stood, as it is run, by name and version.
+static VERSIONS: RwLock<Held> = RwLock::new(BTreeMap::new());
 
-/// Stands `pipeline` under its name, where it can be run.
+// Every version stood, as its definition was written, by name and version.
+static FULL: RwLock<Held> = RwLock::new(BTreeMap::new());
+
+static DEFAULT: LazyLock<Arc<Pipeline>> = LazyLock::new(|| Arc::new(runnable(&JOB_REVIEW.pipeline)));
+
+static DEFAULT_FULL: LazyLock<Arc<Pipeline>> = LazyLock::new(|| Arc::new(JOB_REVIEW.pipeline.clone()));
+
+/// The policy's own pipeline as it is run, its reviews that stand aside taken out.
+pub fn default() -> Arc<Pipeline> {
+  DEFAULT.clone()
+}
+
+/// `pipeline` as it is run: each review that stands aside is taken out, and the edges that led into it lead on to
+/// where its `pass` edge led, on the same condition. A review with no `pass` edge ends the line behind it, so the
+/// edge into it goes too; its `fail` edge goes with it, since it was taken only where the review put the work to
+/// the orderer.
+pub fn runnable(pipeline: &Pipeline) -> Pipeline {
+  let mut view = pipeline.clone();
+  let stands_aside = |node: &Node| node.kind == NodeKind::Review && node.aside;
+
+  for aside in pipeline.node.iter().filter(|node| stands_aside(node)) {
+    let on: Vec<String> = view
+      .edge
+      .iter()
+      .filter(|edge| edge.from == aside.key && edge.when == Condition::Pass)
+      .map(|edge| edge.to.clone())
+      .collect();
+    let mut edges = Vec::with_capacity(view.edge.len());
+
+    for edge in view.edge {
+      if edge.to == aside.key && forward(&edge) {
+        edges.extend(on.iter().map(|to| Edge {
+          from: edge.from.clone(),
+          to: to.clone(),
+          when: edge.when,
+          max: edge.max,
+        }));
+      } else if edge.from != aside.key && edge.to != aside.key {
+        edges.push(edge);
+      }
+    }
+
+    view.edge = edges;
+  }
+
+  view.node.retain(|node| !stands_aside(node));
+  view
+}
+
+/// Stands `pipeline` under its name and version, where it can be run: its definition as written is checked, and so
+/// is the line a job runs, which has its reviews that stand aside taken out.
 pub fn install(pipeline: Pipeline) -> Result<(), String> {
   check(&pipeline)?;
 
-  let mut installed = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
+  let view = Arc::new(runnable(&pipeline));
 
-  installed.insert(pipeline.name.clone(), Arc::new(pipeline));
+  check(&view)?;
+
+  let key = (pipeline.name.clone(), pipeline.version);
+
+  {
+    let mut latest = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
+
+    if latest.get(&key.0).is_none_or(|held| held.version <= key.1) {
+      latest.insert(key.0.clone(), view.clone());
+    }
+  }
+
+  VERSIONS.write().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), view);
+  FULL.write().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::new(pipeline));
 
   Ok(())
 }
@@ -32,22 +99,61 @@ pub async fn stand(ground: &Ground, pipeline: Pipeline) -> Result<(), String> {
   crate::node_agents::declare(ground, &pipeline).await
 }
 
-/// Takes the pipeline named `name` off, with the agents its nodes declared and the seats given of them.
+/// Takes the pipeline named `name` off as the one its name stands for, with the agents its nodes declared and the
+/// seats given of them. Its versions stay, so a job that began on one runs on it to its end.
 pub async fn remove(ground: &Ground, name: &str) -> Result<(), String> {
   INSTALLED.write().unwrap_or_else(PoisonError::into_inner).remove(name);
   crate::node_agents::withdraw(ground, name).await
 }
 
-/// The pipeline installed under `name`, else the policy's own.
+/// The latest pipeline installed under `name`, else the policy's own.
 pub fn named(name: &str) -> Arc<Pipeline> {
   let installed = INSTALLED.read().unwrap_or_else(PoisonError::into_inner);
 
   installed.get(name).unwrap_or(&DEFAULT).clone()
 }
 
-/// The pipeline a job runs: the one the nodes its row keeps name, else the policy's own.
+/// The pipeline a job runs: the version its nodes name, else the latest installed under that name, else the
+/// policy's own.
 pub fn of(kept: Option<&Progress>) -> Arc<Pipeline> {
-  kept.map_or_else(|| DEFAULT.clone(), |nodes| named(&nodes.pipeline))
+  let Some(kept) = kept else {
+    return default();
+  };
+  let held = VERSIONS
+    .read()
+    .unwrap_or_else(PoisonError::into_inner)
+    .get(&(kept.pipeline.clone(), kept.version))
+    .cloned();
+
+  held.unwrap_or_else(|| named(&kept.pipeline))
+}
+
+/// How many times the work of the node `key` is sent back before it is put to the owner: the most of the `fail`
+/// edge of the review that stands aside behind it in `pipeline`'s definition as written, else the policy's own
+/// count.
+pub fn send_back_most(pipeline: &Pipeline, key: &str) -> i64 {
+  let written = FULL
+    .read()
+    .unwrap_or_else(PoisonError::into_inner)
+    .get(&(pipeline.name.clone(), pipeline.version))
+    .cloned()
+    .or_else(|| {
+      (pipeline.name == JOB_REVIEW.pipeline.name && pipeline.version == JOB_REVIEW.pipeline.version)
+        .then(|| DEFAULT_FULL.clone())
+    });
+
+  written
+    .and_then(|full| {
+      full
+        .node
+        .iter()
+        .filter(|node| node.kind == NodeKind::Review && node.aside)
+        .filter(|node| before(&full, &node.key).is_some_and(|before| before.key == key))
+        .find_map(|node| {
+          full.edge.iter().find(|edge| edge.from == node.key && edge.when == Condition::Fail)?.max
+        })
+    })
+    .unwrap_or(JOB_REVIEW.escalate_after)
 }
 
 /// One place on the line: the node standing there, and which of that node's runs it is, counted from 1.
@@ -585,10 +691,17 @@ pub fn join_ready(pipeline: &Pipeline, progress: &Progress, key: &str) -> bool {
 /// Why `pipeline` cannot be run, where it cannot.
 pub fn check(pipeline: &Pipeline) -> Result<(), String> {
   let name = &pipeline.name;
-  let starts = pipeline.node.iter().filter(|node| into(pipeline, &node.key).next().is_none()).count();
+  let starts: Vec<&Node> =
+    pipeline.node.iter().filter(|node| into(pipeline, &node.key).next().is_none()).collect();
 
-  if starts != 1 {
-    return Err(format!("pipeline {name} has {starts} nodes it could start at, not one"));
+  if starts.len() != 1 {
+    let keys: Vec<&str> = starts.iter().map(|node| node.key.as_str()).collect();
+
+    return Err(format!(
+      "pipeline {name} has {} nodes it could start at, not one: {}",
+      starts.len(),
+      keys.join(", ")
+    ));
   }
 
   for edge in &pipeline.edge {
@@ -610,9 +723,51 @@ pub fn check(pipeline: &Pipeline) -> Result<(), String> {
     }
   }
 
+  check_loops(pipeline)?;
   check_kinds(pipeline)?;
   check_agents(pipeline)?;
   check_forks(pipeline)
+}
+
+// The `always` and `pass` edge that leads back to a node of the path it stands on, a loop with no most, since only a
+// `fail` edge has one. With one start node and no such loop, every node is reached from the start and every path
+// goes on to a node no such edge leaves, an end, so neither needs a check of its own.
+fn check_loops(pipeline: &Pipeline) -> Result<(), String> {
+  let name = &pipeline.name;
+  let mut finished: BTreeSet<&str> = BTreeSet::new();
+
+  for root in &pipeline.node {
+    if finished.contains(root.key.as_str()) {
+      continue;
+    }
+
+    let mut path = vec![(root.key.as_str(), after(pipeline, &root.key))];
+
+    while let Some((key, edges)) = path.last_mut() {
+      let key = *key;
+
+      match edges.next() {
+        Some(edge) if path.iter().any(|(on, _)| *on == edge.to) => {
+          return Err(format!(
+            "pipeline {name} has a loop with no most along edge {} -> {}: only a fail edge, which has a most, \
+             may lead back",
+            edge.from, edge.to
+          ));
+        }
+        Some(edge) => {
+          if !finished.contains(edge.to.as_str()) {
+            path.push((&edge.to, after(pipeline, &edge.to)));
+          }
+        }
+        None => {
+          finished.insert(key);
+          path.pop();
+        }
+      }
+    }
+  }
+
+  Ok(())
 }
 
 // Why a node cannot do what its kind says: the job starts on a work node, a tool node names its tool and no other
@@ -657,6 +812,10 @@ fn check_kinds(pipeline: &Pipeline) -> Result<(), String> {
       return Err(format!("pipeline {name} has node {key} with no instruction"));
     }
 
+    if node.aside && kind != NodeKind::Review {
+      return Err(format!("pipeline {name} has node {key} standing aside, and only a review node does"));
+    }
+
     if kind == NodeKind::Review {
       check_review(pipeline, node)?;
     }
@@ -684,11 +843,15 @@ fn check_review(pipeline: &Pipeline, review: &Node) -> Result<(), String> {
     return Err(format!("pipeline {name} has review {key}, which not one edge leads into"));
   }
 
-  let reviewed =
-    before(pipeline, key).filter(|node| matches!(node.kind, NodeKind::Work | NodeKind::Instruction));
+  // A review that stands aside also reviews a check node's verdict.
+  let reviewed = before(pipeline, key).filter(|node| {
+    matches!(node.kind, NodeKind::Work | NodeKind::Instruction)
+      || (review.aside && node.kind == NodeKind::Check)
+  });
   let Some(reviewed) = reviewed else {
     return Err(format!(
-      "pipeline {name} has review {key} after a node that is no work or instruction node"
+      "pipeline {name} has review {key} after a node that is no work{} or instruction node",
+      if review.aside { ", check" } else { "" }
     ));
   };
   let back = pipeline.edge.iter().find(|edge| edge.from == *key && edge.when == Condition::Fail);
@@ -698,6 +861,22 @@ fn check_review(pipeline: &Pipeline, review: &Node) -> Result<(), String> {
       "pipeline {name} has review {key} with no fail edge back to node {}, the one it reviews",
       reviewed.key
     ));
+  }
+
+  if review.aside {
+    let leaving: Vec<&Edge> = after(pipeline, key).collect();
+
+    if let Some(edge) = leaving.iter().find(|edge| edge.when != Condition::Pass) {
+      return Err(format!(
+        "pipeline {name} has review {key} standing aside with an edge {key} -> {} that is no pass edge, the only \
+         kind that leaves it",
+        edge.to
+      ));
+    }
+
+    if leaving.len() > 1 {
+      return Err(format!("pipeline {name} has review {key} standing aside with more than one pass edge"));
+    }
   }
 
   Ok(())

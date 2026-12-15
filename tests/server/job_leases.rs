@@ -13,7 +13,6 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
-use policy::job_review::JOB_REVIEW;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -97,13 +96,13 @@ async fn a_running_job_s_lease_is_renewed_or_taken_again_and_one_another_holds_i
   assert_eq!(renewal.2["ttlMs"], policy::job_leases::JOB_LEASES.ttl_ms);
   assert_eq!(
     renewal.2["frozen"],
-    launch_frozen(1, None, &JOB_REVIEW.pipeline),
+    launch_frozen(1, None, &agency_jobs::pipeline_graph::default()),
     "a running job's lease holds its launch fixed"
   );
   assert_eq!(
     taken.2,
     json!({ "queueName": "work", "itemId": 21, "holderName": "harness", "assigneeName": "worker-a",
-            "ttlMs": policy::job_leases::JOB_LEASES.ttl_ms, "frozen": launch_frozen(2, None, &JOB_REVIEW.pipeline) })
+            "ttlMs": policy::job_leases::JOB_LEASES.ttl_ms, "frozen": launch_frozen(2, None, &agency_jobs::pipeline_graph::default()) })
   );
 
   // A deployment that names no job service keeps nothing.
@@ -171,7 +170,7 @@ async fn a_launched_job_s_lease_holds_fixed_the_labels_and_fields_its_launch_rea
   ]
   .into();
 
-  hold_launch(&vars, 40, 7, Some("coder-a"), &JOB_REVIEW.pipeline).await;
+  hold_launch(&vars, 40, 7, Some("coder-a"), &agency_jobs::pipeline_graph::default()).await;
 
   let asked = calls.lock().unwrap().clone();
 
@@ -184,7 +183,7 @@ async fn a_launched_job_s_lease_holds_fixed_the_labels_and_fields_its_launch_rea
     .iter()
     .map(|label| (*label).to_owned())
     .collect();
-  for node in &policy::job_review::JOB_REVIEW.pipeline.node {
+  for node in &agency_jobs::pipeline_graph::default().node {
     labels.push(agency_server::repositories::stage_agent_label(&node.key));
     labels.push(agency_server::repositories::stage_model_label(&node.key));
   }

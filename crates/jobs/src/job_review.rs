@@ -3213,13 +3213,16 @@ async fn acted(
       }
     }
     Action::Escalate => {
-      if standing.rejections < JOB_REVIEW.escalate_after {
+      let most =
+        at.map_or(JOB_REVIEW.escalate_after, |node| pipeline_graph::send_back_most(&pipeline, &node.key));
+
+      if standing.rejections < most {
         return Err(refused(
           StatusCode::CONFLICT,
           "escalation-early",
           format!(
-            "job {id}'s work was sent back {} times; it is put to the owner only once it was sent back {} times",
-            standing.rejections, JOB_REVIEW.escalate_after
+            "job {id}'s work was sent back {} times; it is put to the owner only once it was sent back {most} times",
+            standing.rejections
           ),
         ));
       }

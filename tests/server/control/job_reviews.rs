@@ -181,13 +181,11 @@ pub(super) async fn call(
 }
 
 // The plan every job runs in, as the policy names its stages' words.
+static RUNNING: std::sync::LazyLock<std::sync::Arc<policy::job_review::Pipeline>> =
+  std::sync::LazyLock::new(agency_jobs::pipeline_graph::default);
+
 fn fixed_plan() -> Vec<&'static str> {
-  policy::job_review::JOB_REVIEW
-    .pipeline
-    .node
-    .iter()
-    .map(|node| node.instruction.as_str())
-    .collect()
+  RUNNING.node.iter().map(|node| node.instruction.as_str()).collect()
 }
 
 // A repository's checkout with one running job on an item in `stages` stages, its assignment running.
@@ -4444,7 +4442,7 @@ async fn the_owner_s_pass_from_the_console_ends_a_job_at_its_last_stage_with_no_
 fn the_policy_runs_its_three_stages_as_scout_coder_and_verifier() {
   use policy::job_review::Examiner;
 
-  let nodes = &policy::job_review::JOB_REVIEW.pipeline.node;
+  let nodes = &agency_jobs::pipeline_graph::default().node;
 
   assert_eq!(
     nodes

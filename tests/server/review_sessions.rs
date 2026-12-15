@@ -293,6 +293,14 @@ async fn a_registered_job_resumed_after_a_restart_goes_on_in_its_session() {
   assert_eq!(apart.resume.as_deref(), Some("s-9"), "the restarted job names the session it worked in");
 }
 
+fn running_plan() -> Vec<String> {
+  agency_jobs::pipeline_graph::default()
+    .node
+    .iter()
+    .map(|node| node.instruction.clone())
+    .collect()
+}
+
 // A job that says its work is done in a turn of its review passes once that turn's end is heard: the word stands
 // through the turn's own end, which reads it before anything lets it go, and agency's own review passes on it
 // (docs/job-review.md, 「The worker's word that the work is done」).
@@ -318,7 +326,7 @@ async fn a_word_said_in_a_review_turn_stands_through_the_turn_s_end() {
       r#"UPDATE "jobs" SET "state" = 'running', "review_turn" = 'question', "review_check" = 'promises',
            "review_words" = 'Stage two is done.', "review_stages" = $1, "review_stage" = 3, "review_round" = 1
          WHERE "id" = 43"#,
-      vec![json!(review.pipeline.node.iter().map(|node| node.instruction.clone()).collect::<Vec<_>>())
+      vec![json!(running_plan())
         .to_string()
         .into()],
     )
@@ -369,7 +377,6 @@ async fn words_said_into_a_job_are_told_by_one_turn_s_end_alone() {
   crate::support::grounds::standalone(&home.path().join("data"));
   let (_peers, vars) = crate::support::peers::stand().await;
   let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
-  let review = &policy::job_review::JOB_REVIEW;
   let kept = |column: &'static str| {
     let db = scratch.db().clone();
 
@@ -402,7 +409,7 @@ async fn words_said_into_a_job_are_told_by_one_turn_s_end_alone() {
            WHERE "id" = 44"#,
         vec![
           turn.into(),
-          json!(review.pipeline.node.iter().map(|node| node.instruction.clone()).collect::<Vec<_>>())
+          json!(running_plan())
             .to_string()
             .into(),
         ],
@@ -443,7 +450,6 @@ async fn a_moved_stage_opens_its_new_session_on_the_handoff_ahead_of_its_words_o
   crate::support::grounds::standalone(&home.path().join("data"));
   let (_peers, vars) = crate::support::peers::stand().await;
   let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
-  let review = &policy::job_review::JOB_REVIEW;
   let handoff = "The schema is migrated; the handler tests are what is left.";
   let words = "# item 450\n\nDo the work.\n\nStage two: write the handlers.";
 
@@ -453,7 +459,7 @@ async fn a_moved_stage_opens_its_new_session_on_the_handoff_ahead_of_its_words_o
       r#"UPDATE "jobs" SET "state" = 'running', "review_turn" = 'work', "review_stages" = $1, "review_stage" = 2,
            "review_round" = 1
          WHERE "id" = 45"#,
-      vec![json!(review.pipeline.node.iter().map(|node| node.instruction.clone()).collect::<Vec<_>>())
+      vec![json!(running_plan())
         .to_string()
         .into()],
     )

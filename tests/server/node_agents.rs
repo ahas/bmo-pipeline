@@ -7,7 +7,7 @@ use agency_jobs::pipeline_graph::{remove, stand};
 use agency_server::control::declarations;
 use agency_server::places::Ground;
 use agency_server::role_agents::{self, RoleAgent};
-use policy::job_review::{JOB_REVIEW, NodeAgent, Pipeline};
+use policy::job_review::{NodeAgent, Pipeline};
 
 use crate::support::access;
 use crate::support::grounds::openrouter_road;
@@ -17,7 +17,7 @@ const CODER: &str = "implementation";
 const ACCOUNT: i64 = 7;
 
 fn declared(pipeline: &str, prompt: &str, provider: &str, model: &str) -> Pipeline {
-  let mut graph = JOB_REVIEW.pipeline.clone();
+  let mut graph = agency_jobs::pipeline_graph::default().as_ref().clone();
 
   graph.name = pipeline.to_owned();
   graph.node.iter_mut().filter(|node| node.key == CODER).for_each(|node| {
