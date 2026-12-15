@@ -10,19 +10,20 @@ use agency_server::role_agents::{self, RoleAgent};
 use policy::job_review::{JOB_REVIEW, NodeAgent, Pipeline};
 
 use crate::support::access;
+use crate::support::grounds::openrouter_road;
 use crate::support::scratch::Scratch;
 
 const CODER: &str = "implementation";
 const ACCOUNT: i64 = 7;
 
-fn declared(pipeline: &str, prompt: &str, model: &str) -> Pipeline {
+fn declared(pipeline: &str, prompt: &str, provider: &str, model: &str) -> Pipeline {
   let mut graph = JOB_REVIEW.pipeline.clone();
 
   graph.name = pipeline.to_owned();
   graph.node.iter_mut().filter(|node| node.key == CODER).for_each(|node| {
     node.declare = Some(NodeAgent {
       prompt: prompt.to_owned(),
-      provider: "deepseek".to_owned(),
+      provider: provider.to_owned(),
       model: model.to_owned(),
       effort: Some("low".to_owned()),
     });
@@ -43,8 +44,12 @@ async fn held(ground: &Ground, name: &str) -> Option<RoleAgent> {
 async fn a_declared_node_is_registered_changed_under_its_name_and_removed_with_its_seat() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
+
   let (ground, _stub) = access::ground(&scratch, home.path()).await;
-  let first = declared("Declaring test", "Work in small steps.", "deepseek-v4-flash");
+
+  openrouter_road(home.path(), &[("or-large", "vendor/large", Some(false))]);
+
+  let first = declared("Declaring test", "Work in small steps.", "deepseek", "deepseek-flash");
   let name = name_of(&first);
 
   stand(&ground, first.clone()).await.unwrap();
@@ -68,7 +73,7 @@ async fn a_declared_node_is_registered_changed_under_its_name_and_removed_with_i
       made.effort.as_deref(),
       made.prompt.as_deref()
     ),
-    (Some("deepseek"), Some("deepseek-v4-flash"), Some("low"), Some("Work in small steps."))
+    (Some("deepseek"), Some("deepseek-flash"), Some("low"), Some("Work in small steps."))
   );
   assert_eq!(made.label.as_deref(), Some("Declaring test / Implementation"));
 
@@ -87,7 +92,7 @@ async fn a_declared_node_is_registered_changed_under_its_name_and_removed_with_i
       given.place.as_deref(),
       given.model.as_deref()
     ),
-    (Some(name.as_str()), Some(ACCOUNT), None, Some("deepseek-v4-flash"))
+    (Some(name.as_str()), Some(ACCOUNT), None, Some("deepseek-flash"))
   );
 
   let others = first.find("investigation").unwrap();
@@ -95,7 +100,7 @@ async fn a_declared_node_is_registered_changed_under_its_name_and_removed_with_i
   assert_eq!(seat_of(&ground, &first.name, others, Some(ACCOUNT)).await, Ok(None));
 
   // A changed definition keeps the declaration's name and reaches the seat given of it.
-  let second = declared("Declaring test", "Work in large steps.", "deepseek-v4-pro");
+  let second = declared("Declaring test", "Work in large steps.", "openrouter", "or-large");
 
   assert_eq!(name_of(&second), name);
   stand(&ground, second).await.unwrap();
@@ -104,7 +109,7 @@ async fn a_declared_node_is_registered_changed_under_its_name_and_removed_with_i
 
   assert_eq!(
     (changed.model.as_deref(), changed.prompt.as_deref()),
-    (Some("deepseek-v4-pro"), Some("Work in large steps."))
+    (Some("or-large"), Some("Work in large steps."))
   );
   assert_eq!(
     role_agents::service_declarations(&ground.db, SERVICE).await.unwrap().len(),
@@ -116,11 +121,11 @@ async fn a_declared_node_is_registered_changed_under_its_name_and_removed_with_i
 
   assert_eq!(
     (reached.model.as_deref(), reached.prompt.as_deref()),
-    (Some("deepseek-v4-pro"), Some("Work in large steps."))
+    (Some("or-large"), Some("Work in large steps."))
   );
 
   // Another pipeline's declaration stands apart from the first's.
-  let other = declared("Declaring other", "Work.", "deepseek-v4-flash");
+  let other = declared("Declaring other", "Work.", "deepseek", "deepseek-flash");
 
   stand(&ground, other.clone()).await.unwrap();
   assert_eq!(role_agents::service_declarations(&ground.db, SERVICE).await.unwrap().len(), 2);

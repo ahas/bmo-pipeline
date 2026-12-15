@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
+use agency_server::places::Ground;
 use policy::fill_marks;
 use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline, Repeat};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,19 @@ pub fn install(pipeline: Pipeline) -> Result<(), String> {
   installed.insert(pipeline.name.clone(), Arc::new(pipeline));
 
   Ok(())
+}
+
+/// Stands `pipeline` under its name and registers the agents its nodes declare, which are changed where the
+/// pipeline stood before and removed where no node declares them now.
+pub async fn stand(ground: &Ground, pipeline: Pipeline) -> Result<(), String> {
+  install(pipeline.clone())?;
+  crate::node_agents::declare(ground, &pipeline).await
+}
+
+/// Takes the pipeline named `name` off, with the agents its nodes declared and the seats given of them.
+pub async fn remove(ground: &Ground, name: &str) -> Result<(), String> {
+  INSTALLED.write().unwrap_or_else(PoisonError::into_inner).remove(name);
+  crate::node_agents::withdraw(ground, name).await
 }
 
 /// The pipeline installed under `name`, else the policy's own.

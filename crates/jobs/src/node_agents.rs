@@ -92,7 +92,13 @@ async fn standing(ground: &Ground) -> Result<Vec<String>, String> {
 }
 
 // `node`'s declaration made under `name`, or changed where one stands under it.
-async fn put(ground: &Ground, name: &str, label: &str, node: &Node, agent: &NodeAgent) -> Result<(), String> {
+async fn put(
+  ground: &Ground,
+  name: &str,
+  label: &str,
+  node: &Node,
+  agent: &NodeAgent,
+) -> Result<(), String> {
   let what = format!("the declaration {name} of node {} was not made", node.key);
 
   match crate::agency::apart() {
@@ -158,7 +164,9 @@ async fn clear(ground: &Ground, name: &str) -> Result<(), String> {
       Err(failure) if !not_found(&failure) => Err(failed(&what, failure)),
       _ => Ok(()),
     },
-    None => declarations::remove_service(ground, name).await.map_err(|refused| failed(&what, refused.error)),
+    None => declarations::remove_service(ground, name)
+      .await
+      .map_err(|refused| failed(&what, refused.error)),
   }
 }
 
@@ -203,7 +211,8 @@ pub async fn declare(ground: &Ground, pipeline: &Pipeline) -> Result<(), String>
 /// Removes every declaration of the pipeline named `pipeline`, with the seats given of them.
 pub async fn withdraw(ground: &Ground, pipeline: &str) -> Result<(), String> {
   let prefix = name_prefix(pipeline);
-  let named: Vec<String> = standing(ground).await?.into_iter().filter(|name| name.starts_with(&prefix)).collect();
+  let named: Vec<String> =
+    standing(ground).await?.into_iter().filter(|name| name.starts_with(&prefix)).collect();
 
   clear_all(ground, &named).await
 }
