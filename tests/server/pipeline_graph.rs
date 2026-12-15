@@ -781,7 +781,7 @@ fn tool(key: &str) -> Node {
 }
 
 // The investigation, a tool node, an instruction node that takes the investigation's seat, and the implementation.
-fn with_tool_and_instruction() -> Pipeline {
+pub(super) fn with_tool_and_instruction() -> Pipeline {
   let mut pipeline = dev().clone();
 
   pipeline.name = "Tool test".to_owned();

@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::{JobReviewAsk, JobReviewed, JobState, ReviewPosition};
 use policy::fill_marks;
-use policy::job_review::{Examiner, JOB_REVIEW, Pipeline};
+use policy::job_review::{Examiner, JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -621,6 +621,15 @@ enum Ran {
   },
   /// The work is not whole, or the way on is not agency's to take: what was found, told with the report.
   Short(Vec<String>),
+  /// The node behind the one that ended is a review node: the job stands at stage `next` of the plan `stages`, its
+  /// nodes standing as `nodes` says, with the report due its check, and `found` told with it
+  /// (docs/job-review.md, 「Stages」).
+  Review {
+    next: i64,
+    stages: Vec<String>,
+    nodes: Progress,
+    found: Vec<String>,
+  },
 }
 
 // The judgement a report is made on before it is owed an examination: what the stage's task says it examines,
@@ -641,6 +650,11 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   let Some(step) = worked(&pipeline, stage, standing.stages.len()) else {
     return Ran::Short(vec![JOB_REVIEW.run_on_unread.clone()]);
   };
+
+  // A review node's own turn, an answer or a correction on the seat it examines, comes back to the same check.
+  if step.examiner == Examiner::Orderer {
+    return Ran::Examined;
+  }
 
   let plan = plan_of_job(standing);
   let count = plan.steps.len();
@@ -689,6 +703,21 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   let mut nodes = standing.nodes_in(count);
   let went = nodes.as_mut().map(|nodes| pipeline_graph::next(&pipeline, nodes, count, outcome));
   let next = match went {
+    // The review node behind it takes the report whether or not the turn said its step done: no turn goes out.
+    Some(Next::Run { stage })
+      if !plan.finished
+        && worked(&pipeline, stage, count).is_some_and(|step| step.examiner == Examiner::Orderer) =>
+    {
+      return match nodes {
+        Some(nodes) => Ran::Review {
+          next: stage,
+          stages: plan.steps,
+          nodes,
+          found,
+        },
+        None => Ran::Short(found),
+      };
+    }
     Some(Next::Run { stage }) if !plan.finished => Some(stage),
     Some(Next::Fork { .. }) if !plan.finished => {
       found.extend(job_branches::cannot_fork(ground, &standing.worker, carries).await);
@@ -2579,6 +2608,9 @@ pub async fn reported(
   let said = heard_said(db, id, &standing, None).await;
   let asked = standing.turn.as_deref() == Some(QUESTION);
   let heard = if asked { Heard::Answer } else { Heard::Report };
+  // Where the report ends at a review node: the stage that ended, whose entry the report is written under, and the
+  // review stage the row moves to.
+  let mut review: Option<Standing> = None;
 
   if !asked {
     // A stage whose work is not examined runs on where its turn ended whole over work that stands where the step
@@ -2592,6 +2624,22 @@ pub async fn reported(
         standing.found = uncommitted(&held_checkouts(db, id, standing.assignment).await).await;
       }
       Ran::Short(why) => standing.found = why,
+      // A review node stands behind the stage: its report is the one the supervisor examines there, the check due
+      // on the stage of that node (docs/job-review.md, 「Stages」).
+      Ran::Review {
+        next,
+        stages,
+        nodes,
+        found,
+      } => {
+        let left = standing.clone();
+
+        standing.found = found;
+        standing.stage = Some(next);
+        standing.stages = stages;
+        standing.nodes = Some(nodes);
+        review = Some(left);
+      }
       // The verifier ruled: a pass hands the close over, and a fail sends the implementation the work again
       // (docs/job-review.md, 「Stages」).
       Ran::Verdict { pass: true, .. } => {
@@ -2668,7 +2716,10 @@ pub async fn reported(
     db,
     &format!(
       r#"UPDATE "jobs" SET "state" = 'reviewing', "review_turn" = NULL, "review_check" = $1,
-           "review_words" = $2, "report" = $3, "review_told" = $11, {WAIT_BEGINS}, {SPENT_ADDED}
+           "review_words" = $2, "report" = $3, "review_told" = $11,
+           "review_stages" = COALESCE($12, "review_stages"), "review_stage" = COALESCE($13, "review_stage"),
+           "review_nodes" = COALESCE($14, "review_nodes"),
+           {WAIT_BEGINS}, {SPENT_ADDED}
          WHERE "id" = $6 AND "state" IN ('starting', 'running')"#
     ),
     vec![
@@ -2683,6 +2734,12 @@ pub async fn reported(
       spent.and_then(|spent| spent.cache_read_tokens).into(),
       spent.and_then(|spent| spent.cache_write_tokens).into(),
       Told::now(heard, said.clone()).into(),
+      review
+        .as_ref()
+        .map(|_| serde_json::to_string(&standing.stages).unwrap_or_default())
+        .into(),
+      review.as_ref().and(standing.stage).into(),
+      review.as_ref().and_then(|_| standing.kept_nodes()).into(),
     ],
   )
   .await;
@@ -2711,10 +2768,13 @@ pub async fn reported(
   let written_words = if asked { words.to_owned() } else { told_with(words, &standing.found) };
   let written_words = with_live_checks(written_words, named_checks(&said));
 
+  // The report of a stage a review node examines stands under the stage it was made at.
+  let ended = review.as_ref().unwrap_or(&standing);
+
   entry(
     ground.vars(),
     id,
-    &standing,
+    ended,
     if asked { "answer" } else { "report" },
     &written_words,
     &standing.worker,
@@ -2727,8 +2787,8 @@ pub async fn reported(
     id,
     if asked { moves::ANSWER_HANDED } else { moves::HANDED },
     "agency",
-    standing.stage,
-    standing.round,
+    ended.stage,
+    ended.round,
   )
   .await;
 
@@ -2992,6 +3052,19 @@ async fn acted(
   let owed = check_owed(db, standing.item).await;
   let item = standing.item;
   let who = actor_of(agent);
+  let pipeline = standing.pipeline();
+  let at = standing
+    .stage
+    .and_then(|stage| pipeline_graph::node_at(&pipeline, stage, standing.stages.len()));
+
+  // A tool node runs no session, so nothing can be asked of it or put into its hands.
+  if matches!(action, Action::Ask | Action::Correct) && at.is_some_and(|node| node.kind == NodeKind::Tool) {
+    return Err(refused(
+      StatusCode::CONFLICT,
+      "tool-node",
+      format!("job {id}'s stage calls a tool and runs no turn, so nothing can be asked or corrected there"),
+    ));
+  }
 
   match action {
     Action::Ask => {
@@ -3018,6 +3091,47 @@ async fn acted(
       // The correction stands under the round it was made in, and only once the row moved.
       entry(ground.vars(), id, &told, "correction", text, agent, json!({ "corrects": "sentences" })).await;
       moves::moved(db, id, moves::CORRECTED, who, told.stage, told.round).await;
+    }
+    // A review node's rejection takes its `fail` edge back to the node it examines; where the edge was taken its
+    // most, the work is put to the supervisor as a question (docs/job-review.md, 「Stages」).
+    Action::Reject if at.is_some_and(|node| node.kind == NodeKind::Review) => {
+      let told = standing.clone();
+      let count = standing.stages.len();
+      let mut nodes = standing.nodes_in(count).ok_or_else(|| {
+        refused(
+          StatusCode::CONFLICT,
+          "pipeline-refused",
+          format!("job {id} keeps no nodes to send back along"),
+        )
+      })?;
+
+      match pipeline_graph::next(&pipeline, &mut nodes, count, Outcome::Fail) {
+        Next::Loop { stage } => {
+          standing.stage = Some(stage);
+          standing.nodes = Some(nodes);
+          standing.rejections += 1;
+          standing.round += 1;
+          standing.check = None;
+          let words = fill_marks(&JOB_REVIEW.rejection_turn, &[("words", text)]);
+          let words = rework_on(&pipeline, standing.stage, count, words);
+
+          carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
+
+          entry(ground.vars(), id, &told, "rejection", text, agent, json!({ "check": check })).await;
+          moves::moved(db, id, moves::REJECTED, who, told.stage, told.round).await;
+        }
+        Next::Bounded => {
+          standing.question = Some(escalated(&ground, agent, id, &standing, text).await?);
+        }
+        Next::Refused(why) => return Err(refused(StatusCode::CONFLICT, "pipeline-refused", why)),
+        Next::Run { .. } | Next::End | Next::Fork { .. } | Next::Waits => {
+          return Err(refused(
+            StatusCode::CONFLICT,
+            "pipeline-refused",
+            format!("job {id}'s review node has no edge to send the work back along"),
+          ));
+        }
+      }
     }
     Action::Reject => {
       let told = standing.clone();
