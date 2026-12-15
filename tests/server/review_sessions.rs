@@ -318,7 +318,7 @@ async fn a_word_said_in_a_review_turn_stands_through_the_turn_s_end() {
       r#"UPDATE "jobs" SET "state" = 'running', "review_turn" = 'question', "review_check" = 'promises',
            "review_words" = 'Stage two is done.', "review_stages" = $1, "review_stage" = 3, "review_round" = 1
          WHERE "id" = 43"#,
-      vec![json!(review.stage.iter().map(|stage| stage.plan.clone()).collect::<Vec<_>>())
+      vec![json!(review.pipeline.node.iter().map(|node| node.instruction.clone()).collect::<Vec<_>>())
         .to_string()
         .into()],
     )
@@ -402,7 +402,7 @@ async fn words_said_into_a_job_are_told_by_one_turn_s_end_alone() {
            WHERE "id" = 44"#,
         vec![
           turn.into(),
-          json!(review.stage.iter().map(|stage| stage.plan.clone()).collect::<Vec<_>>())
+          json!(review.pipeline.node.iter().map(|node| node.instruction.clone()).collect::<Vec<_>>())
             .to_string()
             .into(),
         ],
@@ -453,7 +453,7 @@ async fn a_moved_stage_opens_its_new_session_on_the_handoff_ahead_of_its_words_o
       r#"UPDATE "jobs" SET "state" = 'running', "review_turn" = 'work', "review_stages" = $1, "review_stage" = 2,
            "review_round" = 1
          WHERE "id" = 45"#,
-      vec![json!(review.stage.iter().map(|stage| stage.plan.clone()).collect::<Vec<_>>())
+      vec![json!(review.pipeline.node.iter().map(|node| node.instruction.clone()).collect::<Vec<_>>())
         .to_string()
         .into()],
     )

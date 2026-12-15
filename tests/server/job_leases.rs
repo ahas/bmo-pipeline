@@ -183,9 +183,9 @@ async fn a_launched_job_s_lease_holds_fixed_the_labels_and_fields_its_launch_rea
     .iter()
     .map(|label| (*label).to_owned())
     .collect();
-  for stage in &policy::job_review::JOB_REVIEW.stage {
-    labels.push(agency_server::repositories::stage_agent_label(&stage.key));
-    labels.push(agency_server::repositories::stage_model_label(&stage.key));
+  for node in &policy::job_review::JOB_REVIEW.pipeline.node {
+    labels.push(agency_server::repositories::stage_agent_label(&node.key));
+    labels.push(agency_server::repositories::stage_model_label(&node.key));
   }
   assert_eq!(frozen["labels"], json!(labels));
   assert_eq!(frozen["fields"], json!(["assigneeName", "scope"]));

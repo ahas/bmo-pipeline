@@ -3778,13 +3778,14 @@ impl StageSeats {
       .unwrap_or(agency_server::queue::GLOBAL_PLACE)
       .to_owned();
     let stages = JOB_REVIEW
-      .stage
+      .pipeline
+      .node
       .iter()
       .enumerate()
-      .map(|(at, stage)| {
+      .map(|(at, node)| {
         (
-          stage.key.clone(),
-          agency_server::repositories::stage_seat(labels, &stage.key, &stage.role, at == 0),
+          node.key.clone(),
+          agency_server::repositories::stage_seat(labels, &node.key, &node.agent, at == 0),
         )
       })
       .collect();
@@ -3799,9 +3800,10 @@ impl StageSeats {
   /// The seat the plan's first stage names; the item's own where the plan names no stage.
   fn first(&self, item: &Value, role: &str) -> StageSeat {
     JOB_REVIEW
-      .stage
+      .pipeline
+      .node
       .first()
-      .and_then(|stage| self.stages.get(&stage.key).cloned())
+      .and_then(|node| self.stages.get(&node.key).cloned())
       .unwrap_or_else(|| agency_server::repositories::stage_seat(&item["labels"], "", role, true))
   }
 

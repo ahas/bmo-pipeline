@@ -1288,9 +1288,9 @@ pub fn open_of(item: &Value, paused: bool) -> Option<Open> {
   // A launch takes the first stage's seat: an item whose investigation names its own agent or model is offered
   // to that seat, and one naming neither is offered to the first stage's role, the scout
   // (docs/repositories.md, 「An agent an item names」).
-  let first_stage = policy::job_review::JOB_REVIEW.stage.first();
-  let first = first_stage.map(|stage| stage.key.as_str()).unwrap_or_default();
-  let first_role = first_stage.map(|stage| stage.role.as_str()).unwrap_or_default();
+  let first_node = policy::job_review::JOB_REVIEW.pipeline.node.first();
+  let first = first_node.map(|node| node.key.as_str()).unwrap_or_default();
+  let first_role = first_node.map(|node| node.agent.as_str()).unwrap_or_default();
   let seat = agency_server::repositories::stage_seat(&item["labels"], first, first_role, true);
 
   Some(Open {

@@ -177,7 +177,12 @@ async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value
 
 // The plan every job runs in, as the policy names its stages' words.
 fn fixed_plan() -> Vec<&'static str> {
-  policy::job_review::JOB_REVIEW.stage.iter().map(|stage| stage.plan.as_str()).collect()
+  policy::job_review::JOB_REVIEW
+    .pipeline
+    .node
+    .iter()
+    .map(|node| node.instruction.as_str())
+    .collect()
 }
 
 // A repository's checkout with one running job on an item in `stages` stages, its assignment running.
@@ -2403,7 +2408,7 @@ async fn the_read_names_the_part_each_stage_works() {
   let port = front(ground.clone()).await;
   let parts = ["The road in", "The road out"];
   let review = &policy::job_review::JOB_REVIEW;
-  let mut stages: Vec<String> = vec![review.stage[0].plan.clone()];
+  let mut stages: Vec<String> = vec![review.pipeline.node[0].instruction.clone()];
 
   for (at, part) in parts.iter().enumerate() {
     let index = (at + 1).to_string();
@@ -2413,7 +2418,7 @@ async fn the_read_names_the_part_each_stage_works() {
     stages.push(policy::fill_marks(&review.part_work, &fills));
   }
 
-  stages.push(review.stage[2].plan.clone());
+  stages.push(review.pipeline.node[2].instruction.clone());
 
   running_at(&scratch, "worker-p", 56, 116, &stages.iter().map(String::as_str).collect::<Vec<_>>(), 2)
     .await;
@@ -3983,12 +3988,12 @@ async fn the_owner_s_pass_from_the_console_ends_a_job_at_its_last_stage_with_no_
 fn the_policy_runs_its_three_stages_as_scout_coder_and_verifier() {
   use policy::job_review::Examiner;
 
-  let stages = &policy::job_review::JOB_REVIEW.stage;
+  let nodes = &policy::job_review::JOB_REVIEW.pipeline.node;
 
   assert_eq!(
-    stages
+    nodes
       .iter()
-      .map(|stage| (stage.key.as_str(), stage.role.as_str(), stage.examiner))
+      .map(|node| (node.key.as_str(), node.agent.as_str(), node.examiner()))
       .collect::<Vec<_>>(),
     vec![
       ("investigation", "scout", Examiner::None),

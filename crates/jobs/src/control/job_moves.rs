@@ -113,7 +113,7 @@ async fn moved(
   let kept: Option<String> = row.try_get("", "stage_seats")?;
   let worker: String = row.try_get("", "worker_name")?;
   let agent_held: Option<String> = row.try_get("", "item_agent")?;
-  let keys: Vec<&str> = JOB_REVIEW.stage.iter().map(|stage| stage.key.as_str()).collect();
+  let keys: Vec<&str> = JOB_REVIEW.pipeline.node.iter().map(|node| node.key.as_str()).collect();
   // A job whose plan is not opened yet stands at its first stage; one at its final report stands at none.
   let total = i64::try_from(plan.len().max(keys.len())).unwrap_or_default();
   let at_report = under.is_none() && !plan.is_empty();
@@ -134,12 +134,7 @@ async fn moved(
     return Err(stage_passed(id, key));
   }
 
-  let role = JOB_REVIEW
-    .stage
-    .iter()
-    .find(|held| held.key == key)
-    .map(|held| held.role.clone())
-    .unwrap_or_default();
+  let role = JOB_REVIEW.pipeline.find(key).map(|node| node.agent.clone()).unwrap_or_default();
   let Some(mut config) = StageSeats::read(id, kept.as_deref())
     .map_err(|why| Refused::new(StatusCode::CONFLICT, why).with_code("no-seats"))?
   else {

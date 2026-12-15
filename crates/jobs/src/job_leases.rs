@@ -49,9 +49,9 @@ fn launch_frozen_without(job: i64, agent: Option<&str>, loosened: &[String]) -> 
 
   // Every stage's labels are what the launch read, so a change of one reaches the item's next launch
   // (docs/repositories.md, 「An agent an item names」).
-  for stage in &policy::job_review::JOB_REVIEW.stage {
-    labels.push(agency_server::repositories::stage_agent_label(&stage.key));
-    labels.push(agency_server::repositories::stage_model_label(&stage.key));
+  for node in &policy::job_review::JOB_REVIEW.pipeline.node {
+    labels.push(agency_server::repositories::stage_agent_label(&node.key));
+    labels.push(agency_server::repositories::stage_model_label(&node.key));
   }
 
   labels.retain(|label| !loosened.contains(label));

@@ -174,7 +174,7 @@ pub type TakenSeats = BTreeMap<i64, TakenSeat>;
 
 // The role the policy names for a stage of the plan, which the stage runs as where nothing names it another.
 fn role_of(key: &str) -> Option<String> {
-  JOB_REVIEW.stage.iter().find(|stage| stage.key == key).map(|stage| stage.role.clone())
+  JOB_REVIEW.pipeline.find(key).map(|node| node.agent.clone())
 }
 
 // Each stage of the plan as a read of the job answers it, in the plan's own order: what its turn runs as, and
@@ -510,10 +510,10 @@ pub fn stage_key(stage: i64, count: usize) -> Option<&'static str> {
 // A stage the policy does not name is examined, as every part after the investigation is.
 async fn worked(_vars: &BTreeMap<String, String>, _item: i64, stage: i64, count: usize) -> Option<Worked> {
   let key = stage_key(stage, count)?;
-  let held = JOB_REVIEW.stage.iter().find(|held| held.key == key)?;
+  let node = JOB_REVIEW.pipeline.find(key)?;
 
   Some(Worked {
-    examiner: held.examiner,
+    examiner: node.examiner(),
   })
 }
 
@@ -618,10 +618,6 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   let Some(step) = worked(ground.vars(), standing.item, stage, standing.stages.len()).await else {
     return Ran::Short(vec![JOB_REVIEW.run_on_unread.clone()]);
   };
-
-  if step.examiner == Examiner::Orderer {
-    return Ran::Examined;
-  }
 
   // The verifier's own verdict is the stage's ruling: the word with `bmo job done` says the result passes, and
   // nothing of the job's checkouts may stand outside a commit for the close
@@ -1680,9 +1676,10 @@ async fn changed_diff(ground: &Ground, item: i64, worker: &str) -> Result<String
 /// (docs/job-review.md, 「Stages」).
 pub fn first_stage_role() -> String {
   JOB_REVIEW
-    .stage
+    .pipeline
+    .node
     .first()
-    .map(|stage| stage.role.clone())
+    .map(|node| node.agent.clone())
     .unwrap_or_else(|| agency_server::agent_roles::job_role().to_owned())
 }
 
@@ -1699,7 +1696,7 @@ struct Plan {
 // so nothing is read for it.
 fn fixed_plan() -> Plan {
   Plan {
-    steps: JOB_REVIEW.stage.iter().map(|stage| stage.plan.clone()).collect(),
+    steps: JOB_REVIEW.pipeline.node.iter().map(|node| node.instruction.clone()).collect(),
     live: None,
     finished: false,
   }
@@ -1715,8 +1712,7 @@ fn plan_of_job(standing: &Standing) -> Plan {
   }
 
   let count = standing.parts.len();
-  let policy =
-    |key: &str| JOB_REVIEW.stage.iter().find(|stage| stage.key == key).map(|stage| stage.plan.clone());
+  let policy = |key: &str| JOB_REVIEW.pipeline.find(key).map(|node| node.instruction.clone());
   let mut steps: Vec<String> = policy("investigation").into_iter().collect();
 
   for (at, part) in standing.parts.iter().enumerate() {
