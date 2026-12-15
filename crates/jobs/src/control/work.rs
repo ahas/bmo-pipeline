@@ -3,7 +3,7 @@
 //! item and its documents.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use agent_session::{
@@ -2737,13 +2737,26 @@ async fn ended_outside(ground: &Ground, id: i64) -> bool {
 // Whether a job stopped from outside, asked to stop, or asked to move its stage to another seat is to go no
 // further while it waits: a stop ends the job, a move hands its stage back on the new seat.
 pub(crate) async fn called_off(ground: &Ground, id: i64) -> bool {
+  stop_asked(ground, id).await || moved_away(ground, id).await
+}
+
+// Whether a job was stopped from outside or asked to stop.
+pub(crate) async fn stop_asked(ground: &Ground, id: i64) -> bool {
   ended_outside(ground, id).await
     || agency_server::queue::stops::job_stop_reason(&ground.db, id)
       .await
       .ok()
       .flatten()
       .is_some()
-    || moved_away(ground, id).await
+}
+
+// Whether a turn is to go no further while it waits: the job's own where the job is called off; a branch's where the
+// job is stopped or the branch was, a move being of the job's own turns.
+async fn turn_off(ground: &Ground, id: i64, branch: Option<&Branch>) -> bool {
+  match branch {
+    Some(branch) => crate::job_branches::stopped(id, &branch.node) || stop_asked(ground, id).await,
+    None => called_off(ground, id).await,
+  }
 }
 
 // Whether the job's stage was asked to move to another seat, its turn not yet handed back.
@@ -2799,7 +2812,7 @@ async fn wait_for_road(
       tokio::time::sleep(every).await;
     }
 
-    if called_off(ground, job.id).await {
+    if turn_off(ground, job.id, job.branch).await {
       hold_job(ground, job.id, None, false).await;
 
       return Ok(false);
@@ -2931,8 +2944,13 @@ pub async fn carry_job<C: Carrier>(
   job.keep_words(&ground.db, &prompt).await;
 
   loop {
-    // A job whose stage was asked to move to another seat goes out on no road.
-    if moved_away(ground, job.id).await {
+    // A job whose stage was asked to move to another seat goes out on no road, nor does a branch called off.
+    let off = match job.branch {
+      Some(_) => turn_off(ground, job.id, job.branch).await,
+      None => moved_away(ground, job.id).await,
+    };
+
+    if off {
       return Ok(None);
     }
 
@@ -3137,7 +3155,7 @@ pub async fn carry_job<C: Carrier>(
     if end.outcome == agent_session::Outcome::Blocked
       && on_fallback.is_some()
       && on_fallback != own_road
-      && !called_off(ground, job.id).await
+      && !turn_off(ground, job.id, job.branch).await
     {
       let line =
         policy::fill_marks(&policy::roads::ROADS.job.fallback_blocked, &[("road", &taken.words())]);
@@ -3168,7 +3186,7 @@ pub async fn carry_job<C: Carrier>(
 
     // A job asked to stop goes out on no further road, whatever its turn came to.
     let stopped = match road::stopped_answering(&end, JOB_WORK_KEY) {
-      Some(stopped) if !called_off(ground, job.id).await => stopped,
+      Some(stopped) if !turn_off(ground, job.id, job.branch).await => stopped,
       _ => return Ok(Some(("ended".to_owned(), outcome, with_roads(report, &roads), spent))),
     };
 
@@ -3343,7 +3361,7 @@ async fn wait_for_supply(
 
   tokio::time::sleep(std::time::Duration::from_secs(policy::supply::SUPPLY.wait_seconds.max(1))).await;
 
-  if called_off(ground, job.id).await {
+  if turn_off(ground, job.id, job.branch).await {
     hold_job(ground, job.id, None, false).await;
 
     return Ok(false);
@@ -4808,7 +4826,7 @@ async fn waited_in_line(
       noted_line(ground, id, &format!("Waiting for {seat}")).await;
     }
 
-    if called_off(ground, id).await {
+    if turn_off(ground, id, branch).await {
       seats.give_back(&held.token, "cancelled: the job was called off").await?;
 
       return Ok(None);
@@ -5967,24 +5985,37 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
     stops.cancel(name).await?;
   }
 
-  if is_carrying(id) || kept {
+  let mut branches = BTreeSet::new();
+
+  cancel_branches(db, stops, id, &mut branches).await?;
+
+  if is_carrying(id) || kept || !branches.is_empty() {
     // The turn has ended once the job's end is written and nothing carries or keeps the turn any more, so
     // the worker reads idle by the time the stop answers.
     loop {
+      // A job that forked while it was being stopped names branches the first pass did not.
+      let waits = cancel_branches(db, stops, id, &mut branches).await?;
+
       let (mut member, _) = job(db, id).await?;
-      let held = match &run_name {
-        Some(name) => is_carrying(id) || agency_server::turn_pickup::kept(db, name).await,
-        None => is_carrying(id),
-      };
+      let mut held = is_carrying(id);
+
+      for name in run_name.iter().chain(&branches) {
+        held = held || agency_server::turn_pickup::kept(db, name).await;
+      }
 
       if !held && !matches!(member["state"].as_str(), Some("starting" | "running" | "reviewing")) {
-        if let Some(name) = &run_name {
+        for name in run_name.iter().chain(&branches) {
           let _ = agency_server::queue::cancels::take_back(db, name).await;
         }
 
         carry_waiting(ground, std::slice::from_mut(&mut member)).await;
 
         return Ok(member);
+      }
+
+      // No branch's end writes the job's, so a job left waiting on its branches is written stopped below.
+      if !held && waits {
+        break;
       }
 
       tokio::time::sleep(STOP_LOOK).await;
@@ -6013,7 +6044,7 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
   seats::of(ground).job_ended(id, &format!("stopped: {reason}")).await;
   release(db, member["assignmentId"].as_i64().unwrap_or_default()).await?;
 
-  if let Some(name) = &run_name {
+  for name in run_name.iter().chain(&branches) {
     let _ = agency_server::queue::cancels::take_back(db, name).await;
   }
 
@@ -6027,6 +6058,27 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
   carry_waiting(ground, std::slice::from_mut(&mut member)).await;
 
   Ok(member)
+}
+
+// The runs of the branches the job waits on cancelled, each once: `cancelled` holds those already asked. Whether it
+// waits on any.
+async fn cancel_branches(
+  db: &sea_orm::DatabaseConnection,
+  stops: &RunStops,
+  id: i64,
+  cancelled: &mut BTreeSet<String>,
+) -> Result<bool, Refused> {
+  let runs = crate::job_branches::runs(db, id).await.map_err(Refused::failed)?;
+  let waits = !runs.is_empty();
+
+  for run in runs {
+    if !cancelled.contains(&run) {
+      stops.cancel(&run).await?;
+      cancelled.insert(run);
+    }
+  }
+
+  Ok(waits)
 }
 
 /// A job's stage moved to another seat while its turn is carried, the turn asked to end the way a stop asks it: the

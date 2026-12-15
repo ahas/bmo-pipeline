@@ -1,7 +1,8 @@
 //! The graph executor over the default pipeline, `AHAS Dev`, and over graphs made from it.
 
 use agency_jobs::pipeline_graph::{
-  Next, Outcome, Progress, State, branch_ended, check, install, join_ready, named, next, node_at, steps,
+  Next, Outcome, Progress, State, branch_ended, check, fork_stage, install, join_ready, named, next,
+  node_at, steps,
 };
 use policy::job_review::{Condition, Edge, JOB_REVIEW, Node, NodeKind, Pipeline, Repeat};
 use serde_json::json;
@@ -348,6 +349,41 @@ fn a_failed_branch_takes_its_siblings_back_until_its_loop_is_spent() {
   // A branch with no fail edge has no way back at all.
   assert_eq!(branch_ended(&graph, &mut progress, 6, REVIEW_B, Outcome::Fail), Next::Bounded);
   assert_eq!(progress, before);
+}
+
+// A turn of the job's own at a node of a branch, as one the supervisor asks for after that branch failed.
+#[test]
+fn a_turn_of_the_job_s_own_in_a_branch_sends_the_stopped_ones_out_or_passes_the_join() {
+  let graph = forked();
+  let mut forked = Progress::from_stage(&graph, Some(1), 6).unwrap();
+
+  next(&graph, &mut forked, 6, Outcome::Done);
+
+  let mut alone = forked.clone();
+
+  alone.wait(REVIEW_B);
+  alone.wait(JOIN);
+  assert_eq!(alone.stage(&graph, 6), Some(2));
+  assert_eq!(
+    next(&graph, &mut alone, 6, Outcome::Pass),
+    Next::Fork {
+      nodes: vec![REVIEW_B.to_owned()]
+    }
+  );
+  assert_eq!(
+    [REVIEW_A, REVIEW_B, JOIN].map(|key| state(&alone, key)),
+    [State::Done, State::Running, State::Running]
+  );
+
+  branch_ended(&graph, &mut forked, 6, REVIEW_A, Outcome::Pass);
+  forked.wait(JOIN);
+  assert_eq!(next(&graph, &mut forked, 6, Outcome::Done), Next::Run { stage: 5 });
+  assert_eq!(state(&forked, JOIN), State::Done);
+
+  assert_eq!(
+    [1, 2, 3, 4, 5].map(|stage| fork_stage(&graph, stage, 6)),
+    [None, Some(1), Some(1), Some(1), None]
+  );
 }
 
 #[test]

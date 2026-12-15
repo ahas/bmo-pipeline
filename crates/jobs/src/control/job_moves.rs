@@ -89,7 +89,7 @@ async fn moved(
   let Some(row) = one(
     &ground.db,
     r#"SELECT "item_id", "lease_id", "state", "review_stage", "review_stages", "stage_seats", "worker_name",
-         "item_agent", "review_nodes"
+         "item_agent", "review_nodes", "review_waits"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
@@ -101,6 +101,18 @@ async fn moved(
 
   if !matches!(state.as_str(), "starting" | "running" | "reviewing") {
     return Err(Refused::new(StatusCode::CONFLICT, format!("job {id} is {state}")));
+  }
+
+  let waits: Option<String> = row.try_get("", "review_waits")?;
+
+  if state == "reviewing" && waits.as_deref() == Some(crate::job_review::WAIT_BRANCHES) {
+    return Err(
+      Refused::new(
+        StatusCode::CONFLICT,
+        format!("job {id} runs the branches of its fork, so no stage of it moves until they join"),
+      )
+      .with_code("branches-under-way"),
+    );
   }
 
   let item: i64 = row.try_get("", "item_id")?;

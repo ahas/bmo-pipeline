@@ -225,8 +225,8 @@ impl Progress {
     at
   }
 
-  // Sets `key` back to waiting. What its run holds is left on it, for whoever stops that run.
-  fn wait(&mut self, key: &str) {
+  /// Sets `key` back to waiting. What its run holds is left on it, for whoever stops that run.
+  pub fn wait(&mut self, key: &str) {
     if let Some(at) = self.nodes.get_mut(key) {
       at.state = State::Waiting;
       at.part = 0;
@@ -362,6 +362,12 @@ fn go_on(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], from: &st
     };
   }
 
+  if let Some(join) =
+    on.first().and_then(|key| pipeline.find(key)).filter(|node| node.kind == NodeKind::Join)
+  {
+    return meet(pipeline, progress, slots, &join.key);
+  }
+
   match on.first().and_then(|key| place(key)) {
     Some(at) => {
       progress.put(slots[at], State::Running);
@@ -369,6 +375,40 @@ fn go_on(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], from: &st
       Next::Run { stage: number(at) }
     }
     None => Next::End,
+  }
+}
+
+// A node of a branch ended on a turn of the job's own, as one put to the supervisor after it failed does: the job
+// goes past the join where every branch is done, else the branches that were stopped go out again.
+fn meet(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], join: &str) -> Next {
+  let Some(&at) = slots.iter().find(|slot| slot.node.key == join) else {
+    return Next::End;
+  };
+
+  if join_ready(pipeline, progress, join) {
+    progress.put(at, State::Done);
+
+    return go_on(pipeline, progress, slots, join);
+  }
+
+  let done =
+    |progress: &Progress, key: &str| progress.nodes.get(key).is_some_and(|at| at.state == State::Done);
+  // The first node of each branch that is not done, the node before it being done.
+  let due: Vec<Slot> = branches_of(pipeline, join)
+    .into_iter()
+    .filter(|node| !done(progress, &node.key))
+    .filter(|node| before(pipeline, &node.key).is_some_and(|before| done(progress, &before.key)))
+    .filter_map(|node| slots.iter().copied().find(|slot| slot.node.key == node.key))
+    .collect();
+
+  for &slot in &due {
+    progress.put(slot, State::Running);
+  }
+
+  progress.put(at, State::Running);
+
+  Next::Fork {
+    nodes: due.iter().map(|slot| slot.node.key.clone()).collect(),
   }
 }
 
@@ -427,6 +467,24 @@ pub fn under_way<'a>(pipeline: &'a Pipeline, progress: &Progress) -> Vec<&'a Nod
     .filter(|node| node.kind != NodeKind::Join)
     .filter(|node| progress.nodes.get(&node.key).is_some_and(|at| at.state == State::Running))
     .collect()
+}
+
+/// The join the branch holding the node `key` leads into; none for a node of no branch.
+pub fn join_of<'a>(pipeline: &'a Pipeline, key: &str) -> Option<&'a Node> {
+  branch(pipeline, key).ok().map(|(_, join)| join)
+}
+
+/// The stage of the node that forked, where stage `stage` of a plan of `count` stages stands at a node of a branch or
+/// at the join they meet at.
+pub fn fork_stage(pipeline: &Pipeline, stage: i64, count: usize) -> Option<i64> {
+  let node = node_at(pipeline, stage, count)?;
+  let join = match node.kind {
+    NodeKind::Join => node,
+    _ => join_of(pipeline, &node.key)?,
+  };
+  let head = *branches_of(pipeline, &join.key).first()?;
+
+  stage_of(pipeline, &before(pipeline, &head.key)?.key, count)
 }
 
 /// The node an `always` or `pass` edge leads on to from `key`.

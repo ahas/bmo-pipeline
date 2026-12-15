@@ -1,7 +1,7 @@
 //! The branches of a job's fork (docs/job-review.md, 「Stages」): the job's row put under them, a seat, a session and
 //! a run for each, and the join that gathers their reports once every one of them ended.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -11,8 +11,9 @@ use policy::job_review::{Condition, JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::{DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use store::{one, run};
 
+use crate::agency::RunStops;
 use crate::control::work::{self, Branch, SPENT_ADDED};
-use crate::job_review::{self, Said, Standing, TakenSeat, TakenSeats, WAIT_BRANCHES};
+use crate::job_review::{self, Handover, Said, Standing, TakenSeat, TakenSeats, WAIT_BRANCHES};
 use crate::job_review_moves as moves;
 use crate::pipeline_graph::{self, Next, NodeProgress, Outcome, Progress, State};
 use crate::seats;
@@ -21,16 +22,41 @@ use agency_server::places::Ground;
 use agency_server::run_ledger::Spent;
 
 // The branches this process carries a turn of, or has sent out to: a branch is marked from before its seat is asked
-// until its turn's end is taken.
-static CARRIED: LazyLock<Mutex<BTreeSet<(i64, String)>>> = LazyLock::new(Default::default);
+// until its turn's end is taken. A mark says whether its branch was stopped meanwhile, its turn's end then nothing.
+static CARRIED: LazyLock<Mutex<BTreeMap<(i64, String), bool>>> = LazyLock::new(Default::default);
 
-fn carried() -> MutexGuard<'static, BTreeSet<(i64, String)>> {
+fn carried() -> MutexGuard<'static, BTreeMap<(i64, String), bool>> {
   CARRIED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether this process carries a turn of a branch of the job now.
 pub(crate) fn carries(id: i64) -> bool {
-  carried().iter().any(|(job, _)| *job == id)
+  carried().keys().any(|(job, _)| *job == id)
+}
+
+/// Whether the branch at `key`, whose turn this process carries, was stopped because another of its fork failed.
+pub(crate) fn stopped(id: i64, key: &str) -> bool {
+  carried().get(&(id, key.to_owned())).copied().unwrap_or(false)
+}
+
+// The name a branch's run goes out under.
+fn run_name(id: i64, key: &str) -> String {
+  format!("job-{id}{}{key}", seats::BRANCH_KEY)
+}
+
+/// The run names of the job's branches under way, none where it waits on no branch.
+pub(crate) async fn runs(db: &DatabaseConnection, id: i64) -> Result<Vec<String>, String> {
+  let Some((_, nodes, _)) = under_branches(db, id).await? else {
+    return Ok(Vec::new());
+  };
+  let pipeline = pipeline_graph::of(Some(&nodes));
+
+  Ok(
+    pipeline_graph::under_way(&pipeline, &nodes)
+      .iter()
+      .map(|node| run_name(id, &node.key))
+      .collect(),
+  )
 }
 
 struct Mark(i64, String);
@@ -309,8 +335,8 @@ pub async fn dispatch<S: Sessions + 'static>(ground: Arc<Ground>, sessions: Arc<
   {
     let mut carried = carried();
     let under_way = pipeline_graph::under_way(&pipeline, nodes);
-    let holds = |carried: &BTreeSet<(i64, String)>, key: &str| {
-      carried.contains(&(id, key.to_owned())) || nodes.nodes[key].session.is_some()
+    let holds = |carried: &BTreeMap<(i64, String), bool>, key: &str| {
+      carried.contains_key(&(id, key.to_owned())) || nodes.nodes[key].session.is_some()
     };
     let mut held = under_way.iter().filter(|node| holds(&carried, &node.key)).count();
 
@@ -320,7 +346,7 @@ pub async fn dispatch<S: Sessions + 'static>(ground: Arc<Ground>, sessions: Arc<
       }
 
       if !holds(&carried, &node.key) {
-        carried.insert((id, node.key.clone()));
+        carried.insert((id, node.key.clone()), false);
         marks.push(Mark(id, node.key.clone()));
         held += 1;
       }
@@ -340,15 +366,25 @@ fn branch_turn<S: Sessions + 'static>(
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
   Box::pin(async move {
     let (id, key) = (mark.0, mark.1.clone());
-    let (branch, words) = match opening(&ground, id, &key).await {
-      Ok(Some(opening)) => opening,
-      Ok(None) => return,
+    let turn = match opening(&ground, id, &key).await {
+      Ok(Some((branch, words))) => {
+        work::launched_branch(&ground, sessions.clone(), id, &branch, &words).await
+      }
+      Ok(None) => Ok(None),
       Err(why) => {
         eprintln!("job {id}: its branch {key} was not sent out: {why}");
-        return;
+        Ok(None)
       }
     };
-    let turn = work::launched_branch(&ground, sessions.clone(), id, &branch, &words).await;
+
+    if stopped(id, &key) {
+      if let Ok(Some((_, _, _, spent))) = turn {
+        work::spent_added(&ground.db, id, spent).await;
+        work::add_job_cost(&ground.db, id, spent, None).await;
+      }
+
+      return let_off(ground, sessions, mark).await;
+    }
 
     if work::was_let_go(&turn) {
       drop(mark);
@@ -373,9 +409,34 @@ fn branch_turn<S: Sessions + 'static>(
 
     work::spent_added(&ground.db, id, spent).await;
     work::add_job_cost(&ground.db, id, spent, None).await;
-    ended(ground, sessions, id, &key, answered, report.unwrap_or_default()).await;
+    let handed =
+      ended(ground.clone(), sessions.clone(), id, &key, answered, report.unwrap_or_default()).await;
+
+    // Stopped while its end was being taken.
+    if stopped(id, &key) {
+      return let_off(ground, sessions, mark).await;
+    }
+
+    // Let go before the job's own turn is carried, which may fork into this branch again.
     drop(mark);
+
+    if let Some(handed) = handed {
+      job_review::carried_on(ground, sessions, id, handed).await;
+    }
   })
+}
+
+// A stopped branch's task over: the cancellation raised over its run, which would refuse the branch's next one,
+// taken back, its mark let go, and the branches that waited for that sent out.
+async fn let_off<S: Sessions + 'static>(ground: Arc<Ground>, sessions: Arc<S>, mark: Mark) {
+  let (id, key) = (mark.0, mark.1.clone());
+
+  if let Err(why) = agency_server::queue::cancels::take_back(&ground.db, &run_name(id, &key)).await {
+    eprintln!("job {id}: the stop of its branch {key} was not taken back: {}", why.detail);
+  }
+
+  drop(mark);
+  dispatch(ground, sessions, id).await;
 }
 
 // The branch at `key` and the words its turn opens on: the job's prompt, the head of its stage, the report of the
@@ -389,7 +450,7 @@ async fn opening(ground: &Ground, id: i64, key: &str) -> Result<Option<(Branch, 
     .and_then(|nodes| nodes.nodes.get(key))
     .is_some_and(|at| at.state == State::Running && at.session.is_none());
 
-  if !waits || !due {
+  if !waits || !due || work::stop_asked(ground, id).await {
     return Ok(None);
   }
 
@@ -453,7 +514,8 @@ async fn report_before(
 }
 
 // The end of the turn of the branch at `key`: its report written under its stage, its node ended as its word says,
-// its seat given back, and what stands behind it put under way. A job that no longer waits on the branch drops it.
+// its seat given back, and what stands behind it put under way. A job that no longer waits on the branch, or was
+// asked to stop, drops it. The job's own turn to carry on, where the branch failed back along its `fail` edge.
 async fn ended<S: Sessions + 'static>(
   ground: Arc<Ground>,
   sessions: Arc<S>,
@@ -461,18 +523,24 @@ async fn ended<S: Sessions + 'static>(
   key: &str,
   answered: bool,
   words: String,
-) {
-  let Ok(standing) = job_review::standing(&ground.db, id).await else { return };
+) -> Option<Handover> {
+  let standing = job_review::standing(&ground.db, id).await.ok()?;
+  let waits = standing.state == "reviewing" && standing.waits.as_deref() == Some(WAIT_BRANCHES);
+  let due = standing
+    .nodes
+    .as_ref()
+    .and_then(|nodes| nodes.nodes.get(key))
+    .is_some_and(|at| at.state == State::Running);
 
-  if standing.state != "reviewing" || standing.waits.as_deref() != Some(WAIT_BRANCHES) {
-    return;
+  if !waits || !due || work::stop_asked(&ground, id).await {
+    return None;
   }
 
   let pipeline = standing.pipeline();
   let count = standing.stages.len();
   let (Some(node), Some(stage)) = (pipeline.find(key), pipeline_graph::stage_of(&pipeline, key, count))
   else {
-    return;
+    return None;
   };
   let said = job_review::heard_said(&ground.db, id, &standing, Some(key)).await;
   let outcome = match (&said, node.kind) {
@@ -480,6 +548,19 @@ async fn ended<S: Sessions + 'static>(
     (Said::Stands { .. }, NodeKind::Work) if answered => Outcome::Done,
     _ => Outcome::Fail,
   };
+
+  if outcome == Outcome::Fail {
+    // A check says nothing of its step where it does not pass the work, so only a work node is told as unsaid.
+    let found = match &said {
+      Said::Moved => vec![JOB_REVIEW.run_on_moved.clone()],
+      Said::Unsaid if node.kind == NodeKind::Work => vec![JOB_REVIEW.run_on_unsaid.clone()],
+      _ => Vec::new(),
+    };
+    let words = job_review::told_with(&words, &found);
+
+    return failed(&ground, id, &standing, key, &words).await;
+  }
+
   let labels = job_review::head_labels(&ground.db, id, &standing).await;
 
   // Written before the node is, so the branch that ends last finds every report the join gathers.
@@ -497,29 +578,26 @@ async fn ended<S: Sessions + 'static>(
 
   let (went, seat, nodes) = match branch_done(&ground.db, id, count, &pipeline, key, outcome, &said).await {
     Ok(Some(done)) => done,
-    Ok(None) => return,
+    Ok(None) => return None,
     Err(why) => {
       eprintln!("job {id}: the end of its branch {key} was not kept: {why}");
-      return;
+      return None;
     }
   };
 
-  if let Some(seat) = seat
-    && let Err(why) = seats::of(&ground).give_back(&seat, "released: its branch ended").await
-  {
-    eprintln!("job {id}: the seat of its branch {key} was not given back: {why}");
-  }
+  give_back(&ground, id, key, seat, "released: its branch ended").await;
 
   match went {
     Next::Waits => dispatch(ground, sessions, id).await,
     Next::Run { .. } | Next::End => joined(ground, sessions, id, key, &went, nodes).await,
-    _ => println!("job {id}: its branch {key} failed, and its join waits"),
+    _ => eprintln!("job {id}: the end of its branch {key} leads nowhere: {went:?}"),
   }
+
+  None
 }
 
-// The node `key` ended as `outcome` says, under the job's row lock, with the checks its word owed once the change is
-// live kept beside it: where the job goes, the seat the branch held and where its nodes then stand. A way that sends
-// no branch on leaves the nodes as they were.
+// The node `key` passed as `outcome` says, under the job's row lock, with the checks its word owed once the change is
+// live kept beside it: where the job goes, the seat the branch held and where its nodes then stand.
 async fn branch_done(
   db: &DatabaseConnection,
   id: i64,
@@ -538,10 +616,6 @@ async fn branch_done(
   let seat = at.seat.clone();
   let went = pipeline_graph::branch_ended(pipeline, &mut nodes, count, key, outcome);
 
-  if !matches!(went, Next::Waits | Next::Run { .. } | Next::End) {
-    return Ok(Some((went, seat, nodes)));
-  }
-
   if let Said::Stands { live_checks } = said
     && let Some(stage) = pipeline_graph::stage_of(pipeline, key, count)
   {
@@ -551,6 +625,135 @@ async fn branch_done(
   keep_nodes(held, id, &nodes).await?;
 
   Ok(Some((went, seat, nodes)))
+}
+
+async fn give_back(ground: &Ground, id: i64, key: &str, seat: Option<String>, why: &str) {
+  if let Some(seat) = seat
+    && let Err(fault) = seats::of(ground).give_back(&seat, why).await
+  {
+    eprintln!("job {id}: the seat of its branch {key} was not given back: {fault}");
+  }
+}
+
+// The branch at `key` failed: its fork's other branches are stopped and the join waits for none of them. The job
+// goes back along the branch's `fail` edge where that has a loop left, else its report is put to the supervisor at
+// the branch's stage. Either is written under the job's row lock, so no other branch's end is taken after.
+async fn failed(ground: &Ground, id: i64, standing: &Standing, key: &str, words: &str) -> Option<Handover> {
+  let pipeline = standing.pipeline();
+  let count = standing.stages.len();
+  let mut back = standing.nodes.clone()?;
+  // Where this branch's failure leads turns on its own count of loops alone, so it is read before the lock and the
+  // words of a rejection, which read the item, are made outside it.
+  let went = pipeline_graph::branch_ended(&pipeline, &mut back, count, key, Outcome::Fail);
+  // The failed branch's stage is the one its report, its ruling and the supervisor's moves are counted to.
+  let mut at_branch = standing.clone();
+
+  at_branch.stage = pipeline_graph::stage_of(&pipeline, key, count);
+
+  let rejection = match went {
+    Next::Loop { stage } => Some(job_review::rejection_of(ground, &at_branch, words, stage).await),
+    _ => None,
+  };
+  let (held, mut nodes) = match under_branches(&ground.db, id).await {
+    Ok(Some((held, nodes, _))) => (held, nodes),
+    Ok(None) => return None,
+    Err(why) => {
+      eprintln!("job {id}: the failure of its branch {key} was not kept: {why}");
+      return None;
+    }
+  };
+
+  if nodes.nodes.get(key).is_none_or(|at| at.state != State::Running) {
+    return None;
+  }
+
+  let beside: Vec<(String, Option<String>)> = pipeline_graph::under_way(&pipeline, &nodes)
+    .into_iter()
+    .map(|node| (node.key.clone(), nodes.nodes[&node.key].seat.clone()))
+    .collect();
+  let written = match rejection {
+    Some(rejection) => {
+      pipeline_graph::branch_ended(&pipeline, &mut nodes, count, key, Outcome::Fail);
+      job_review::sent_back_row(&held, id, &at_branch, words, None, &rejection, &nodes)
+        .await
+        .map(|_| Ruled::Back(rejection))
+    }
+    None => {
+      let words = match &went {
+        Next::Refused(why) => format!("{words}\n\n{why}"),
+        _ => words.to_owned(),
+      };
+
+      // The failed branch stays the node under way, so a turn the supervisor asks for works it; the rest wait.
+      for (other, _) in &beside {
+        if other != key {
+          nodes.wait(other);
+        }
+      }
+
+      if let Some(join) = pipeline_graph::join_of(&pipeline, key) {
+        nodes.wait(&join.key);
+      }
+
+      at_branch.nodes = Some(nodes);
+
+      let moved = job_review::examined(&at_branch, &words);
+
+      job_review::examined_row(&held, id, &moved, &words, None)
+        .await
+        .map(|_| Ruled::Put(Box::new(moved)))
+    }
+  };
+  let written = match written {
+    Ok(ruled) => {
+      // Before the writing stands, so a branch whose turn ends on reading it finds itself stopped already.
+      cancel_beside(ground, id, key, &beside).await;
+      held.commit().await.map(|()| ruled).map_err(|why| why.to_string())
+    }
+    Err(why) => Err(why.detail),
+  };
+  let ruled = match written {
+    Ok(ruled) => ruled,
+    Err(why) => {
+      eprintln!("job {id}: the failure of its branch {key} was not written: {why}");
+      return None;
+    }
+  };
+
+  println!("job {id}: its branch {key} failed, so its join waits for no branch");
+
+  for (branch, seat) in beside {
+    give_back(ground, id, &branch, seat, "released: a branch of its fork failed").await;
+  }
+
+  match ruled {
+    Ruled::Back(rejection) => Some(job_review::sent_back(ground, id, &at_branch, words, rejection).await),
+    Ruled::Put(moved) => {
+      job_review::put_to_supervisor(ground, id, &at_branch, &moved, went == Next::Bounded).await;
+
+      None
+    }
+  }
+}
+
+// Where the job's row was written to go once a branch failed: back along its `fail` edge, or to its supervisor at
+// the check the job stands at there.
+enum Ruled {
+  Back(job_review::Rejection),
+  Put(Box<Standing>),
+}
+
+// The runs of the branches beside the failed one cancelled.
+async fn cancel_beside(ground: &Ground, id: i64, failed: &str, beside: &[(String, Option<String>)]) {
+  let stops = RunStops::of_ground(ground);
+
+  for (key, _) in beside.iter().filter(|(key, _)| key != failed) {
+    let carried = carried().get_mut(&(id, key.clone())).map(|stopped| *stopped = true).is_some();
+
+    if carried && let Err(why) = stops.cancel(&run_name(id, key)).await {
+      eprintln!("job {id}: its branch {key} was not stopped: {}", why.error);
+    }
+  }
 }
 
 // Every branch of the join the node `key` leads into ended: their reports, each under its node's name, go on to the
@@ -572,21 +775,13 @@ async fn joined<S: Sessions + 'static>(
   let pipeline = standing.pipeline();
   let count = standing.stages.len();
   let Some(join) = pipeline_graph::after_node(&pipeline, key) else { return };
-  let mut reports = Vec::new();
-
-  for node in pipeline_graph::branches_of(&pipeline, &join.key) {
-    let stage = pipeline_graph::stage_of(&pipeline, &node.key, count).unwrap_or_default();
-
-    match job_review::last_report(&ground, id, standing.item, stage).await {
-      Ok(report) => reports.push(format!("### {}\n\n{report}", node.name)),
-      Err(why) => {
-        eprintln!("job {id}: its join was not handed on: {why}");
-        return;
-      }
+  let gathered = match gathered(&ground, id, &standing, &join.key, None).await {
+    Ok(gathered) => gathered,
+    Err(why) => {
+      eprintln!("job {id}: its join was not handed on: {why}");
+      return;
     }
-  }
-
-  let gathered = reports.join("\n\n");
+  };
 
   if let Err(why) = run(
     &ground.db,
@@ -607,15 +802,7 @@ async fn joined<S: Sessions + 'static>(
     Next::Run { stage } => {
       standing.stage = Some(stage);
 
-      let content = job_review::handover_content(&ground, id, &mut standing, stage, count, &gathered).await;
-      let content = content.map(|mut content| {
-        // An implementation is handed the finding, so what the branches found goes beside it.
-        if job_review::stage_key(&pipeline, stage, count) == Some("implementation") {
-          content.push_str(&fill_marks(&JOB_REVIEW.stage_report, &[("report", &gathered)]));
-        }
-
-        content
-      });
+      let content = content_behind(&ground, id, &mut standing, stage, count, &gathered).await;
 
       match content {
         Ok(content) => {
@@ -646,4 +833,78 @@ async fn joined<S: Sessions + 'static>(
   if let Ok((member, _)) = work::job(&ground.db, id).await {
     work::publish(&ground, "job.changed", member);
   }
+}
+
+// The reports of the branches that meet at the join `join`, each under its node's name. `own` is the node and report
+// of a turn that just ended, whose entry may not be written yet.
+async fn gathered(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  join: &str,
+  own: Option<(&str, &str)>,
+) -> Result<String, String> {
+  let pipeline = standing.pipeline();
+  let count = standing.stages.len();
+  let mut reports = Vec::new();
+
+  for node in pipeline_graph::branches_of(&pipeline, join) {
+    let report = match own.filter(|(key, _)| *key == node.key) {
+      Some((_, report)) => report.to_owned(),
+      None => {
+        let stage = pipeline_graph::stage_of(&pipeline, &node.key, count).unwrap_or_default();
+
+        job_review::last_report(ground, id, standing.item, stage).await?
+      }
+    };
+
+    reports.push(format!("### {}\n\n{report}", node.name));
+  }
+
+  Ok(reports.join("\n\n"))
+}
+
+// What the stage behind a join is handed of the reports its branches left.
+async fn content_behind(
+  ground: &Ground,
+  id: i64,
+  standing: &mut Standing,
+  stage: i64,
+  count: usize,
+  reports: &str,
+) -> Result<String, String> {
+  let mut content = job_review::handover_content(ground, id, standing, stage, count, reports).await?;
+
+  // An implementation is handed the finding, so what the branches found goes beside it.
+  if job_review::stage_key(&standing.pipeline(), stage, count) == Some("implementation") {
+    content.push_str(&fill_marks(&JOB_REVIEW.stage_report, &[("report", reports)]));
+  }
+
+  Ok(content)
+}
+
+/// What stage `next` is handed as a turn of the job's own at stage `left` goes on to it with `report`: the reports
+/// of every branch where `left` is a node of one, whose join the job then passed.
+pub(crate) async fn content_on(
+  ground: &Ground,
+  id: i64,
+  standing: &mut Standing,
+  left: i64,
+  next: i64,
+  count: usize,
+  report: &str,
+) -> Result<String, String> {
+  let pipeline = standing.pipeline();
+  let branch_of = |stage| {
+    let node = pipeline_graph::node_at(&pipeline, stage, count)?;
+
+    Some((node, pipeline_graph::join_of(&pipeline, &node.key)?))
+  };
+  let past = branch_of(left).filter(|(_, join)| branch_of(next).is_none_or(|(_, on)| on.key != join.key));
+  let Some((ran, join)) = past else {
+    return job_review::handover_content(ground, id, standing, next, count, report).await;
+  };
+  let reports = gathered(ground, id, standing, &join.key, Some((&ran.key, report))).await?;
+
+  content_behind(ground, id, standing, next, count, &reports).await
 }

@@ -6,7 +6,9 @@ use std::time::Duration;
 use agency_jobs::job_review::{carried_on, forget_said, reported, say_done};
 use agency_jobs::pipeline_graph::{Progress, install, steps};
 use agency_server::places::Ground;
-use agency_server::queue::settings;
+use agency_server::queue::{cancels, settings};
+use agency_server::turn_marks;
+use agency_server::turn_marks::Mark;
 use policy::job_review::{Condition, Edge, Pipeline};
 use serde_json::{Value, json};
 
@@ -378,4 +380,197 @@ async fn a_job_whose_checkout_stands_on_a_node_does_not_fork() {
     .await;
 
   assert_eq!((&at["stage"], &at["waits"], told), (&json!(1), &Value::Null, 1), "{at}");
+}
+
+// Whether a cancellation stands over the run of the job's branch at `key`.
+async fn cancelled(scratch: &Scratch, job: i64, key: &str) -> bool {
+  cancels::standing_named(scratch.db(), &format!("job-{job}-branch-{key}")).await.unwrap()
+}
+
+// Waits until the job's question to its supervisor stands on its row.
+async fn asked(scratch: &Scratch, job: i64) {
+  for _ in 0..600 {
+    let count = r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "review_question" IS NOT NULL"#;
+
+    if scratch.count(count, vec![job.into()]).await == 1 {
+      return;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  panic!("job {job} never asked: {}", row(scratch, job).await);
+}
+
+fn states(at: &Value) -> [&str; 5] {
+  ["investigation", "review_a", "review_b", "join", "implementation"]
+    .map(|key| at["nodes"][key]["state"].as_str().unwrap_or_default())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_branch_stops_the_other_and_takes_its_fail_edge_then_asks() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-ff", 84).await;
+  let sessions = StandIn::holding();
+
+  forked_out(&ground, &sessions, 84).await;
+  sent(&sessions, 2).await;
+  // A check that says nothing of its step does not pass the work.
+  sessions.release("job-84-branch-review_a", "A found a fault.");
+
+  let turns = sent(&sessions, 3).await;
+  let (run, words) = &turns[2];
+
+  assert_eq!(run, "job-84");
+  assert!(words.contains("A found a fault."), "{words}");
+  assert!(cancelled(&scratch, 84, "review_b").await);
+  assert_eq!(branch_seats(&scratch, 84).await, 0);
+
+  let at = row(&scratch, 84).await;
+
+  assert_eq!([&at["state"], &at["stage"], &at["waits"]], [&json!("running"), &json!(1), &Value::Null]);
+  assert_eq!(states(&at), ["running", "failed", "waiting", "waiting", "waiting"], "{at}");
+
+  sessions.release("job-84-branch-review_b", "B was cut short.");
+
+  for _ in 0..600 {
+    if !cancelled(&scratch, 84, "review_b").await {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  assert!(!cancelled(&scratch, 84, "review_b").await, "the stop is taken back once the turn ended");
+  assert_eq!(row(&scratch, 84).await["nodes"], at["nodes"], "a stopped branch's end changes nothing");
+
+  say_done(&ground, 84, None, vec![], vec![], None).await.unwrap();
+  sessions.release("job-84", "Investigated again.");
+
+  let mut runs: Vec<String> = sent(&sessions, 5).await.into_iter().skip(3).map(|(run, _)| run).collect();
+
+  runs.sort_unstable();
+  assert_eq!(runs, ["job-84-branch-review_a", "job-84-branch-review_b"]);
+
+  // The edge was taken its most, once.
+  sessions.release("job-84-branch-review_a", "A still finds a fault.");
+  asked(&scratch, 84).await;
+
+  let at = row(&scratch, 84).await;
+
+  assert_eq!(
+    [&at["state"], &at["stage"], &at["waits"]],
+    [&json!("reviewing"), &json!(2), &Value::Null]
+  );
+  assert_eq!(states(&at), ["done", "running", "waiting", "waiting", "waiting"], "{at}");
+  assert!(cancelled(&scratch, 84, "review_b").await);
+  assert_eq!(branch_seats(&scratch, 84).await, 0);
+  assert_eq!(sessions.runs().len(), 5, "the join hands nothing on");
+  sessions.release("job-84-branch-review_b", "B was cut short.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_every_branch_and_a_move_waits_for_the_join() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-sm", 85).await;
+  let port = front(ground.clone()).await;
+  let sessions = StandIn::holding();
+  let agent = "branch-moving-agent";
+
+  forked_out(&ground, &sessions, 85).await;
+  sent(&sessions, 2).await;
+  turn_marks::carrying(
+    agent,
+    "run-1",
+    Mark {
+      chat_id: -5,
+      privileged: true,
+      answers: Vec::new(),
+    },
+  );
+
+  let moved = json!({ "agentName": agent, "jobId": 85, "agent": "coder-02", "stage": "implementation" });
+  let (status, refused) = call(port, reqwest::Method::POST, "/job-moves", Some(moved)).await;
+
+  assert_eq!((status, refused["code"].as_str()), (409, Some("branches-under-way")), "{refused}");
+
+  let stop = json!({ "state": "stopped", "report": "The owner stops it." });
+  let stopping =
+    tokio::spawn(async move { call(port, reqwest::Method::PATCH, "/jobs/85", Some(stop)).await });
+
+  for _ in 0..600 {
+    if cancelled(&scratch, 85, "review_a").await && cancelled(&scratch, 85, "review_b").await {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  assert!(cancelled(&scratch, 85, "review_a").await && cancelled(&scratch, 85, "review_b").await);
+  assert!(!stopping.is_finished(), "the stop answers once the branches' turns ended");
+
+  for key in ["review_a", "review_b"] {
+    finish(&ground, &sessions, 85, key, "Cut short.").await;
+  }
+
+  let (status, job) = stopping.await.unwrap();
+
+  assert_eq!((status, job["state"].as_str()), (200, Some("stopped")), "{job}");
+  assert_eq!(sessions.runs().len(), 2, "an end after the stop hands nothing on");
+  assert_eq!(states(&row(&scratch, 85).await), ["done", "running", "running", "running", "waiting"]);
+  assert_eq!(branch_seats(&scratch, 85).await, 0);
+  assert!(!cancelled(&scratch, 85, "review_a").await && !cancelled(&scratch, 85, "review_b").await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_branch_sent_back_goes_past_the_join_with_every_report() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-sb", 86).await;
+  let sessions = StandIn::holding();
+
+  forked_out(&ground, &sessions, 86).await;
+  sent(&sessions, 2).await;
+  finish(&ground, &sessions, 86, "review_a", "A found nothing wrong.").await;
+  done(&scratch, 86, "review_a").await;
+  // It has no fail edge, so its failure is put to the supervisor at once.
+  sessions.release("job-86-branch-review_b", "B gave up.");
+  asked(&scratch, 86).await;
+
+  let at = row(&scratch, 86).await;
+
+  assert_eq!([&at["state"], &at["stage"]], [&json!("reviewing"), &json!(3)], "{at}");
+  assert_eq!(states(&at), ["done", "done", "running", "waiting", "waiting"], "{at}");
+
+  // The row as a rejection leaves it, the turn it asks for carried.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_turn" = 'work', "review_check" = NULL,
+           "review_question" = NULL, "review_words" = NULL
+         WHERE "id" = 86"#,
+      vec![],
+    )
+    .await;
+  say_done(&ground, 86, None, vec![], vec![], None).await.unwrap();
+
+  let handed = reported(&ground, 86, "B read it after all.", None, true).await.expect("past the join");
+
+  assert!(!handed.branches);
+
+  let at = row(&scratch, 86).await;
+
+  assert_eq!([&at["stage"], &at["turn"]], [&json!(5), &json!("work")], "{at}");
+  assert_eq!(states(&at), ["done", "done", "done", "done", "running"], "{at}");
+
+  let carried = scratch
+    .count(
+      r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 86 AND "turn_words" LIKE '%A found nothing wrong.%'
+           AND "turn_words" LIKE '%B read it after all.%'"#,
+      vec![],
+    )
+    .await;
+
+  assert_eq!(carried, 1, "the implementation is handed every branch's report");
 }

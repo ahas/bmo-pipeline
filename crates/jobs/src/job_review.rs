@@ -11,7 +11,7 @@ use axum::response::Response;
 use bmo_agency_client::{JobReviewAsk, JobReviewed, JobState, ReviewPosition};
 use policy::fill_marks;
 use policy::job_review::{Examiner, JOB_REVIEW, Pipeline};
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use store::{all, one, run};
@@ -64,6 +64,10 @@ fn actor_of(agent: &str) -> &'static str {
     "supervisor"
   }
 }
+
+// The rows a turn's end is written on: a job whose own turn ran, or one that waits on the branches of its fork.
+const TURN_ENDED: &str =
+  r#"("state" IN ('starting', 'running') OR ("state" = 'reviewing' AND "review_waits" = 'branches'))"#;
 
 const QUESTION: &str = "question";
 
@@ -1158,78 +1162,128 @@ async fn verifier_failed(
     }
     Next::Run { .. } | Next::End | Next::Fork { .. } | Next::Waits => return None,
   };
-  let rejections = standing.rejections + 1;
   let db = &ground.db;
+  let rejection = rejection_of(ground, standing, words, implementation).await;
+  let written = sent_back_row(db, id, standing, words, spent, &rejection, &nodes).await;
+
+  cost_written(db, id, spent, written, "the verifier's failed verdict was not written").await?;
+
+  Some(sent_back(ground, id, standing, words, rejection).await)
+}
+
+/// A failed verdict's rejection: the stage it sends the work back to, what that stage's record takes, and the words
+/// its turn goes out on.
+pub(crate) struct Rejection {
+  stage: i64,
+  body: String,
+  turned: String,
+}
+
+/// The rejection that sends the work of `standing` back to stage `stage` on the report `words`.
+pub(crate) async fn rejection_of(
+  ground: &Ground,
+  standing: &Standing,
+  words: &str,
+  stage: i64,
+) -> Rejection {
   let grounds = told_with(words, &standing.found);
   let body = fill_marks(&JOB_REVIEW.verifier_rejection, &[("words", &grounds)]);
   let turned = under(
-    head(ground.vars(), standing.item, Some(implementation), &standing.stages).await,
-    rework_on(&pipeline, Some(implementation), standing.stages.len(), body.clone()),
+    head(ground.vars(), standing.item, Some(stage), &standing.stages).await,
+    rework_on(&standing.pipeline(), Some(stage), standing.stages.len(), body.clone()),
   );
-  let written = run(
+
+  Rejection {
+    stage,
+    body,
+    turned,
+  }
+}
+
+/// The job's row put to the work `rejection` sends back, its nodes standing as `nodes` says.
+pub(crate) async fn sent_back_row(
+  db: &impl ConnectionTrait,
+  id: i64,
+  standing: &Standing,
+  words: &str,
+  spent: Option<Spent>,
+  rejection: &Rejection,
+  nodes: &Progress,
+) -> Result<u64, store::Fault> {
+  run(
     db,
     &format!(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3,
            "rejections" = $5, "review_waits" = NULL, "review_turn" = 'work', "review_check" = NULL,
            "review_words" = NULL, "review_told" = NULL, "turn_words" = $6, "report" = $11,
            "state" = 'running', "review_session" = NULL, "review_nodes" = $13, {SPENT_ADDED}
-         WHERE "id" = $12 AND "state" IN ('starting', 'running')"#
+         WHERE "id" = $12 AND {TURN_ENDED}"#
     ),
     vec![
       serde_json::to_string(&standing.stages).unwrap_or_default().into(),
-      implementation.into(),
+      rejection.stage.into(),
       (standing.round + 1).into(),
       spent.as_ref().map_or(0, Spent::total).into(),
-      rejections.into(),
-      turned.clone().into(),
+      (standing.rejections + 1).into(),
+      rejection.turned.clone().into(),
       spent.as_ref().and_then(|spent| spent.input_tokens).into(),
       spent.as_ref().and_then(|spent| spent.output_tokens).into(),
       spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
       spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
       words.to_owned().into(),
       id.into(),
-      written_nodes(&nodes).into(),
+      written_nodes(nodes).into(),
     ],
   )
-  .await;
+  .await
+}
 
-  cost_written(db, id, spent, written, "the verifier's failed verdict was not written").await?;
-
+/// The record of work the row stands sent back on: the report and the rejection entered, the move kept, and the turn
+/// to carry.
+pub(crate) async fn sent_back(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  words: &str,
+  rejection: Rejection,
+) -> Handover {
+  let db = &ground.db;
   let labels = head_labels(db, id, standing).await;
 
   entry(ground.vars(), id, standing, "report", words, &standing.worker, labels).await;
-  let mut rejection = json!({});
+  let mut labels = json!({});
   if !standing.found.is_empty() {
-    rejection["uncommitted"] = json!("files");
+    labels["uncommitted"] = json!("files");
   }
 
   entry_at(
     ground.vars(),
     id,
     standing,
-    Some(implementation),
+    Some(rejection.stage),
     "rejection",
-    &body,
+    &rejection.body,
     &JOB_REVIEW.actor,
-    rejection,
+    labels,
   )
   .await;
   moves::moved(db, id, moves::VERIFIER_REJECTED, "verifier", standing.stage, standing.round).await;
   println!(
-    "job {id}: the verifier failed stage {}, so the implementation was handed the work",
-    standing.stage.unwrap_or_default()
+    "job {id}: stage {} failed, so the work was handed back to stage {}",
+    standing.stage.unwrap_or_default(),
+    rejection.stage
   );
 
   if let Ok((member, _)) = job(db, id).await {
     publish(ground, "job.changed", member);
   }
 
-  Some(Handover {
-    words: turned,
+  Handover {
+    words: rejection.turned,
     session: None,
     fresh: true,
     branches: false,
-  })
+  }
 }
 
 /// The verifier's failed report that sends no work back, standing at the `promises` check. Where the loop is
@@ -1244,26 +1298,45 @@ async fn verifier_examined(
   spent_out: bool,
 ) -> Option<Handover> {
   let db = &ground.db;
-  let check = JOB_REVIEW.check.name.clone();
-  let told = told_with(words, &standing.found);
-  let rejections = standing.rejections + 1;
-  let moved = Standing {
-    check: Some(check.clone()),
-    rejections,
-    words: Some(told.clone()),
+  let moved = examined(standing, words);
+  let written = examined_row(db, id, &moved, words, spent).await;
+
+  cost_written(db, id, spent, written, "the verifier's failed report was not handed to the orderer")
+    .await?;
+  put_to_supervisor(ground, id, standing, &moved, spent_out).await;
+
+  None
+}
+
+/// `standing` as it stands at the check a failed report `words` that sends no work back comes to.
+pub(crate) fn examined(standing: &Standing, words: &str) -> Standing {
+  Standing {
+    check: Some(JOB_REVIEW.check.name.clone()),
+    rejections: standing.rejections + 1,
+    words: Some(told_with(words, &standing.found)),
     ..standing.clone()
-  };
-  let written = run(
+  }
+}
+
+/// The job's row put at the check `moved` stands at, on the report `words`.
+pub(crate) async fn examined_row(
+  db: &impl ConnectionTrait,
+  id: i64,
+  moved: &Standing,
+  words: &str,
+  spent: Option<Spent>,
+) -> Result<u64, store::Fault> {
+  run(
     db,
     &format!(
       r#"UPDATE "jobs" SET "state" = 'reviewing', "review_turn" = NULL, "review_check" = $1,
-           "review_words" = $2, "report" = $3, "review_told" = $11, "rejections" = $12, {WAIT_BEGINS},
-           {SPENT_ADDED}
-         WHERE "id" = $6 AND "state" IN ('starting', 'running')"#
+           "review_words" = $2, "report" = $3, "review_told" = $11, "rejections" = $12, "review_waits" = NULL,
+           "review_stage" = $13, "review_nodes" = COALESCE($14, "review_nodes"), {WAIT_BEGINS}, {SPENT_ADDED}
+         WHERE "id" = $6 AND {TURN_ENDED}"#
     ),
     vec![
-      Some(check.clone()).into(),
-      Some(told.clone()).into(),
+      moved.check.clone().into(),
+      moved.words.clone().into(),
       words.to_owned().into(),
       spent.as_ref().map_or(0, Spent::total).into(),
       Option::<i64>::None.into(),
@@ -1273,21 +1346,32 @@ async fn verifier_examined(
       spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
       spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
       Told::now(Heard::Report, Said::Unsaid).into(),
-      rejections.into(),
+      moved.rejections.into(),
+      moved.stage.into(),
+      moved.kept_nodes().into(),
     ],
   )
-  .await;
+  .await
+}
 
-  cost_written(db, id, spent, written, "the verifier's failed report was not handed to the orderer")
-    .await?;
-
+/// The record of a failed report the row stands at its check on, and the question put to the supervisor where the
+/// loop is `spent_out`, else the orderer told of the check.
+pub(crate) async fn put_to_supervisor(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  moved: &Standing,
+  spent_out: bool,
+) {
+  let db = &ground.db;
+  let told = moved.words.clone().unwrap_or_default();
   let labels = head_labels(db, id, standing).await;
 
   entry(ground.vars(), id, standing, "report", &told, &standing.worker, labels).await;
   moves::moved(db, id, moves::VERIFIER_HANDED, "verifier", standing.stage, standing.round).await;
 
   let asked = spent_out
-    && match escalated(ground, &JOB_REVIEW.actor, id, &moved, &told).await {
+    && match escalated(ground, &JOB_REVIEW.actor, id, moved, &told).await {
       Ok(_) => true,
       Err(why) => {
         eprintln!("job {id}: its spent loop was not put to the supervisor: {}", why.error);
@@ -1296,9 +1380,9 @@ async fn verifier_examined(
     };
 
   if !asked {
-    tell_check(db, ground.vars(), id, &moved, Heard::Report, &Said::Unsaid, None).await;
+    tell_check(db, ground.vars(), id, moved, Heard::Report, &Said::Unsaid, None).await;
     println!(
-      "job {id}: the verifier failed stage {}, which the orderer takes as its check",
+      "job {id}: stage {} failed, which the orderer takes as its check",
       standing.stage.unwrap_or_default()
     );
   }
@@ -1306,12 +1390,10 @@ async fn verifier_examined(
   if let Ok((member, _)) = job(db, id).await {
     publish(ground, "job.changed", member);
   }
-
-  None
 }
 
 // The words a check is told with: the report, and what was found where a stage that was to run on could not.
-fn told_with(words: &str, found: &[String]) -> String {
+pub(crate) fn told_with(words: &str, found: &[String]) -> String {
   if found.is_empty() {
     return words.to_owned();
   }
@@ -1491,6 +1573,11 @@ async fn stopped_review(db: &DatabaseConnection, id: i64) -> Result<Option<Stopp
     .try_get::<Option<i64>>("", "review_stage")
     .map_err(|why| fault(&why))?
     .unwrap_or(stages.len() as i64);
+  let nodes: Option<Progress> =
+    kept(text("review_nodes")?, "review_nodes").map_err(|why| format!("job {id}: {why}"))?;
+  // A job stopped within a fork goes on from the node that forked it, whose turn forks it again.
+  let pipeline = pipeline_graph::of(nodes.as_ref());
+  let stage = pipeline_graph::fork_stage(&pipeline, stage, stages.len()).unwrap_or(stage);
 
   if stage <= 1 || stage > stages.len() as i64 {
     return Ok(None);
@@ -1502,7 +1589,7 @@ async fn stopped_review(db: &DatabaseConnection, id: i64) -> Result<Option<Stopp
     parts: text("review_parts")?,
     finding: text("review_finding")?,
     live_checks: text("review_live_checks")?,
-    nodes: kept(text("review_nodes")?, "review_nodes").map_err(|why| format!("job {id}: {why}"))?,
+    nodes,
   }))
 }
 
@@ -2533,7 +2620,7 @@ pub async fn reported(
       } => {
         let left = standing.stage.unwrap_or_default();
 
-        match handover_content(ground, id, &mut standing, next, stages.len(), words).await {
+        match job_branches::content_on(ground, id, &mut standing, left, next, stages.len(), words).await {
           // What the next stage is to be given could not be read: the report is examined as an examined stage's
           // would, and the orderer is told.
           Err(why) => eprintln!("job {id}: its next stage was not handed over: {why}"),
@@ -3062,9 +3149,10 @@ async fn passed(
       standing.round = 1;
       standing.waits = None;
       let report = standing.words.clone().unwrap_or_default();
-      let content = handover_content(&ground, id, &mut standing, next, plan.steps.len(), &report)
-        .await
-        .map_err(Refused::failed)?;
+      let content =
+        job_branches::content_on(&ground, id, &mut standing, stage, next, plan.steps.len(), &report)
+          .await
+          .map_err(Refused::failed)?;
       let words = stage_words(&ground, &standing, next, &content).await;
 
       carried_on_new(ground.clone(), sessions, id, &standing, words).await?;
