@@ -103,6 +103,15 @@ pub async fn heard(ground: &Ground, job: i64, moment: Moment) -> Option<Marked> 
       end,
       prefix,
     } => {
+      // A branch's end writes nothing of the job's own line.
+      if let Some(key) = crate::job_branches::branch_of(job, &end.run) {
+        let key = key.to_owned();
+
+        crate::job_branches::picked_up(job, &key, *end);
+
+        return None;
+      }
+
       // A pipeline standing apart outlives agency's restart: it may wait on this very turn under its key, or have
       // heard its end already.
       if crate::agency::apart().is_some() && !crate::control::work::end_unheard(ground, job).await {

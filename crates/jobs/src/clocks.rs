@@ -14,7 +14,7 @@ use policy::queue_idle::QUEUE_IDLE;
 use crate::control::work;
 use crate::places::item_sweep::{StoreCluster, Sweep};
 use crate::watches::{deploy_failures, deploy_flush, machine_turn, queue_idle};
-use crate::{job_leases, job_review, queue, sessions};
+use crate::{job_branches, job_leases, job_review, queue, sessions};
 
 /// The jobs the process before left taken up as this one starts, before the routes stand.
 pub async fn take_up(ground: &Arc<Ground>, front: &Front) {
@@ -24,6 +24,10 @@ pub async fn take_up(ground: &Arc<Ground>, front: &Front) {
 
   if resumed > 0 {
     println!("agency: {resumed} jobs whose turn had not gone out launched again");
+  }
+
+  if let Some(sessions) = sessions::of_front(front) {
+    job_branches::take_up(ground, sessions).await;
   }
 
   if let Err(why) = work::reap_stale(ground).await {

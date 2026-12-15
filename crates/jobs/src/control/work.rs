@@ -1583,13 +1583,8 @@ pub async fn resume_launches<S: Sessions + 'static>(
 
     // A turn that went out and never came back left its run in the ledger open: it is closed as cut, and the
     // job's next turn opens its own.
-    if state == "running"
-      && let Some(run_id) = run_id.filter(|run| *run > 0)
-      && run_ledger::read(&ground.db, run_id)
-        .await
-        .is_ok_and(|held| held.is_some_and(|held| held.finished_at.is_none()))
-    {
-      closed(ground, run_id, agency_server::run_sweep::CUT, None, None).await;
+    if state == "running" {
+      cut(ground, run_id).await;
     }
 
     let carried = Carrying::of(id);
@@ -1631,6 +1626,39 @@ async fn run_open(db: &sea_orm::DatabaseConnection, run: Option<i64>) -> bool {
   }
 }
 
+/// The ledger run of a turn that never came back closed as cut, where it stands open.
+pub(crate) async fn cut(ground: &Ground, run: Option<i64>) {
+  if let Some(run) = run
+    && run_open(&ground.db, Some(run)).await
+  {
+    closed(ground, run, agency_server::run_sweep::CUT, None, None).await;
+  }
+}
+
+/// Whether the end of the turn that went out into `session` as `run_name`, with `ledger` as its run, is still to be
+/// had from that session, going there or ended unheard; an error where the session cannot be read.
+pub(crate) async fn turn_followed(
+  ground: &Ground,
+  sessions: &JobSessions,
+  id: i64,
+  session: &SessionId,
+  run_name: &str,
+  ledger: Option<i64>,
+) -> Result<bool, String> {
+  let going = match sessions.turn_going(session).await {
+    Ok(going) => going.is_some_and(|(_, run)| run == run_name),
+    Err(fault) if fault.kind == FaultKind::Unknown => false,
+    Err(fault) => return Err(fault.message),
+  };
+  let key = sessions::turn_key(id, &session.0);
+
+  Ok(
+    going
+      || (run_open(&ground.db, ledger).await
+        && agency_server::turn_keys::kept(&ground.db, &session.0, &key).await.is_some()),
+  )
+}
+
 // Where the pipeline stands apart and was started again under a job's turn, agency carries the turn on: it goes
 // in the job's session under the job's run name, or ended there while nothing here heard it. The job is then
 // carried again, waiting on that turn under the key it went out under, and its end written as a turn picked up
@@ -1649,21 +1677,13 @@ async fn reattached(ground: &Ground, id: i64) -> bool {
     return false;
   };
   let session = SessionId(session);
-  let going = match sessions.turn_going(&session).await {
-    Ok(going) => going.is_some_and(|(_, run)| run == run_name),
-    Err(fault) if fault.kind == FaultKind::Unknown => false,
-    Err(fault) => {
-      eprintln!("job {id}: left as it stands, its session not read: {}", fault.message);
+  match turn_followed(ground, &sessions, id, &session, &run_name, member["runId"].as_i64()).await {
+    Ok(true) => {}
+    Ok(false) => return false,
+    Err(why) => {
+      eprintln!("job {id}: left as it stands, its session not read: {why}");
       return true;
     }
-  };
-  let key = sessions::turn_key(id, &session.0);
-  let ended = !going
-    && run_open(&ground.db, member["runId"].as_i64()).await
-    && agency_server::turn_keys::kept(&ground.db, &session.0, &key).await.is_some();
-
-  if !going && !ended {
-    return false;
   }
 
   let carried = Carrying::of(id);
@@ -1858,6 +1878,30 @@ pub async fn job_turn_ended(ground: &Ground, id: i64, end: agent_session::TurnEn
       crate::job_review::carried_on(sessions.ground(), sessions, id, handed).await;
     });
   }
+}
+
+/// What the end of a branch's turn taken up from the process before comes to, its run closed with it: an error that
+/// sends the branch out again where agency let the turn go, or its road stopped answering for a while, as while
+/// agency's gateway restarts.
+pub(crate) async fn branch_turn_taken_up(
+  ground: &Ground,
+  ledger: i64,
+  end: agent_session::TurnEnd,
+) -> Result<Option<Ended>, String> {
+  let unserved = road::stopped_answering(&end, JOB_WORK_KEY).is_some_and(|stopped| {
+    matches!(
+      road::BlockKind::of_words(&stopped),
+      Some(road::BlockKind::Outage | road::BlockKind::RetryAfter { .. })
+    )
+  });
+
+  if let_go(&end) || unserved {
+    closed(ground, ledger, agency_server::run_sweep::CUT, None, turn_spent(&end)).await;
+
+    return Err(LET_GO.to_owned());
+  }
+
+  Ok(Some(ended_of(ground, ledger, end).await))
 }
 
 // A job's turn picked up across agency's restart that ended on its road unable to serve now — the connection
@@ -2425,7 +2469,7 @@ async fn noted(ground: &Ground, id: i64, outcome: &str, why: Option<&str>) {
   log.write(&ground.db, Line::note(text)).await;
 }
 
-type Ended = (String, Option<String>, Option<String>, Option<Spent>);
+pub(crate) type Ended = (String, Option<String>, Option<String>, Option<Spent>);
 
 // What a job's report says where its turn stopped on a tool call written as text.
 const TEXT_TOOL_CALL_REPORT: &str = "The turn stopped on a tool call written as text rather than made. The \

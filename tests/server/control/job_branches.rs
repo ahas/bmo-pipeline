@@ -3,18 +3,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use agency_jobs::job_branches::take_up;
 use agency_jobs::job_review::{carried_on, forget_said, reported, say_done};
-use agency_jobs::pipeline_graph::{Progress, install, steps};
+use agency_jobs::job_turn::heard;
+use agency_jobs::pipeline_graph::{Progress, install, stage_of, steps};
+use agency_server::job_listener::Moment;
 use agency_server::places::Ground;
-use agency_server::queue::{cancels, settings};
+use agency_server::queue::{cancels, settings, stops};
+use agency_server::run_ledger::{self, Opening};
 use agency_server::turn_marks;
 use agency_server::turn_marks::Mark;
+use agency_server::turn_pickup::{self, InFlight};
+use agent_session::TurnEnd;
 use policy::job_review::{Condition, Edge, Pipeline};
 use serde_json::{Value, json};
 
 use super::job_reviews::{call, checkout_of, front, ground_on_peers, running_at, seated};
 use crate::server::pipeline_graph::forked;
 use crate::support::grounds::{deepseek_balance, seeded_with, standalone};
+use crate::support::peers::Peers;
 use crate::support::rows::{seats_of_no_owner, taking_work};
 use crate::support::scratch::Scratch;
 use crate::support::stand_in::StandIn;
@@ -124,8 +131,19 @@ async fn forking(
   worker: &str,
   job: i64,
 ) -> Arc<Ground> {
+  forking_with_peers(scratch, home, pipeline, worker, job).await.0
+}
+
+// The same, with the stand-in of the job service that keeps the job's review entries.
+async fn forking_with_peers(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  pipeline: Pipeline,
+  worker: &str,
+  job: i64,
+) -> (Arc<Ground>, Peers) {
   standalone(&home.join("data"));
-  let (_peers, vars) = crate::support::peers::stand().await;
+  let (peers, vars) = crate::support::peers::stand().await;
   let ground = Arc::new(seeded_with(scratch.db(), home, &vars).await);
 
   deepseek_balance(&ground, 5.0).await;
@@ -149,7 +167,7 @@ async fn forking(
     )
     .await;
 
-  ground
+  (ground, peers)
 }
 
 // The job's first stage ended whole, and the branches it forked into sent out on `sessions`.
@@ -314,12 +332,17 @@ async fn two_branches_run_side_by_side_and_the_join_hands_both_reports_on() {
 
 // The fork graph with two more read-only branches, one more than a job holds seats for.
 fn wide() -> Pipeline {
+  widened("Wide fork test", &["review_c", "review_d"])
+}
+
+// The fork graph under `name` with a read-only branch more for each of `keys`.
+fn widened(name: &str, keys: &[&str]) -> Pipeline {
   let mut pipeline = forked();
   let like = pipeline.find("review_b").unwrap().clone();
 
-  pipeline.name = "Wide fork test".to_owned();
+  pipeline.name = name.to_owned();
 
-  for key in ["review_c", "review_d"] {
+  for &key in keys {
     let mut node = like.clone();
 
     node.key = key.to_owned();
@@ -573,4 +596,204 @@ async fn a_failed_branch_sent_back_goes_past_the_join_with_every_report() {
     .await;
 
   assert_eq!(carried, 1, "the implementation is handed every branch's report");
+}
+
+// The row of the job forked into `pipeline` as a process that went away left it, with its nodes as `nodes` says.
+async fn left_forked(scratch: &Scratch, pipeline: &Pipeline, job: i64, at: &str, nodes: Value) {
+  let count = steps(pipeline, &[]).len();
+  let nodes = json!({ "pipeline": pipeline.name, "version": pipeline.version, "nodes": nodes });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'reviewing', "review_waits" = 'branches', "review_turn" = NULL,
+           "review_stage" = $2, "review_nodes" = $3, "report" = 'Investigated: the finding.',
+           "review_finding" = 'Investigated: the finding.'
+         WHERE "id" = $1"#,
+      vec![job.into(), stage_of(pipeline, at, count).into(), nodes.to_string().into()],
+    )
+    .await;
+}
+
+// A node as a job's row keeps it, its turn out in `session` where one is named.
+fn left(state: &str, job: i64, key: &str, session: Option<&str>, ledger: Option<i64>) -> Value {
+  let run = session.map(|_| format!("job-{job}-branch-{key}"));
+
+  json!({ "state": state, "part": i64::from(state != "waiting"), "loops": 0, "session": session,
+    "run": run, "ledger": ledger })
+}
+
+// The report of the node `key` kept on the job's item, as its turn's end wrote it.
+fn kept_report(peers: &Peers, pipeline: &Pipeline, job: i64, key: &str, words: &str) {
+  let stage = stage_of(pipeline, key, steps(pipeline, &[]).len());
+  let entry = json!({ "ref": format!("job:{job}"), "kind": "report", "stage": stage, "body": words });
+
+  peers.lock().unwrap().reviews.entry(job + 40).or_default().push(entry);
+}
+
+// The end of the turn of the branch `key` as agency's pickup hands it, its step said done.
+async fn picked_up(ground: &Ground, job: i64, key: &str, words: &str) {
+  say_done(ground, job, Some(key), vec![], vec![], None).await.unwrap();
+
+  let end = TurnEnd::answered(format!("job-{job}-branch-{key}"), words);
+  let moment = Moment::PickedUpEnded {
+    worked: None,
+    end: Box::new(end),
+    prefix: None,
+  };
+
+  heard(ground, job, moment).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_branch_is_taken_up_by_itself_after_a_restart() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let pipeline = widened("Restart fork test", &["review_c", "review_d", "review_e"]);
+  let (ground, peers) = forking_with_peers(&scratch, home.path(), pipeline.clone(), "worker-rs", 87).await;
+  let sessions = StandIn::holding();
+  let opening = Opening {
+    agent: "worker-rs".to_owned(),
+    kind: agency_server::run_log::AgentKind::Checkout,
+    chat_id: None,
+    work_unit: "job-87".to_owned(),
+    depth: 0,
+    cap_ms: None,
+    started_at: agency_server::now_ms(),
+    started_by: None,
+    search_id: None,
+    round: None,
+    message_id: None,
+    title: None,
+    stage: None,
+    carried: false,
+  };
+  let ledger = run_ledger::open(&ground.db, &opening).await.unwrap();
+
+  // A had ended; B's turn goes on; C's ended while nothing heard it; agency let D's go; E had not gone out.
+  let nodes = json!({
+    "investigation": left("done", 87, "investigation", None, None),
+    "review_a": left("done", 87, "review_a", None, None),
+    "review_b": left("running", 87, "review_b", Some("before-b"), None),
+    "review_c": left("running", 87, "review_c", Some("before-c"), None),
+    "review_d": left("running", 87, "review_d", Some("before-d"), Some(ledger)),
+    "review_e": left("running", 87, "review_e", None, None),
+    "join": left("running", 87, "join", None, None),
+  });
+
+  left_forked(&scratch, &pipeline, 87, "join", nodes).await;
+  kept_report(&peers, &pipeline, 87, "review_a", "A found nothing wrong.");
+  turn_pickup::keep(
+    &ground.db,
+    &InFlight {
+      session: "before-b".to_owned(),
+      turn: 1,
+      run: "job-87-branch-review_b".to_owned(),
+      key: None,
+      agent: "worker-rs".to_owned(),
+      chat_id: None,
+      ledger: None,
+      job: Some(87),
+      seat: None,
+      started_at: agency_server::now_ms(),
+    },
+  )
+  .await;
+  picked_up(&ground, 87, "review_c", "C read it.").await;
+  take_up(&ground, sessions.clone()).await;
+
+  let mut runs: Vec<String> = sent(&sessions, 2).await.into_iter().map(|(run, _)| run).collect();
+
+  runs.sort_unstable();
+  assert_eq!(runs, ["job-87-branch-review_d", "job-87-branch-review_e"]);
+  done(&scratch, 87, "review_c").await;
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "runs" WHERE "id" = $1 AND "finished_at" IS NOT NULL"#,
+        vec![ledger.into()],
+      )
+      .await,
+    1,
+    "the run of the turn agency let go is closed"
+  );
+
+  finish(&ground, &sessions, 87, "review_d", "D read it.").await;
+  done(&scratch, 87, "review_d").await;
+  finish(&ground, &sessions, 87, "review_e", "E read it.").await;
+  done(&scratch, 87, "review_e").await;
+
+  let at = row(&scratch, 87).await;
+
+  assert_eq!(
+    [&at["waits"], &at["nodes"]["review_b"]["session"], &at["nodes"]["join"]["state"]],
+    [&json!("branches"), &json!("before-b"), &json!("running")],
+    "{at}"
+  );
+  assert_eq!(sessions.runs().len(), 2, "the turn that goes on is waited for, not sent again");
+
+  picked_up(&ground, 87, "review_b", "B read it all.").await;
+
+  let turns = sent(&sessions, 3).await;
+  let (run, words) = &turns[2];
+
+  assert_eq!(run, "job-87");
+
+  for report in ["A found nothing wrong.", "B read it all.", "C read it.", "D read it.", "E read it."] {
+    assert!(words.contains(report), "{report} is not handed on: {words}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_hands_on_a_join_left_behind_and_carries_a_stop_through() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers) = forking_with_peers(&scratch, home.path(), forked(), "worker-jl", 88).await;
+  let sessions = StandIn::holding();
+
+  // Every branch of job 88 ended and its join was not handed on.
+  let nodes = json!({
+    "investigation": left("done", 88, "investigation", None, None),
+    "review_a": left("done", 88, "review_a", None, None),
+    "review_b": left("done", 88, "review_b", None, None),
+    "join": left("done", 88, "join", None, None),
+    "implementation": left("running", 88, "implementation", None, None),
+  });
+
+  left_forked(&scratch, &forked(), 88, "implementation", nodes).await;
+  kept_report(&peers, &forked(), 88, "review_a", "A found nothing wrong.");
+  kept_report(&peers, &forked(), 88, "review_b", "B read it all.");
+
+  // Job 89 was asked to stop with its branches under way.
+  let stages = steps(&forked(), &[]);
+  let words: Vec<&str> = stages.iter().map(String::as_str).collect();
+
+  running_at(&scratch, "worker-st", 89, 129, &words, 1).await;
+
+  let nodes = json!({
+    "investigation": left("done", 89, "investigation", None, None),
+    "review_a": left("running", 89, "review_a", None, None),
+    "review_b": left("running", 89, "review_b", None, None),
+    "join": left("running", 89, "join", None, None),
+  });
+
+  left_forked(&scratch, &forked(), 89, "join", nodes).await;
+  stops::mark_job_stopped(&ground.db, 89, "The owner stops it.").await.unwrap();
+  take_up(&ground, sessions.clone()).await;
+
+  let turns = sent(&sessions, 1).await;
+  let (run, words) = &turns[0];
+
+  assert_eq!(run, "job-88");
+  assert!(words.contains("A found nothing wrong.") && words.contains("B read it all."), "{words}");
+
+  for _ in 0..600 {
+    if row(&scratch, 89).await["state"] == "stopped" {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  assert_eq!(row(&scratch, 89).await["state"], "stopped");
+  assert_eq!(sessions.runs().len(), 1, "a stopped job sends no branch out");
 }

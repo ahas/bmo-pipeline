@@ -464,7 +464,7 @@ pub fn branches_of<'a>(pipeline: &'a Pipeline, key: &str) -> Vec<&'a Node> {
 pub fn under_way<'a>(pipeline: &'a Pipeline, progress: &Progress) -> Vec<&'a Node> {
   line(pipeline)
     .into_iter()
-    .filter(|node| node.kind != NodeKind::Join)
+    .filter(|node| node.kind != NodeKind::Join && join_of(pipeline, &node.key).is_some())
     .filter(|node| progress.nodes.get(&node.key).is_some_and(|at| at.state == State::Running))
     .collect()
 }
