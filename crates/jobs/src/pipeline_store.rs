@@ -224,6 +224,144 @@ pub async fn current(db: &DatabaseConnection, name: &str) -> Result<Option<Pipel
   read(name, version, parsed(&text, name, version)?).map(Some)
 }
 
+/// One version a pipeline was written as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+  pub version: i64,
+  pub written_by: String,
+  /// Epoch milliseconds.
+  pub written_at: i64,
+}
+
+/// A pipeline that is not removed: its name and its latest version's writing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+  pub name: String,
+  pub latest: Written,
+}
+
+/// The pipelines that are not removed, by name.
+pub async fn standing(db: &DatabaseConnection) -> Result<Vec<Standing>, Failure> {
+  let rows = all(
+    db,
+    r#"SELECT p."name", p."version", v."written_by", v."written_at" FROM "pipelines" p
+       JOIN "pipeline_versions" v ON v."name" = p."name" AND v."version" = p."version"
+       WHERE p."removed_at" IS NULL ORDER BY p."name""#,
+    vec![],
+  )
+  .await?;
+
+  rows
+    .iter()
+    .map(|row| {
+      Ok(Standing {
+        name: row.try_get("", "name")?,
+        latest: Written {
+          version: row.try_get("", "version")?,
+          written_by: row.try_get("", "written_by")?,
+          written_at: row.try_get("", "written_at")?,
+        },
+      })
+    })
+    .collect()
+}
+
+/// Every version written under `name`, removed ones too, oldest first.
+pub async fn written(db: &DatabaseConnection, name: &str) -> Result<Vec<Written>, Failure> {
+  let rows = all(
+    db,
+    r#"SELECT "version", "written_by", "written_at" FROM "pipeline_versions" WHERE "name" = $1
+       ORDER BY "version""#,
+    vec![name.into()],
+  )
+  .await?;
+
+  rows
+    .iter()
+    .map(|row| {
+      Ok(Written {
+        version: row.try_get("", "version")?,
+        written_by: row.try_get("", "written_by")?,
+        written_at: row.try_get("", "written_at")?,
+      })
+    })
+    .collect()
+}
+
+/// The version `version` of the pipeline `name`, the latest where none is named; none where the pipeline is
+/// removed, never written, or has no such version.
+pub async fn version_of(
+  db: &DatabaseConnection,
+  name: &str,
+  version: Option<i64>,
+) -> Result<Option<Pipeline>, Failure> {
+  let Some(latest) = current(db, name).await? else {
+    return Ok(None);
+  };
+
+  match version {
+    None => Ok(Some(latest)),
+    Some(version) if version == latest.version => Ok(Some(latest)),
+    Some(version) => {
+      let Some(row) = one(
+        db,
+        r#"SELECT "definition"::text AS "definition" FROM "pipeline_versions"
+           WHERE "name" = $1 AND "version" = $2"#,
+        vec![name.into(), version.into()],
+      )
+      .await?
+      else {
+        return Ok(None);
+      };
+      let text: String = row.try_get("", "definition")?;
+
+      read(name, version, parsed(&text, name, version)?).map(Some)
+    }
+  }
+}
+
+/// Whether a job that has not ended runs on the pipeline `name`, on any of its versions.
+pub async fn in_use(db: &DatabaseConnection, name: &str) -> Result<bool, Failure> {
+  let row = one(
+    db,
+    r#"SELECT EXISTS (
+         SELECT 1 FROM "jobs"
+         WHERE "state" IN ('starting', 'running', 'reviewing') AND "review_nodes" LIKE '{%'
+           AND "review_nodes"::jsonb ->> 'pipeline' = $1
+       ) AS "used""#,
+    vec![name.into()],
+  )
+  .await?;
+
+  Ok(row.map(|row| row.try_get::<bool>("", "used")).transpose()?.unwrap_or(false))
+}
+
+/// Marks the pipeline `name` removed, keeping its versions, and takes it off where a job reads the pipeline its name
+/// stands for. Whether the pipeline stood to be removed.
+pub async fn remove(db: &DatabaseConnection, name: &str) -> Result<bool, Failure> {
+  let held = db.begin().await?;
+
+  lock(&held, name).await?;
+
+  let marked = run(
+    &held,
+    r#"UPDATE "pipelines" SET "removed_at" = $2 WHERE "name" = $1 AND "removed_at" IS NULL"#,
+    vec![name.into(), agency_server::now_ms().into()],
+  )
+  .await?;
+
+  held.commit().await?;
+
+  Ok(marked > 0)
+}
+
+/// Names `name` as the pipeline a job runs where its item names none.
+pub async fn set_default(db: &DatabaseConnection, name: &str) -> Result<(), Failure> {
+  agency_server::queue::settings::set(db, DEFAULT_SETTING, name)
+    .await
+    .map_err(|why| Failure::Store(why.detail))
+}
+
 /// Stands every version the store holds where a job reads its graph from, the pipelines not removed as the ones
 /// their names stand for. A version that cannot be run is left out and named in the answer.
 pub async fn load_all(db: &DatabaseConnection) -> Result<Vec<String>, Failure> {

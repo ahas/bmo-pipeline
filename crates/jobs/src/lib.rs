@@ -39,6 +39,7 @@ pub mod control {
   pub mod job_moves;
   pub mod job_stops;
   pub mod loans;
+  pub mod pipelines;
   pub mod preamble;
   pub mod run_ground_routes;
   pub mod support_growth;
