@@ -9,13 +9,21 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
+use harness_providers::Machine;
 use serde_json::{Value, json};
 
 use agency_jobs::control::work::{REAPED, RESUMED};
+use agency_jobs::pipeline_graph::{Progress, steps};
+use agency_server::Service;
+use agency_server::config::Config;
+use agency_server::places::Ground;
 
+use super::job_branches::{sent, tooling};
+use crate::server::pipeline_graph::with_tool_and_instruction;
 use crate::support::grounds::{OrderEntry, set_provider_order, signed_in};
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
+use crate::support::stand_in::StandIn;
 use crate::support::standing;
 
 const TOKEN: &str = "secret";
@@ -332,4 +340,45 @@ async fn a_job_waiting_for_a_road_then_its_slot_is_launched_again_by_each_proces
     (left[0].0.clone(), "released".to_owned()),
     "the job went out through that request"
   );
+}
+
+// A job that stood at a tool node's stage when its process ended is carried on by the next process, which calls the
+// tool again and hands its result to the stage after it: the stage had no turn to carry on. The next process is
+// a ground of its own over the same store and machine, which finds the tool host by the variables of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_calls_the_tool_of_the_stage_the_job_stood_at_again() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let mut pipeline = with_tool_and_instruction();
+
+  pipeline.name = "Tool restart test".to_owned();
+
+  let (killed, _peers, host) = tooling(&scratch, home.path(), pipeline.clone(), "worker-tr", 106).await;
+  let nodes = Progress::from_stage(&pipeline, Some(2), steps(&pipeline, &[]).len()).unwrap();
+
+  super::job_reviews::seated(&scratch, 106).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = 2, "review_nodes" = $2, "turn_words" = 'The words the stage went out on.'
+         WHERE "id" = $1"#,
+      vec![106.into(), serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+
+  let machine: Machine = killed.machine();
+
+  drop(killed);
+
+  let service = Service::new(scratch.db().clone(), Config::read(|_| None).unwrap());
+  let next = std::sync::Arc::new(Ground::new(&service, &machine, None));
+  let sessions = StandIn::holding();
+
+  assert!(host.lock().unwrap().called.is_empty(), "the killed process had not called the tool");
+  assert_eq!(agency_jobs::control::work::resume_launches(&next, Some(sessions.clone())).await, 1);
+
+  let turns = sent(&sessions, 1).await;
+
+  assert_eq!(turns[0].0, "job-106");
+  assert!(turns[0].1.contains("formatted 3 files"), "{}", turns[0].1);
+  assert_eq!(host.lock().unwrap().called.len(), 1, "the tool was called once, by the launch");
 }

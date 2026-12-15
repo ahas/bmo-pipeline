@@ -2681,6 +2681,36 @@ async fn a_report_ending_at_a_review_node_stands_the_job_at_its_check() {
   );
 }
 
+// A part reworked after a rejection, whose report comes back to the review node, stands at the review in round 1:
+// the round the rework ran in is the implementation's, not the review's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reworked_part_reaches_its_review_node_in_the_first_round() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers.lock().unwrap().items.insert(179, item(179, "leased", json!({ "roomId": -5 })));
+  interleaved_at(&scratch, "worker-rv9", 79, 179, 2, 1).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_round" = 2, "rejections" = 1 WHERE "id" = 79"#, vec![])
+    .await;
+  said_done(&ground, 79, &[]).await;
+  agency_jobs::job_review::reported(&ground, 79, "The road in is mended.", None, true).await;
+
+  let member = read(port, 79).await;
+
+  assert_eq!(
+    (&member["review"]["stage"], &member["review"]["round"], &member["review"]["rejections"]),
+    (&json!(3), &json!(1), &json!(1)),
+    "{member}"
+  );
+  assert_eq!(
+    last_order(&peers).as_deref(),
+    Some("Job#179 review: job 79, stage 3/6, round 1, check promises")
+  );
+}
+
 // A report that said nothing and left files outside a commit still ends at the review node, the review told what
 // was found with it.
 #[tokio::test(flavor = "multi_thread")]

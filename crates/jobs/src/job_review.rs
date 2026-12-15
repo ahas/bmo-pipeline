@@ -2644,6 +2644,7 @@ pub async fn reported(
 
         standing.found = found;
         standing.stage = Some(next);
+        standing.round = 1;
         standing.stages = stages;
         standing.nodes = Some(nodes);
         review = Some(left);
@@ -2726,7 +2727,7 @@ pub async fn reported(
       r#"UPDATE "jobs" SET "state" = 'reviewing', "review_turn" = NULL, "review_check" = $1,
            "review_words" = $2, "report" = $3, "review_told" = $11,
            "review_stages" = COALESCE($12, "review_stages"), "review_stage" = COALESCE($13, "review_stage"),
-           "review_nodes" = COALESCE($14, "review_nodes"),
+           "review_nodes" = COALESCE($14, "review_nodes"), "review_round" = COALESCE($15, "review_round"),
            {WAIT_BEGINS}, {SPENT_ADDED}
          WHERE "id" = $6 AND "state" IN ('starting', 'running')"#
     ),
@@ -2748,6 +2749,7 @@ pub async fn reported(
         .into(),
       review.as_ref().and(standing.stage).into(),
       review.as_ref().and_then(|_| standing.kept_nodes()).into(),
+      review.as_ref().map(|_| standing.round).into(),
     ],
   )
   .await;

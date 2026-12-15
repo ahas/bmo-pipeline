@@ -199,7 +199,7 @@ async fn forked_out(ground: &Arc<Ground>, sessions: &Arc<StandIn>, job: i64) {
 }
 
 // The runs of the turns handed, once `count` of them went out.
-async fn sent(sessions: &StandIn, count: usize) -> Vec<(String, String)> {
+pub(super) async fn sent(sessions: &StandIn, count: usize) -> Vec<(String, String)> {
   for _ in 0..600 {
     if sessions.runs().len() >= count {
       return sessions.runs();
@@ -873,7 +873,7 @@ async fn a_restart_hands_on_a_join_left_behind_and_carries_a_stop_through() {
 }
 
 // A job on `worker` at the first stage of `pipeline`, whose ground reaches a tool host standing under `home`.
-async fn tooling(
+pub(super) async fn tooling(
   scratch: &Scratch,
   home: &std::path::Path,
   pipeline: Pipeline,
@@ -1085,35 +1085,4 @@ async fn a_tool_node_of_a_fork_whose_tool_failed_fails_its_branch() {
       == 1,
     "{at}"
   );
-}
-
-// A job restarted at a tool node's stage calls its tool again: the stage had no turn to carry on.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restart_calls_the_tool_of_the_stage_the_job_stood_at_again() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let mut pipeline = with_tool_and_instruction();
-
-  pipeline.name = "Tool restart test".to_owned();
-
-  let (ground, _peers, host) = tooling(&scratch, home.path(), pipeline.clone(), "worker-tr", 106).await;
-  let sessions = StandIn::holding();
-  let nodes = Progress::from_stage(&pipeline, Some(2), steps(&pipeline, &[]).len()).unwrap();
-
-  seated(&scratch, 106).await;
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_stage" = 2, "review_nodes" = $2, "turn_words" = 'The words the stage went out on.'
-         WHERE "id" = $1"#,
-      vec![106.into(), serde_json::to_string(&nodes).unwrap().into()],
-    )
-    .await;
-
-  assert_eq!(agency_jobs::control::work::resume_launches(&ground, Some(sessions.clone())).await, 1);
-
-  let turns = sent(&sessions, 1).await;
-
-  assert_eq!(turns[0].0, "job-106");
-  assert!(turns[0].1.contains("formatted 3 files"), "{}", turns[0].1);
-  assert_eq!(host.lock().unwrap().called.len(), 1, "the tool was called once, by the launch");
 }
