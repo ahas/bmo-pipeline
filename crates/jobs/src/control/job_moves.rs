@@ -6,7 +6,7 @@
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::{JobMoveAsk, JobMoved};
-use policy::job_review::JOB_REVIEW;
+use policy::job_review::Pipeline;
 use store::{one, run};
 
 use crate::agency::RunStops;
@@ -73,10 +73,10 @@ fn said(text: Option<&str>) -> Option<&str> {
 }
 
 // The stage numbers a plan of `stages` steps holds for `key`, counted from 1 (docs/job-review.md, 「Parts」).
-fn numbers_of(key: &str, stages: i64) -> impl Iterator<Item = i64> + '_ {
+fn numbers_of<'a>(pipeline: &'a Pipeline, key: &'a str, stages: i64) -> impl Iterator<Item = i64> + 'a {
   let count = usize::try_from(stages).unwrap_or_default();
 
-  (1..=stages).filter(move |number| crate::job_review::stage_key(*number, count) == Some(key))
+  (1..=stages).filter(move |number| crate::job_review::stage_key(pipeline, *number, count) == Some(key))
 }
 
 async fn moved(
@@ -89,7 +89,7 @@ async fn moved(
   let Some(row) = one(
     &ground.db,
     r#"SELECT "item_id", "lease_id", "state", "review_stage", "review_stages", "stage_seats", "worker_name",
-         "item_agent"
+         "item_agent", "review_nodes"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
@@ -113,7 +113,9 @@ async fn moved(
   let kept: Option<String> = row.try_get("", "stage_seats")?;
   let worker: String = row.try_get("", "worker_name")?;
   let agent_held: Option<String> = row.try_get("", "item_agent")?;
-  let keys: Vec<&str> = JOB_REVIEW.pipeline.node.iter().map(|node| node.key.as_str()).collect();
+  let pipeline = crate::job_review::pipeline_kept(row.try_get("", "review_nodes")?)
+    .map_err(|why| Refused::failed(format!("job {id}: {why}")))?;
+  let keys: Vec<&str> = pipeline.node.iter().map(|node| node.key.as_str()).collect();
   // A job whose plan is not opened yet stands at its first stage; one at its final report stands at none.
   let total = i64::try_from(plan.len().max(keys.len())).unwrap_or_default();
   let at_report = under.is_none() && !plan.is_empty();
@@ -125,16 +127,16 @@ async fn moved(
         keys.join(", ")
       ))
     })?,
-    None => crate::job_review::stage_key(current, usize::try_from(total).unwrap_or_default())
+    None => crate::job_review::stage_key(&pipeline, current, usize::try_from(total).unwrap_or_default())
       .filter(|_| !at_report)
       .ok_or_else(|| stage_passed(id, "the stage under way"))?,
   };
 
-  if at_report || numbers_of(key, total).all(|number| number < current) {
+  if at_report || numbers_of(&pipeline, key, total).all(|number| number < current) {
     return Err(stage_passed(id, key));
   }
 
-  let role = JOB_REVIEW.pipeline.find(key).map(|node| node.agent.clone()).unwrap_or_default();
+  let role = pipeline.find(key).map(|node| node.agent.clone()).unwrap_or_default();
   let Some(mut config) = StageSeats::read(id, kept.as_deref())
     .map_err(|why| Refused::new(StatusCode::CONFLICT, why).with_code("no-seats"))?
   else {
@@ -167,7 +169,9 @@ async fn moved(
 
   let labels = [(stage_agent_label(key), named.0.clone()), (stage_model_label(key), named.1.clone())];
 
-  crate::job_leases::move_stage_labels(ground.vars(), id, item, lease, agent_held.as_deref(), &labels)
+  let held = agent_held.as_deref();
+
+  crate::job_leases::move_stage_labels(ground.vars(), id, item, lease, held, &pipeline, &labels)
     .await
     .map_err(|why| {
       Refused::new(
@@ -197,7 +201,8 @@ async fn moved(
   // The stage under way goes on at its new seat now: the turn carrying it is asked to end with its handoff, and the
   // same stage is handed back from it (docs/job-review.md, 「A stage moved to another seat」).
   let under_way = !at_report
-    && crate::job_review::stage_key(current, usize::try_from(total).unwrap_or_default()) == Some(key);
+    && crate::job_review::stage_key(&pipeline, current, usize::try_from(total).unwrap_or_default())
+      == Some(key);
   let asked = under_way
     && crate::control::work::move_turn(
       ground,

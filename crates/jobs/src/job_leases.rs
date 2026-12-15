@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use policy::job_leases::JOB_LEASES;
+use policy::job_review::Pipeline;
 use reqwest::StatusCode;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
@@ -33,13 +34,13 @@ const LAUNCH_FIELDS: [&str; 2] = ["assigneeName", "scope"];
 
 /// What of its item a running job's lease holds fixed (docs/repositories.md, 「An agent an item names」): the labels
 /// and fields its launch read, with the job and the agent it runs on as the job service's reason for a refusal.
-pub fn launch_frozen(job: i64, agent: Option<&str>) -> Value {
-  launch_frozen_without(job, agent, &[])
+pub fn launch_frozen(job: i64, agent: Option<&str>, pipeline: &Pipeline) -> Value {
+  launch_frozen_without(job, agent, pipeline, &[])
 }
 
 // The same, the label keys in `loosened` left out: the keys a move of a stage's seat writes while the lease lets
 // them go.
-fn launch_frozen_without(job: i64, agent: Option<&str>, loosened: &[String]) -> Value {
+fn launch_frozen_without(job: i64, agent: Option<&str>, pipeline: &Pipeline, loosened: &[String]) -> Value {
   let runs_on =
     agent.map_or_else(|| "the agent its first stage took".to_owned(), |agent| format!("the agent {agent}"));
   let mut labels: Vec<String> = [AGENT_LABEL, ROLE_LABEL, MODEL_LABEL, REPOSITORIES_LABEL]
@@ -49,7 +50,7 @@ fn launch_frozen_without(job: i64, agent: Option<&str>, loosened: &[String]) -> 
 
   // Every stage's labels are what the launch read, so a change of one reaches the item's next launch
   // (docs/repositories.md, 「An agent an item names」).
-  for node in &policy::job_review::JOB_REVIEW.pipeline.node {
+  for node in &pipeline.node {
     labels.push(agency_server::repositories::stage_agent_label(&node.key));
     labels.push(agency_server::repositories::stage_model_label(&node.key));
   }
@@ -76,6 +77,7 @@ pub async fn move_stage_labels(
   item: i64,
   lease: i64,
   agent: Option<&str>,
+  pipeline: &Pipeline,
   labels: &[(String, Option<String>)],
 ) -> Result<bool, String> {
   let Some(found) = JobService::of(vars) else {
@@ -86,13 +88,13 @@ pub async fn move_stage_labels(
   let merge: Vec<(&str, Option<&str>)> =
     labels.iter().map(|(key, value)| (key.as_str(), value.as_deref())).collect();
 
-  service.renew(lease, &launch_frozen_without(job, agent, &loosened)).await?;
+  service.renew(lease, &launch_frozen_without(job, agent, pipeline, &loosened)).await?;
 
   let written = found.merge_labels(&[item], &merge).await;
 
   // The hold is put back whether the write was made or not; a lease that could not be asked is held again by the
   // next pass, which renews every running job's lease with what its launch read.
-  if let Err(why) = service.renew(lease, &launch_frozen(job, agent)).await {
+  if let Err(why) = service.renew(lease, &launch_frozen(job, agent, pipeline)).await {
     eprintln!("job {job}: its launch's labels were not held fixed again on lease {lease}: {why}");
   }
 
@@ -101,13 +103,19 @@ pub async fn move_stage_labels(
 
 /// A launched job's lease set to hold fixed what its launch read, at once rather than at the next pass. A lease the
 /// job service could not be asked to hold is said in the log, and the next pass asks again.
-pub async fn hold_launch(vars: &BTreeMap<String, String>, job: i64, lease: i64, agent: Option<&str>) {
+pub async fn hold_launch(
+  vars: &BTreeMap<String, String>,
+  job: i64,
+  lease: i64,
+  agent: Option<&str>,
+  pipeline: &Pipeline,
+) {
   let Some(jobs) = JobService::of(vars) else {
     return;
   };
   let service = Service { jobs: &jobs };
 
-  match service.renew(lease, &launch_frozen(job, agent)).await {
+  match service.renew(lease, &launch_frozen(job, agent, pipeline)).await {
     Ok(true) => {}
     Ok(false) => eprintln!("job {job}: its lease {lease} was gone as its launch was held fixed"),
     Err(why) => eprintln!("job {job}: what its launch read was not held fixed on lease {lease}: {why}"),
@@ -148,7 +156,8 @@ pub async fn pass(
   };
   let rows = all(
     db,
-    r#"SELECT "id", "item_id", "lease_id", "holder_name", "worker_name", "state", "item_agent" FROM "jobs"
+    r#"SELECT "id", "item_id", "lease_id", "holder_name", "worker_name", "state", "item_agent", "review_nodes"
+       FROM "jobs"
        WHERE "state" IN ('starting', 'running', 'reviewing') OR ("state" = 'ended' AND "lease_kept") ORDER BY "id""#,
     vec![],
   )
@@ -214,7 +223,16 @@ pub async fn pass(
 
     running.insert(id);
 
-    let frozen = launch_frozen(id, agent.as_deref());
+    let pipeline = row
+      .try_get("", "review_nodes")
+      .map_err(|why| why.to_string())
+      .and_then(crate::job_review::pipeline_kept)
+      .unwrap_or_else(|why| {
+        eprintln!("job {id}: its lease holds the labels of the policy's pipeline: {why}");
+
+        crate::pipeline_graph::of(None)
+      });
+    let frozen = launch_frozen(id, agent.as_deref(), &pipeline);
     let done = match service.renew(lease, &frozen).await {
       Ok(true) => Kept::Renewed,
       Ok(false) => match service.take(item, &holder, &frozen).await {

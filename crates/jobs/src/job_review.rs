@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::{JobReviewAsk, JobReviewed, JobState, ReviewPosition};
 use policy::fill_marks;
-use policy::job_review::{Examiner, JOB_REVIEW};
+use policy::job_review::{Examiner, JOB_REVIEW, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ use crate::control::work::{SPENT_ADDED, carry_review_turn, job, publish, written
 use crate::job_review_moves as moves;
 use crate::pipeline_graph::{self, Next, Outcome, Progress};
 use crate::sessions::{self, JobSessions};
+use agency_server::Refusal;
 use agency_server::control::{Call, Refused, Route, answer};
 use agency_server::outbox;
 use agency_server::outbox::instruction;
@@ -41,6 +42,9 @@ const WORK: &str = "work";
 /// What a review under way waits on before its next turn goes out: the close turn whose permission is yet to be
 /// written or handed over, or the stage that works on the live system whose item is yet to go live.
 const WAIT_CLOSE: &str = "close";
+
+/// What a review waits on while the branches of its job's fork run.
+pub const WAIT_BRANCHES: &str = "branches";
 
 /// The writing that stamps where a review's present wait begins (docs/job-review.md, 「The checks」): the moment
 /// the check came due, the turn became owed, or the owner's question was put, with the clocks of the wait before it
@@ -110,9 +114,14 @@ struct Standing {
 }
 
 impl Standing {
+  // The pipeline the job runs.
+  fn pipeline(&self) -> Arc<Pipeline> {
+    pipeline_graph::of(self.nodes.as_ref())
+  }
+
   // Where the job's nodes stand in a plan of `count` stages; none for a job that keeps no plan.
   fn nodes_in(&self, count: usize) -> Option<Progress> {
-    Progress::of_row(&JOB_REVIEW.pipeline, self.nodes.clone(), self.stage, count)
+    Progress::of_row(&self.pipeline(), self.nodes.clone(), self.stage, count)
   }
 
   // What `review_nodes` is written with beside the stage and the plan this standing holds.
@@ -123,6 +132,13 @@ impl Standing {
 
 fn written_nodes(nodes: &Progress) -> String {
   serde_json::to_string(nodes).unwrap_or_default()
+}
+
+/// The pipeline a job runs, as the `review_nodes` its row keeps name it; an error where that column cannot be read.
+pub fn pipeline_kept(review_nodes: Option<String>) -> Result<Arc<Pipeline>, String> {
+  let nodes: Option<Progress> = kept(review_nodes, "review_nodes")?;
+
+  Ok(pipeline_graph::of(nodes.as_ref()))
 }
 
 const STANDING: &str = r#"SELECT "item_id", "worker_name", "state", "review_stages", "review_stage",
@@ -197,15 +213,15 @@ pub struct TakenSeat {
 /// Every stage's taken seat by its number, counted from 1; a stage the job never reached holds no row.
 pub type TakenSeats = BTreeMap<i64, TakenSeat>;
 
-// The role the policy names for a stage of the plan, which the stage runs as where nothing names it another.
-fn role_of(key: &str) -> Option<String> {
-  JOB_REVIEW.pipeline.find(key).map(|node| node.agent.clone())
+// The role the pipeline names for a stage of the plan, which the stage runs as where nothing names it another.
+fn role_of(pipeline: &Pipeline, key: &str) -> Option<String> {
+  pipeline.find(key).map(|node| node.agent.clone())
 }
 
 // Each stage of the plan as a read of the job answers it, in the plan's own order: what its turn runs as, and
 // what it took as its seat once its turn opened. The array is as long as the plan, so a stage the job has not
 // reached is answered too, with its role alone and `taken` false (docs/api.md, 「assignments and jobs」).
-fn stage_seats(stages: &[String], parts: &[String], taken: &TakenSeats) -> Vec<Value> {
+fn stage_seats(pipeline: &Pipeline, stages: &[String], parts: &[String], taken: &TakenSeats) -> Vec<Value> {
   // The parts are named only where the plan runs them: a job of n parts runs the investigation, an implementation
   // for each part and one verification, and the fixed plan of three stages where it runs none
   // (docs/job-review.md, 「Parts」).
@@ -223,12 +239,12 @@ fn stage_seats(stages: &[String], parts: &[String], taken: &TakenSeats) -> Vec<V
   (1..=i64::try_from(stages.len()).unwrap_or_default())
     .map(|number| {
       let seat = taken.get(&number);
-      let key = stage_key(number, stages.len()).unwrap_or_default();
+      let key = stage_key(pipeline, number, stages.len()).unwrap_or_default();
       let part = part_of(number);
 
       json!({
         "key": key,
-        "role": seat.and_then(|seat| seat.role.clone()).or_else(|| role_of(key)),
+        "role": seat.and_then(|seat| seat.role.clone()).or_else(|| role_of(pipeline, key)),
         "agent": seat.and_then(|seat| seat.agent.clone()),
         "provider": seat.and_then(|seat| seat.provider.clone()),
         "model": seat.and_then(|seat| seat.model.clone()),
@@ -249,6 +265,7 @@ pub fn value(row: &sea_orm::QueryResult) -> Result<Value, sea_orm::DbErr> {
   let parts: Vec<String> =
     kept(row.try_get::<Option<String>>("", "review_parts")?, "review_parts").map_err(fault)?;
   let stage = row.try_get::<Option<i64>>("", "review_stage")?;
+  let pipeline = pipeline_kept(row.try_get("", "review_nodes")?).map_err(fault)?;
   let mut taken: TakenSeats =
     kept(row.try_get::<Option<String>>("", "stage_taken")?, "stage_taken").map_err(fault)?;
 
@@ -268,7 +285,7 @@ pub fn value(row: &sea_orm::QueryResult) -> Result<Value, sea_orm::DbErr> {
 
   Ok(json!({
     "stages": stages,
-    "stageSeats": stage_seats(&stages, &parts, &taken),
+    "stageSeats": stage_seats(&pipeline, &stages, &parts, &taken),
     "stage": stage,
     "round": row.try_get::<i64>("", "review_round")?,
     "check": row.try_get::<Option<String>>("", "review_check")?,
@@ -281,8 +298,8 @@ pub fn value(row: &sea_orm::QueryResult) -> Result<Value, sea_orm::DbErr> {
 
 /// The columns `value` reads, for a job's read to name.
 pub const COLUMNS: &str = r#""review_stages", "review_parts", "stage_taken", "review_stage", "review_round",
-  "review_check", "rejections", "review_question", "review_parked", "review_waits", "role", "item_agent",
-  "item_provider", "item_model""#;
+  "review_check", "rejections", "review_question", "review_parked", "review_waits", "review_nodes", "role",
+  "item_agent", "item_provider", "item_model""#;
 
 // The reference every entry of a job's review is written under.
 fn reference(id: i64) -> String {
@@ -518,15 +535,14 @@ struct Worked {
 
 /// The key of the pipeline's node a numbered stage of a plan of `count` stages works (docs/job-review.md,
 /// 「Parts」). `None` for a number no stage stands at.
-pub fn stage_key(stage: i64, count: usize) -> Option<&'static str> {
-  pipeline_graph::node_at(&JOB_REVIEW.pipeline, stage, count).map(|node| node.key.as_str())
+pub fn stage_key(pipeline: &Pipeline, stage: i64, count: usize) -> Option<&str> {
+  pipeline_graph::node_at(pipeline, stage, count).map(|node| node.key.as_str())
 }
 
 // The task of one stage, as the policy names the stage its number stands at: no item carries steps of its own.
 // A stage the policy does not name is examined, as every part after the investigation is.
-async fn worked(_vars: &BTreeMap<String, String>, _item: i64, stage: i64, count: usize) -> Option<Worked> {
-  let key = stage_key(stage, count)?;
-  let node = JOB_REVIEW.pipeline.find(key)?;
+fn worked(pipeline: &Pipeline, stage: i64, count: usize) -> Option<Worked> {
+  let node = pipeline_graph::node_at(pipeline, stage, count)?;
 
   Some(Worked {
     examiner: node.examiner(),
@@ -536,44 +552,30 @@ async fn worked(_vars: &BTreeMap<String, String>, _item: i64, stage: i64, count:
 /// Whether the job's turn works now the step that settles the plan, the plan settled before any work, read from
 /// where its review stands; not where the job's standing cannot be read. The investigation alone settles a plan: a
 /// later stage that is not examined works a step already written, so a note carried to it asks work of it.
-pub async fn plans_now(
-  vars: &BTreeMap<String, String>,
-  db: &DatabaseConnection,
-  job: i64,
-  item: i64,
-) -> bool {
-  match standing(db, job).await {
-    Ok(Standing {
-      item: held,
-      stage: Some(stage),
-      stages,
-      ..
-    }) if stage_key(stage, stages.len()) == Some("investigation") => {
-      asks_mark(vars, item.max(held), stage, stages.len()).await
-    }
-    _ => false,
-  }
+pub async fn plans_now(db: &DatabaseConnection, job: i64) -> bool {
+  let Ok(standing) = standing(db, job).await else {
+    return false;
+  };
+  let Some(stage) = standing.stage else {
+    return false;
+  };
+  let pipeline = standing.pipeline();
+  let count = standing.stages.len();
+
+  stage_key(&pipeline, stage, count) == Some("investigation") && asks_mark(&pipeline, stage, count)
 }
 
 /// Whether the turn of a stage works a step whose work is not examined, so that it runs on once the turn said its
 /// step is done.
-pub async fn asks_mark(vars: &BTreeMap<String, String>, item: i64, stage: i64, count: usize) -> bool {
-  worked(vars, item, stage, count)
-    .await
-    .is_some_and(|step| step.examiner == Examiner::None)
+pub fn asks_mark(pipeline: &Pipeline, stage: i64, count: usize) -> bool {
+  worked(pipeline, stage, count).is_some_and(|step| step.examiner == Examiner::None)
 }
 
 // The words a stage is handed with, closed with what its turn says once the step is done: a step that is not
 // examined runs on on that word, an examined one passes on it with no question, and a step the verifier rules on
 // says with it that the result passes.
-async fn asked_on(
-  vars: &BTreeMap<String, String>,
-  item: i64,
-  stage: i64,
-  count: usize,
-  words: String,
-) -> String {
-  match worked(vars, item, stage, count).await.map(|step| step.examiner) {
+fn asked_on(pipeline: &Pipeline, stage: i64, count: usize, words: String) -> String {
+  match worked(pipeline, stage, count).map(|step| step.examiner) {
     Some(Examiner::None) => format!("{words}{}", JOB_REVIEW.run_on_ask),
     Some(Examiner::Verifier) => format!("{words}{}", JOB_REVIEW.verifier_ask),
     _ => format!("{words}{}", JOB_REVIEW.done_ask),
@@ -584,17 +586,9 @@ async fn asked_on(
 // examined: a rework that ends whole then runs on to the stage behind it, as the stage's first turn does, instead of
 // coming back to the orderer with a second report of that stage. A rework of an examined stage, and one of the final
 // report, is closed with nothing of its own.
-async fn rework_on(
-  vars: &BTreeMap<String, String>,
-  item: i64,
-  stage: Option<i64>,
-  count: usize,
-  words: String,
-) -> String {
+fn rework_on(pipeline: &Pipeline, stage: Option<i64>, count: usize, words: String) -> String {
   match stage {
-    Some(stage) if asks_mark(vars, item, stage, count).await => {
-      asked_on(vars, item, stage, count, words).await
-    }
+    Some(stage) if asks_mark(pipeline, stage, count) => asked_on(pipeline, stage, count, words),
     _ => words,
   }
 }
@@ -637,7 +631,8 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
     return Ran::Examined;
   }
 
-  let Some(step) = worked(ground.vars(), standing.item, stage, standing.stages.len()).await else {
+  let pipeline = standing.pipeline();
+  let Some(step) = worked(&pipeline, stage, standing.stages.len()) else {
     return Ran::Short(vec![JOB_REVIEW.run_on_unread.clone()]);
   };
 
@@ -659,7 +654,7 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
     outcome = Outcome::Pass;
 
     let leads_on = standing.nodes_in(count).is_some_and(|mut nodes| {
-      matches!(pipeline_graph::next(&JOB_REVIEW.pipeline, &mut nodes, count, outcome), Next::Run { .. })
+      matches!(pipeline_graph::next(&pipeline, &mut nodes, count, outcome), Next::Run { .. })
     });
 
     if !(pass && leads_on) {
@@ -683,9 +678,7 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   found.extend(open_work(ground, id, standing).await);
 
   let mut nodes = standing.nodes_in(count);
-  let went = nodes
-    .as_mut()
-    .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, outcome));
+  let went = nodes.as_mut().map(|nodes| pipeline_graph::next(&pipeline, nodes, count, outcome));
   let next = match went {
     Some(Next::Run { stage }) if !plan.finished => Some(stage),
     Some(Next::Fork { nodes }) => {
@@ -1035,7 +1028,7 @@ async fn verifier_passed(
   let mut nodes = standing.nodes_in(count);
 
   if let Some(nodes) = &mut nodes {
-    pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass);
+    pipeline_graph::next(&standing.pipeline(), nodes, count, Outcome::Pass);
   }
 
   let written = run(
@@ -1136,7 +1129,8 @@ async fn verifier_failed(
   // that part (docs/job-review.md, 「Parts」).
   let count = standing.stages.len();
   let mut nodes = standing.nodes_in(count)?;
-  let went = pipeline_graph::next(&JOB_REVIEW.pipeline, &mut nodes, count, Outcome::Fail);
+  let pipeline = standing.pipeline();
+  let went = pipeline_graph::next(&pipeline, &mut nodes, count, Outcome::Fail);
 
   // Work that no change to its code can make pass goes to the orderer at once: sent back, it would only come round
   // again to the same finding until the rounds ran out (docs/job-review.md, 「Stages」).
@@ -1162,8 +1156,7 @@ async fn verifier_failed(
   let body = fill_marks(&JOB_REVIEW.verifier_rejection, &[("words", &grounds)]);
   let turned = under(
     head(ground.vars(), standing.item, Some(implementation), &standing.stages).await,
-    rework_on(ground.vars(), standing.item, Some(implementation), standing.stages.len(), body.clone())
-      .await,
+    rework_on(&pipeline, Some(implementation), standing.stages.len(), body.clone()),
   );
   let written = run(
     db,
@@ -1347,12 +1340,10 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
   let standing = standing(&ground.db, id).await.map_err(|why| why.error)?;
 
   if standing.stage.is_some() || standing.turn.is_some() {
-    let examiner = match standing.stage {
-      Some(stage) => worked(ground.vars(), standing.item, stage, standing.stages.len())
-        .await
-        .map(|step| step.examiner),
-      None => None,
-    };
+    let examiner = standing
+      .stage
+      .and_then(|stage| worked(&standing.pipeline(), stage, standing.stages.len()))
+      .map(|step| step.examiner);
 
     return opening(ground, id, &standing, examiner).await;
   }
@@ -1368,6 +1359,8 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
     Some(from) => stopped_review(&ground.db, from).await?,
     None => None,
   };
+  let kept_before = stopped.as_ref().and_then(|stopped| stopped.nodes.as_ref());
+  let pipeline = pipeline_graph::of(kept_before.or(standing.nodes.as_ref()));
   let (stages, seed, parts, finding, live_checks, looped) = match stopped {
     Some(stopped) => (
       stopped.stages,
@@ -1377,11 +1370,11 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
       stopped.live_checks,
       stopped.nodes,
     ),
-    None => (fixed_plan().steps, 1, None, None, None, None),
+    None => (fixed_plan(&pipeline).steps, 1, None, None, None, None),
   };
 
   // A new job runs its pipeline's first node, and a resumed one the node at the stage it goes on from.
-  let mut nodes = Progress::from_stage(&JOB_REVIEW.pipeline, Some(seed), stages.len());
+  let mut nodes = Progress::from_stage(&pipeline, Some(seed), stages.len());
 
   // The loops of the job taken up count against the same most.
   if let (Some(nodes), Some(looped)) = (&mut nodes, &looped) {
@@ -1443,7 +1436,7 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
     task_moved(ground.vars(), standing.item, seed, "current").await;
   }
 
-  let examiner = worked(ground.vars(), standing.item, seed, stages.len()).await.map(|step| step.examiner);
+  let examiner = worked(&pipeline, seed, stages.len()).map(|step| step.examiner);
 
   opening(ground, id, &standing, examiner).await
 }
@@ -1512,13 +1505,14 @@ async fn opening(
   let vars = ground.vars();
   let stage = standing.stage.unwrap_or(1);
   let head = head(vars, standing.item, Some(stage), &standing.stages).await;
+  let pipeline = standing.pipeline();
 
   // A stage after the investigation is given what a stage handed over is: the investigation's finding to an
   // implementation, the report of the implementation it checks, the plan and the change so far to a verification,
   // under the words of a stage that goes on from where an earlier job left off (docs/job-review.md, 「A stopped job
   // resumed」).
   if stage > 1 && standing.stages.len() > 1 {
-    let content = match stage_key(stage, standing.stages.len()) {
+    let content = match stage_key(&pipeline, stage, standing.stages.len()) {
       Some("implementation") => {
         fill_marks(&JOB_REVIEW.stage_report, &[("report", standing.finding.as_deref().unwrap_or_default())])
       }
@@ -1537,7 +1531,7 @@ async fn opening(
       Some(from) => fill_marks(&JOB_REVIEW.resumed_stage, &[("job", &from.to_string())]),
       None => fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]),
     };
-    let step = asked_on(vars, standing.item, stage, standing.stages.len(), step).await;
+    let step = asked_on(&pipeline, stage, standing.stages.len(), step);
 
     return Ok(under(head, format!("{content}\n\n{step}")));
   }
@@ -1573,7 +1567,7 @@ async fn opening(
       // The parts are the investigation's alone, so only its turn is asked to name them: a later stage that is not
       // examined works a step already written, and the route refuses a part named anywhere else
       // (docs/job-review.md, 「Parts」).
-      let with_parts = match stage_key(stage, standing.stages.len()) {
+      let with_parts = match stage_key(&pipeline, stage, standing.stages.len()) {
         Some("investigation") => format!(
           "{words}{}",
           fill_marks(&JOB_REVIEW.part_ask, &[("parts_most", &JOB_REVIEW.parts_most.to_string())])
@@ -1661,7 +1655,7 @@ async fn first_stage_content(vars: &BTreeMap<String, String>, item: i64) -> Resu
 async fn stage_words(ground: &Ground, standing: &Standing, stage: i64, content: &str) -> String {
   let head = head(ground.vars(), standing.item, Some(stage), &standing.stages).await;
   let step = fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]);
-  let step = asked_on(ground.vars(), standing.item, stage, standing.stages.len(), step).await;
+  let step = asked_on(&standing.pipeline(), stage, standing.stages.len(), step);
   let body = match content.trim().is_empty() {
     true => step,
     false => format!("{content}\n\n{step}"),
@@ -1686,9 +1680,11 @@ async fn handover_content(
   count: usize,
   report: &str,
 ) -> Result<String, String> {
-  Ok(match stage_key(next, count) {
+  let pipeline = standing.pipeline();
+
+  Ok(match stage_key(&pipeline, next, count) {
     Some("implementation") => {
-      if stage_key(next - 1, count) == Some("investigation") {
+      if stage_key(&pipeline, next - 1, count) == Some("investigation") {
         standing.finding = Some(report.to_owned());
       }
 
@@ -1780,9 +1776,8 @@ async fn changed_diff(ground: &Ground, item: i64, worker: &str) -> Result<String
 
 /// The role the plan's first stage runs as; the role a job runs as where the plan names no stage
 /// (docs/job-review.md, 「Stages」).
-pub fn first_stage_role() -> String {
-  JOB_REVIEW
-    .pipeline
+pub fn first_stage_role(pipeline: &Pipeline) -> String {
+  pipeline
     .node
     .first()
     .map(|node| node.agent.clone())
@@ -1800,8 +1795,8 @@ struct Plan {
 // The plan every job runs in before its investigation names parts: the investigation, implementation and
 // verification, each with whether its report is examined. No item carries steps of its own, so nothing is read for
 // it.
-fn fixed_plan() -> Plan {
-  planned(&[])
+fn fixed_plan(pipeline: &Pipeline) -> Plan {
+  planned(pipeline, &[])
 }
 
 // The plan a job runs in as the parts its investigation named leave it (docs/job-review.md, 「Parts」): the
@@ -1809,12 +1804,12 @@ fn fixed_plan() -> Plan {
 // of the work at a time, and one verification of the whole work after the last; the fixed plan where fewer than
 // two parts were named, since one part is the work as one line.
 fn plan_of_job(standing: &Standing) -> Plan {
-  planned(&standing.parts)
+  planned(&standing.pipeline(), &standing.parts)
 }
 
-fn planned(parts: &[String]) -> Plan {
+fn planned(pipeline: &Pipeline, parts: &[String]) -> Plan {
   Plan {
-    steps: pipeline_graph::steps(&JOB_REVIEW.pipeline, parts),
+    steps: pipeline_graph::steps(pipeline, parts),
     live: None,
     finished: false,
   }
@@ -2030,9 +2025,24 @@ impl Told {
 }
 
 /// The settings row a job's word that the step its turn works is done stands under, from `bmo job done` until the
-/// turn's end takes it (docs/job-review.md, 「The worker's word that the work is done」).
-pub fn said_done_key(job: i64) -> String {
-  format!("job_done:{job}")
+/// turn's end takes it (docs/job-review.md, 「The worker's word that the work is done」); the word of the branch at
+/// `node` stands under a row of its own.
+pub fn said_done_key(job: i64, node: Option<&str>) -> String {
+  match node {
+    Some(node) => format!("job_done:{job}:{node}"),
+    None => format!("job_done:{job}"),
+  }
+}
+
+/// Lets go every word of a job that its work is done: the job's own and each branch's.
+pub async fn forget_said(db: &DatabaseConnection, id: i64) -> Result<(), Refusal> {
+  let own = said_done_key(id, None);
+
+  for node in agency_server::queue::settings::named(db, &format!("{own}:")).await? {
+    agency_server::queue::settings::forget(db, &said_done_key(id, Some(&node))).await?;
+  }
+
+  agency_server::queue::settings::forget(db, &own).await
 }
 
 // A job's word that the step its turn works is done, as `bmo job done` said it: where each checkout the job holds
@@ -2068,17 +2078,20 @@ enum Said {
 /// The word that the step the job's turn works is done, said with `bmo job done` (docs/job-review.md, 「The
 /// worker's word that the work is done」): refused while a checkout the job holds keeps files no commit took, else
 /// kept with where each checkout stands and the checks owed once the change is live, for the turn's end to take.
-/// Answers where each checkout stands.
+/// The word of a branch's turn names its `node` and is kept apart. Answers where each checkout stands.
 pub async fn say_done(
   ground: &Ground,
   id: i64,
+  node: Option<&str>,
   live_checks: Vec<String>,
   parts: Vec<String>,
   blocked: Option<String>,
 ) -> Result<BTreeMap<String, String>, Refused> {
   let standing = standing(&ground.db, id).await?;
 
-  let under_way = stage_key(standing.stage.unwrap_or_default(), standing.stages.len());
+  let pipeline = standing.pipeline();
+  let under_way =
+    node.or_else(|| stage_key(&pipeline, standing.stage.unwrap_or_default(), standing.stages.len()));
 
   // Only the verification rules on the work, so only it says the work cannot pass whatever its code does.
   if blocked.is_some() && under_way != Some("verification") {
@@ -2093,7 +2106,7 @@ pub async fn say_done(
   }
 
   // Only the investigation divides the work: the parts are what its report hands every implementation after it.
-  let start = pipeline_graph::start(&JOB_REVIEW.pipeline).map(|node| node.key.as_str());
+  let start = pipeline_graph::start(&pipeline).map(|node| node.key.as_str());
 
   if !parts.is_empty() && under_way != start {
     return Err(refused(
@@ -2153,7 +2166,7 @@ pub async fn say_done(
   };
   let kept = serde_json::to_string(&said).map_err(Refused::failed)?;
 
-  agency_server::queue::settings::set(&ground.db, &said_done_key(id), &kept)
+  agency_server::queue::settings::set(&ground.db, &said_done_key(id, node), &kept)
     .await
     .map_err(|why| Refused::failed(why.detail))?;
 
@@ -2172,8 +2185,8 @@ pub fn close_words(permitted: &str) -> String {
 
 // What the turn that just ended made of the word that its work is done, the word taken so that no later turn reads
 // it: it stands where every checkout the job holds stands where it stood as the word was said.
-async fn heard_said(db: &DatabaseConnection, id: i64, standing: &Standing) -> Said {
-  let kept = match agency_server::queue::settings::take(db, &said_done_key(id)).await {
+async fn heard_said(db: &DatabaseConnection, id: i64, standing: &Standing, node: Option<&str>) -> Said {
+  let kept = match agency_server::queue::settings::take(db, &said_done_key(id, node)).await {
     Ok(Some(kept)) => kept,
     Ok(None) => return Said::Unsaid,
     Err(why) => {
@@ -2462,7 +2475,7 @@ pub async fn reported(
   let Ok(mut standing) = standing(db, id).await else {
     return None;
   };
-  let said = heard_said(db, id, &standing).await;
+  let said = heard_said(db, id, &standing, None).await;
   let asked = standing.turn.as_deref() == Some(QUESTION);
   let heard = if asked { Heard::Answer } else { Heard::Report };
 
@@ -2843,7 +2856,7 @@ async fn acted(
       standing.round += 1;
       standing.check = None;
       let words = fill_marks(&JOB_REVIEW.correction_turn, &[("words", text)]);
-      let words = rework_on(ground.vars(), item, standing.stage, standing.stages.len(), words).await;
+      let words = rework_on(&standing.pipeline(), standing.stage, standing.stages.len(), words);
 
       carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
 
@@ -2858,7 +2871,7 @@ async fn acted(
       standing.round += 1;
       standing.check = None;
       let words = fill_marks(&JOB_REVIEW.rejection_turn, &[("words", text)]);
-      let words = rework_on(ground.vars(), item, standing.stage, standing.stages.len(), words).await;
+      let words = rework_on(&standing.pipeline(), standing.stage, standing.stages.len(), words);
 
       carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
 
@@ -2964,7 +2977,7 @@ async fn passed(
   let mut nodes = standing.nodes_in(count);
   let went = nodes
     .as_mut()
-    .map(|nodes| pipeline_graph::next(&JOB_REVIEW.pipeline, nodes, count, Outcome::Pass));
+    .map(|nodes| pipeline_graph::next(&standing.pipeline(), nodes, count, Outcome::Pass));
 
   // What this round answered is not kept as a mark on the turn, which the report itself lets go: what is owed
   // next is read from what stands owed — the job's checkouts against their mains, the item's record of closes,
@@ -3502,7 +3515,7 @@ async fn carried_out(
   let words = under(head(ground.vars(), standing.item, standing.stage, &standing.stages).await, words);
 
   // A turn going out has said nothing yet of its work being done: a word a turn left whose end was never heard goes.
-  if let Err(why) = agency_server::queue::settings::forget(&ground.db, &said_done_key(id)).await {
+  if let Err(why) = forget_said(&ground.db, id).await {
     eprintln!("job {id}: a word that its work is done was not let go: {}", why.detail);
   }
 
@@ -3543,7 +3556,7 @@ async fn carried_on_new(
   words: String,
 ) -> Result<(), Refused> {
   // A turn going out has said nothing yet of its work being done: a word a turn left whose end was never heard goes.
-  if let Err(why) = agency_server::queue::settings::forget(&ground.db, &said_done_key(id)).await {
+  if let Err(why) = forget_said(&ground.db, id).await {
     eprintln!("job {id}: a word that its work is done was not let go: {}", why.detail);
   }
 

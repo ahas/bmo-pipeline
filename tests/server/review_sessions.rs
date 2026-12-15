@@ -323,7 +323,7 @@ async fn a_word_said_in_a_review_turn_stands_through_the_turn_s_end() {
         .into()],
     )
     .await;
-  agency_jobs::job_review::say_done(&ground, 43, Vec::new(), Vec::new(), None)
+  agency_jobs::job_review::say_done(&ground, 43, None, Vec::new(), Vec::new(), None)
     .await
     .expect("the word that the work is done is kept");
 

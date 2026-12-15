@@ -162,7 +162,7 @@ async fn the_job_service_is_asked_again_under_the_old_token_by_every_call_it_is_
   assert_eq!(callee.bearers(), carrying(&[KEY, OLD, KEY, OLD]));
 
   // The lease hold of a launch.
-  hold_launch(&vars, 1, 7, None).await;
+  hold_launch(&vars, 1, 7, None, &policy::job_review::JOB_REVIEW.pipeline).await;
   assert_eq!(callee.bearers().len(), 6);
   assert_eq!(&callee.bearers()[4..], carrying(&[KEY, OLD]).as_slice());
   assert_eq!(callee.heard()[5].path, "/leases/7");

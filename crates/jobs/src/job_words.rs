@@ -570,7 +570,7 @@ pub async fn note_added(
   // note has joined (docs/job-review.md, 「The head every word opens with」).
   let head = crate::job_review::head_of_job(vars, db, job.id, note.item).await?;
   // A note that reaches the plan asks no work of it: what it asks is named in the plan for the stages after it.
-  let words = match crate::job_review::plans_now(vars, db, job.id, note.item).await {
+  let words = match crate::job_review::plans_now(db, job.id).await {
     true => &WORKER_WORDS.job.note_planning,
     false => &WORKER_WORDS.job.note,
   };

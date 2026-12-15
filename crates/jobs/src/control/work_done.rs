@@ -8,9 +8,14 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::{WorkDone, WorkDoneAsk};
 use policy::job_review::JOB_REVIEW;
+use sea_orm::DatabaseConnection;
 use store::one;
 
+use crate::job_review::WAIT_BRANCHES;
+use crate::pipeline_graph::{Progress, State};
+
 use agency_server::control::{Bearer, Call, Refused, Route, answer};
+use agency_server::job_facts::kept;
 use agency_server::places::Ground;
 use agency_server::relations::{Kind, Relation};
 use agency_server::run_acting::{self, Needs};
@@ -19,15 +24,18 @@ fn refused(status: StatusCode, code: &str, error: String) -> Refused {
   Refused::new(status, error).with_code(code)
 }
 
-/// The starting or running job working in a run, as a route a job's own program calls finds it: its id, the
-/// checkout it runs in and its holder. A run no such job works in is 404 `no-job`, and a session token whose holder
-/// is not the checkout the job runs in 403 `not-this-job`.
+/// The job working in a run, as a route a job's own program calls finds it: a starting or running job by its own
+/// run, or a job waiting on its branches by the run of one, with its id, the checkout it runs in and its holder. A
+/// run no such job works in is 404 `no-job`, and a session token whose holder is not the checkout the job runs in
+/// 403 `not-this-job`.
 pub struct RunningJob {
   pub id: i64,
   pub checkout: String,
   pub holder: String,
-  /// The run its row names, none where it names none.
+  /// The run in the ledger its row or its branch names, none where none is named.
   pub run: Option<i64>,
+  /// The node of the branch working in the run; none for the job's own run.
+  pub node: Option<String>,
 }
 
 pub async fn running_job(ground: &Ground, bearer: &Bearer, run_name: &str) -> Result<RunningJob, Refused> {
@@ -38,14 +46,18 @@ pub async fn running_job(ground: &Ground, bearer: &Bearer, run_name: &str) -> Re
        ORDER BY "id" DESC LIMIT 1"#,
     vec![run_name.into()],
   )
-  .await?
+  .await?;
+  let running = match job {
+    Some(job) => Some(RunningJob {
+      id: job.try_get("", "id")?,
+      checkout: job.try_get("", "worker_name")?,
+      holder: job.try_get("", "holder_name")?,
+      run: job.try_get("", "run_id").ok().flatten(),
+      node: None,
+    }),
+    None => branch_job(&ground.db, run_name).await?,
+  }
   .ok_or_else(|| refused(StatusCode::NOT_FOUND, "no-job", format!("no job runs under {run_name}")))?;
-  let running = RunningJob {
-    id: job.try_get("", "id")?,
-    checkout: job.try_get("", "worker_name")?,
-    holder: job.try_get("", "holder_name")?,
-    run: job.try_get("", "run_id").ok().flatten(),
-  };
 
   if let Bearer::Run { holder, .. } = bearer
     && *holder != running.checkout
@@ -61,6 +73,41 @@ pub async fn running_job(ground: &Ground, bearer: &Bearer, run_name: &str) -> Re
   }
 
   Ok(running)
+}
+
+// The job whose branch works in the run `run_name`, `job-{id}-branch-{node}`: it waits on its branches, and that
+// node is running in that run.
+async fn branch_job(db: &DatabaseConnection, run_name: &str) -> Result<Option<RunningJob>, Refused> {
+  let named = run_name.strip_prefix("job-").and_then(|rest| rest.split_once("-branch-"));
+  let Some((Ok(id), node)) = named.map(|(id, node)| (id.parse::<i64>(), node)) else {
+    return Ok(None);
+  };
+  let Some(job) = one(
+    db,
+    r#"SELECT "worker_name", "holder_name", "review_nodes" FROM "jobs"
+       WHERE "id" = $1 AND "state" = 'reviewing' AND "review_waits" = $2"#,
+    vec![id.into(), WAIT_BRANCHES.into()],
+  )
+  .await?
+  else {
+    return Ok(None);
+  };
+  let nodes: Option<Progress> = kept(job.try_get("", "review_nodes")?, "review_nodes")
+    .map_err(|why| Refused::failed(format!("job {id}: {why}")))?;
+  let Some(at) = nodes
+    .and_then(|mut nodes| nodes.nodes.remove(node))
+    .filter(|at| at.state == State::Running && at.run.as_deref() == Some(run_name))
+  else {
+    return Ok(None);
+  };
+
+  Ok(Some(RunningJob {
+    id,
+    checkout: job.try_get("", "worker_name")?,
+    holder: job.try_get("", "holder_name")?,
+    run: at.ledger,
+    node: Some(node.to_owned()),
+  }))
 }
 
 fn bad(why: String) -> Refused {
@@ -168,9 +215,15 @@ impl Route for SayDone {
       run_acting::judge(ground, &runs, &Needs::on(Relation::Editor, &kind.object(&job.holder))).await?;
     }
 
-    let heads =
-      crate::job_review::say_done(ground, job_id, live_checks.clone(), parts.clone(), blocked.clone())
-        .await?;
+    let heads = crate::job_review::say_done(
+      ground,
+      job_id,
+      job.node.as_deref(),
+      live_checks.clone(),
+      parts.clone(),
+      blocked.clone(),
+    )
+    .await?;
     let said = WorkDone {
       job_id,
       heads,

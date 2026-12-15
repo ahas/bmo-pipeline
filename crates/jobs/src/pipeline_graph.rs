@@ -31,6 +31,11 @@ pub fn named(name: &str) -> Arc<Pipeline> {
   installed.get(name).unwrap_or(&DEFAULT).clone()
 }
 
+/// The pipeline a job runs: the one the nodes its row keeps name, else the policy's own.
+pub fn of(kept: Option<&Progress>) -> Arc<Pipeline> {
+  kept.map_or_else(|| DEFAULT.clone(), |nodes| named(&nodes.pipeline))
+}
+
 /// One place on the line: the node standing there, and which of that node's runs it is, counted from 1.
 #[derive(Clone, Copy)]
 pub struct Slot<'a> {

@@ -253,7 +253,7 @@ fn edge(from: &str, to: &str, when: Condition, max: Option<i64>) -> Edge {
 
 // The default pipeline with a check and a read-only work node run side by side between the investigation and the
 // implementation: the check goes back to the investigation once.
-fn forked() -> Pipeline {
+pub(super) fn forked() -> Pipeline {
   let mut pipeline = dev().clone();
   let mut join = node(SCOUT, JOIN);
 

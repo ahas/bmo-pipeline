@@ -13,13 +13,14 @@ use agent_session::{
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use policy::job_handoff::JOB_HANDOFF;
-use policy::job_review::JOB_REVIEW;
+use policy::job_review::{JOB_REVIEW, Pipeline};
 use policy::resident_turn::RESIDENT_TURN;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value as DbValue};
 use serde_json::{Value, json};
 
 use crate::agency::RunStops;
 use crate::job_waits;
+use crate::pipeline_graph;
 use crate::seats;
 use crate::sessions::{self, JobSessions};
 use agency_server::control::session_ops::{WorkAsk, work_of};
@@ -615,8 +616,8 @@ const JOB_COLUMNS: &str = r#""id", "item_id", "lease_id", "holder_name", "assign
   "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "instruction",
   "started_at", "ended_at", "prompt", "prompt_english", "roads", "held_for", "chosen_by", "review_stages",
   "review_parts", "review_stage", "review_round", "review_check", "rejections", "review_question",
-  "review_parked", "review_waits", "item_agent", "item_provider", "item_model", "stage_taken", "end_cause",
-  "resumed_from""#;
+  "review_parked", "review_waits", "review_nodes", "item_agent", "item_provider", "item_model", "stage_taken",
+  "end_cause", "resumed_from""#;
 
 /// What a job's turns spent, apart, each kind none where no turn reported it; none until a turn ends
 /// and where its road reported no figures.
@@ -920,10 +921,13 @@ pub fn under_title(prompt: &str, section: &str) -> String {
 /// stage, or that is past its verification without its close, which keeps no stage and goes on from the last one,
 /// with no job that ended with an answer after it (docs/job-review.md, 「A stopped job resumed」). Refused 409
 /// `nothing-to-resume` where the item has none, since a job launched from the first stage is no resume.
-async fn resumable(db: &sea_orm::DatabaseConnection, item_id: i64) -> Result<(i64, i64, usize), Refused> {
+async fn resumable(
+  db: &sea_orm::DatabaseConnection,
+  item_id: i64,
+) -> Result<(i64, i64, usize, Arc<Pipeline>), Refused> {
   let row = one(
     db,
-    r#"SELECT "id", "review_stage", "review_stages" FROM "jobs"
+    r#"SELECT "id", "review_stage", "review_stages", "review_nodes" FROM "jobs"
        WHERE "item_id" = $1 AND "state" IN ('stopped', 'ended')
          AND (("review_stage" > 1 AND ("state" = 'stopped' OR "outcome" IS NOT NULL))
            OR ("review_stage" IS NULL AND "review_stages" IS NOT NULL))
@@ -944,7 +948,11 @@ async fn resumable(db: &sea_orm::DatabaseConnection, item_id: i64) -> Result<(i6
     let stage = row.try_get::<Option<i64>>("", "review_stage")?.unwrap_or(count as i64);
 
     if stage > 1 {
-      return Ok((row.try_get("", "id")?, stage, count));
+      let id: i64 = row.try_get("", "id")?;
+      let pipeline = crate::job_review::pipeline_kept(row.try_get("", "review_nodes")?)
+        .map_err(|why| Refused::failed(format!("job {id}: {why}")))?;
+
+      return Ok((id, stage, count, pipeline));
     }
   }
 
@@ -1014,14 +1022,18 @@ impl Route for CreateJob {
     // stage's seat is taken now, and each later stage's is taken as its turn goes out
     // (docs/repositories.md, 「An agent an item names」).
     let resumed = if resume { Some(resumable(db, item_id).await?) } else { None };
-    let stage_seats = StageSeats::of(&item, account);
-    let first_stage = resumed.map_or(1, |(_, stage, _)| stage);
-    let fallback_role = crate::job_review::first_stage_role();
+    let pipeline = resumed
+      .as_ref()
+      .map_or_else(|| pipeline_graph::of(None), |(.., pipeline)| pipeline.clone());
+    let stage_seats = StageSeats::of(&pipeline, &item, account);
+    let first_stage = resumed.as_ref().map_or(1, |&(_, stage, ..)| stage);
+    let fallback_role = crate::job_review::first_stage_role(&pipeline);
     let stage_seat = resumed
-      .and_then(|(_, stage, count)| stage_seats.at(stage, count))
+      .as_ref()
+      .and_then(|&(_, stage, count, _)| stage_seats.at(&pipeline, stage, count))
       .map(|(_, seat)| seat.clone());
     let first_role = stage_seat.as_ref().and_then(|seat| seat.role.clone()).unwrap_or(fallback_role);
-    let first_seat = stage_seat.unwrap_or_else(|| stage_seats.first(&item, &first_role));
+    let first_seat = stage_seat.unwrap_or_else(|| stage_seats.first(&pipeline, &item, &first_role));
     let orderer = agency_server::queue::orderer::ordered_by_of(&item);
     let follow = orderer_has_road(&call.shared_ground(), orderer.as_deref()).await?
       || orderer_has_road(&call.shared_ground(), Some(holder.as_str())).await?;
@@ -1114,7 +1126,7 @@ impl Route for CreateJob {
         orderer.into(),
         serde_json::to_string(&stage_seats).ok().into(),
         taken.into(),
-        resumed.map(|(from, _, _)| from).into(),
+        resumed.as_ref().map(|&(from, ..)| from).into(),
       ],
     )
     .await?
@@ -1180,9 +1192,9 @@ impl Route for CreateJob {
     // names」).
     let fixing = call.shared_ground();
     let agent = item_agent.name.clone();
-    tokio::spawn(
-      async move { crate::job_leases::hold_launch(fixing.vars(), id, lease_id, Some(&agent)).await },
-    );
+    tokio::spawn(async move {
+      crate::job_leases::hold_launch(fixing.vars(), id, lease_id, Some(&agent), &pipeline).await
+    });
 
     let ground = call.shared_ground();
     let sessions = sessions::of_call(&call);
@@ -2124,7 +2136,7 @@ pub(crate) async fn written_end(
 
   // What the job's turns kept between them goes with the job: a word that its work is done no turn's end took, and
   // the mark of the words its reports told. A turn's end reads both, so they are let go here and nowhere sooner.
-  let _ = agency_server::queue::settings::forget(&ground.db, &crate::job_review::said_done_key(id)).await;
+  let _ = crate::job_review::forget_said(&ground.db, id).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::words::told_key(id)).await;
 
   if let Some(outcome) = &outcome {
@@ -3770,15 +3782,14 @@ pub(super) struct StageSeats {
 impl StageSeats {
   /// What the item's labels name for every stage of the plan, the stage's own labels over the item's own: the
   /// item's own `agent` and `model` name the first stage alone, and every stage after it runs as its role.
-  fn of(item: &Value, account: Option<i64>) -> Self {
+  fn of(pipeline: &Pipeline, item: &Value, account: Option<i64>) -> Self {
     let labels = &item["labels"];
     let place = item["queueName"]
       .as_str()
       .filter(|place| !place.is_empty())
       .unwrap_or(agency_server::queue::GLOBAL_PLACE)
       .to_owned();
-    let stages = JOB_REVIEW
-      .pipeline
+    let stages = pipeline
       .node
       .iter()
       .enumerate()
@@ -3798,9 +3809,8 @@ impl StageSeats {
   }
 
   /// The seat the plan's first stage names; the item's own where the plan names no stage.
-  fn first(&self, item: &Value, role: &str) -> StageSeat {
-    JOB_REVIEW
-      .pipeline
+  fn first(&self, pipeline: &Pipeline, item: &Value, role: &str) -> StageSeat {
+    pipeline
       .node
       .first()
       .and_then(|node| self.stages.get(&node.key).cloned())
@@ -3810,8 +3820,13 @@ impl StageSeats {
   /// What the stage at `stage`, counted from 1, of a plan of `count` stages names for its seat: every part's
   /// implementation runs as the implementation's seat and the verification as the verification's
   /// (docs/job-review.md, 「Parts」).
-  fn at(&self, stage: i64, count: usize) -> Option<(&str, &StageSeat)> {
-    let key = crate::job_review::stage_key(stage, count)?;
+  fn at<'a>(
+    &'a self,
+    pipeline: &'a Pipeline,
+    stage: i64,
+    count: usize,
+  ) -> Option<(&'a str, &'a StageSeat)> {
+    let key = crate::job_review::stage_key(pipeline, stage, count)?;
 
     self.stages.get(key).map(|seat| (key, seat))
   }
@@ -3837,7 +3852,8 @@ impl StageSeats {
 async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   let row = one(
     &ground.db,
-    r#"SELECT "review_stage", "review_stages", "stage_seats", "item_agent", "item_model", "role", "worker_name"
+    r#"SELECT "review_stage", "review_stages", "stage_seats", "item_agent", "item_model", "role", "worker_name",
+         "review_nodes"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
@@ -3854,7 +3870,9 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
       .len(),
     None => 0,
   };
-  let Some((key, seat)) = config.at(stage, count) else { return Ok(true) };
+  let nodes = row.try_get("", "review_nodes").map_err(|why| why.to_string())?;
+  let pipeline = crate::job_review::pipeline_kept(nodes).map_err(|why| format!("job {id}: {why}"))?;
+  let Some((key, seat)) = config.at(&pipeline, stage, count) else { return Ok(true) };
   let current_agent: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let current_model: Option<String> = row.try_get("", "item_model").map_err(|why| why.to_string())?;
   let current_role: String = row.try_get("", "role").map_err(|why| why.to_string())?;

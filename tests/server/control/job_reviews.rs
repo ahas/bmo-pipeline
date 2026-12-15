@@ -72,7 +72,7 @@ fn ground(scratch: &Scratch, home: &std::path::Path) -> Arc<Ground> {
 }
 
 // A ground naming the stand-in as its job service and its receiver, with the stand-in and its settings.
-async fn ground_on_peers(
+pub(super) async fn ground_on_peers(
   scratch: &Scratch,
   home: &std::path::Path,
 ) -> (Arc<Ground>, Peers, BTreeMap<String, String>) {
@@ -151,7 +151,7 @@ async fn kept(scratch: &Scratch, job: i64) -> Value {
   serde_json::from_str(&kept).unwrap_or(Value::Null)
 }
 
-async fn front(ground: Arc<Ground>) -> u16 {
+pub(super) async fn front(ground: Arc<Ground>) -> u16 {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = listener.local_addr().unwrap().port();
   let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground).unwrap()));
@@ -161,7 +161,12 @@ async fn front(ground: Arc<Ground>) -> u16 {
   port
 }
 
-async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+pub(super) async fn call(
+  port: u16,
+  method: reqwest::Method,
+  path: &str,
+  body: Option<Value>,
+) -> (u16, Value) {
   let mut request = reqwest::Client::new()
     .request(method, format!("http://127.0.0.1:{port}{path}"))
     .bearer_auth(TOKEN);
@@ -201,7 +206,14 @@ async fn running(scratch: &Scratch, worker: &str, job: i64, item: i64, stages: &
 }
 
 // The same, at `stage`, counted from 1.
-async fn running_at(scratch: &Scratch, worker: &str, job: i64, item: i64, stages: &[&str], stage: i64) {
+pub(super) async fn running_at(
+  scratch: &Scratch,
+  worker: &str,
+  job: i64,
+  item: i64,
+  stages: &[&str],
+  stage: i64,
+) {
   let now = now_ms();
 
   repository(scratch.db(), worker, &format!("/checkouts/{worker}"), &[]).await;
@@ -2933,6 +2945,7 @@ async fn the_close_s_turn_says_it_merged_and_names_no_check() {
   let refused = agency_jobs::job_review::say_done(
     &ground,
     49,
+    None,
     vec!["Read the live column.".to_owned()],
     Vec::new(),
     None,
@@ -3258,7 +3271,7 @@ fn item_row_of(item: i64) -> Value {
 }
 
 // A checkout of `worker` on a remote of its own, holding `committed` and, where asked, a file no commit took.
-async fn checkout_of(
+pub(super) async fn checkout_of(
   scratch: &Scratch,
   home: &std::path::Path,
   worker: &str,
@@ -3307,6 +3320,7 @@ async fn said_done_in(ground: &Arc<Ground>, job: i64, live_checks: &[&str], part
   agency_jobs::job_review::say_done(
     ground,
     job,
+    None,
     live_checks.iter().map(|check| (*check).to_owned()).collect(),
     parts.iter().map(|part| (*part).to_owned()).collect(),
     None,
@@ -3575,7 +3589,7 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
   running(&scratch, "worker-o", 64, 104, &["Cut the guard", "Verify the guard"]).await;
   checkout_of(&scratch, home.path(), "worker-o", false, true).await;
 
-  let refused = agency_jobs::job_review::say_done(&ground, 64, Vec::new(), Vec::new(), None)
+  let refused = agency_jobs::job_review::say_done(&ground, 64, None, Vec::new(), Vec::new(), None)
     .await
     .expect_err("work left outside a commit is not said to be done");
 
@@ -5430,6 +5444,7 @@ async fn a_verification_that_finds_the_work_cannot_pass_hands_it_to_the_orderer_
   agency_jobs::job_review::say_done(
     &ground,
     97,
+    None,
     Vec::new(),
     Vec::new(),
     Some("The nodes answer images:false, so the live check cannot pass whatever the code does.".to_owned()),
@@ -5482,6 +5497,7 @@ async fn only_the_verification_says_the_work_cannot_pass() {
   let refused = agency_jobs::job_review::say_done(
     &ground,
     98,
+    None,
     Vec::new(),
     Vec::new(),
     Some("The nodes cannot read pictures.".to_owned()),
@@ -5751,7 +5767,7 @@ async fn a_job_whose_kept_live_checks_cannot_be_read_is_refused_naming_the_colum
     .run(r#"UPDATE "jobs" SET "review_live_checks" = 'not json' WHERE "id" = 101"#, vec![])
     .await;
 
-  let refused = agency_jobs::job_review::say_done(&ground, 101, Vec::new(), Vec::new(), None)
+  let refused = agency_jobs::job_review::say_done(&ground, 101, None, Vec::new(), Vec::new(), None)
     .await
     .expect_err("a job whose live checks cannot be read is refused");
 
