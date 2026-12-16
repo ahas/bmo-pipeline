@@ -114,9 +114,9 @@ async fn a_stop_needs_no_turn_of_its_own_and_names_exactly_one_job() {
   let home = tempfile::tempdir().unwrap();
   let port = front(ground(&scratch, home.path())).await;
   let agent = "stopping-chat-agent";
-  let stop = |reason: &str| json!({ "agentName": agent, "itemId": 41, "reason": reason });
+  let stop = |reason: &str| json!({ "agentName": agent, "itemId": 8411, "reason": reason });
 
-  running(&scratch, "worker-a", 7, 41, None).await;
+  running(&scratch, "worker-a", 7201, 8411, None).await;
 
   // A stop naming no job, or two, and an item with no running job are refused.
   let (status, refused) = job_stop(port, json!({ "agentName": agent, "reason": "which one" })).await;
@@ -124,7 +124,7 @@ async fn a_stop_needs_no_turn_of_its_own_and_names_exactly_one_job() {
   assert_eq!((status, refused["code"].as_str()), (400, Some("bad-request")), "{refused}");
 
   let (status, refused) =
-    job_stop(port, json!({ "agentName": agent, "jobId": 7, "itemId": 41, "reason": "both" })).await;
+    job_stop(port, json!({ "agentName": agent, "jobId": 7201, "itemId": 8411, "reason": "both" })).await;
 
   assert_eq!((status, refused["code"].as_str()), (400, Some("bad-request")), "{refused}");
 
@@ -143,19 +143,19 @@ async fn a_stop_needs_no_turn_of_its_own_and_names_exactly_one_job() {
     (&json!("stopped"), &json!("stopped"), &json!("The owner called it off."))
   );
   assert_answers_the_job_schema("stop_job", &stopped);
-  assert_eq!(call(port, reqwest::Method::GET, "/assignments/7", None).await.1["state"], "released");
+  assert_eq!(call(port, reqwest::Method::GET, "/assignments/7201", None).await.1["state"], "released");
 
   let (status, refused) =
-    job_stop(port, json!({ "agentName": agent, "jobId": 7, "reason": "again" })).await;
+    job_stop(port, json!({ "agentName": agent, "jobId": 7201, "reason": "again" })).await;
 
   assert_eq!(status, 409, "a job already stopped is refused: {refused}");
 
   // Another supervisor stops its own job, its turn answering a room's messages rather than its owner's word.
-  running(&scratch, "worker-b", 8, 42, None).await;
+  running(&scratch, "worker-b", 7202, 8412, None).await;
 
   let (status, stopped) = job_stop(
     port,
-    json!({ "agentName": "second-stopping-supervisor", "itemId": 42, "reason": "The room asked." }),
+    json!({ "agentName": "second-stopping-supervisor", "itemId": 8412, "reason": "The room asked." }),
   )
   .await;
 
