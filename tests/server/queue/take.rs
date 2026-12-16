@@ -2882,3 +2882,339 @@ async fn a_seat_whose_engine_is_full_asks_nothing_and_the_reason_names_the_serve
     "{standing:?}"
   );
 }
+
+// ── stage waits: a stage naming no agent waiting for its supervisor ───────────────────────────────────────────
+
+// A live job at its implementation stage with its stage seats kept as `stages` names, ready to have a stage moved.
+async fn stage_job(scratch: &Scratch, job: i64, item: i64, stages: Value) {
+  let pipeline = agency_jobs::pipeline_graph::default();
+  let plan = ["one", "two", "three"];
+  let nodes = agency_jobs::pipeline_graph::Progress::from_stage(&pipeline, Some(2), plan.len()).unwrap();
+  let seats = json!({ "place": GLOBAL_PLACE, "account": ACCOUNT, "stages": stages });
+
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "review_stages", "review_stage", "review_turn", "stage_seats",
+           "review_nodes")
+         VALUES ($1, $2, 77, 'harness', $1, 'worker-stage', 'running', 0, 'work', $3, 2, 'work', $4, $5)"#,
+      vec![
+        job.into(),
+        item.into(),
+        serde_json::to_string(&plan).unwrap().into(),
+        seats.to_string().into(),
+        serde_json::to_string(&nodes).unwrap().into(),
+      ],
+    )
+    .await;
+}
+
+// A stage wait as the job writes it when its stage names no agent.
+fn a_stage_wait(job: i64, item: i64, key: &str) -> agency_jobs::queue::stage_waits::StageWait {
+  agency_jobs::queue::stage_waits::StageWait {
+    job,
+    item,
+    key: key.to_owned(),
+    role: "coder".to_owned(),
+    model: None,
+    place: GLOBAL_PLACE.to_owned(),
+    account: Some(ACCOUNT),
+    node: None,
+    since: 1,
+    question: None,
+    waited_at: None,
+  }
+}
+
+// A free seat asks its supervisor about a stage waiting for a seat before the top item of its place, with the job
+// number, the stage key and the role in its words, and the wait keeps the question it was asked.
+#[tokio::test]
+async fn a_free_seat_asks_for_a_waiting_stage_before_the_top_item() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+
+  let wait = a_stage_wait(71, 41, "implementation");
+
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  let read = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  let asked = peers.bodies("POST /questions");
+
+  assert_eq!(asked.len(), 1, "the stage wait is asked about before the top item");
+  assert_eq!(asked[0]["askerName"], "coder-a");
+  assert_eq!(asked[0]["itemId"], 41);
+
+  let text = asked[0]["text"].as_str().unwrap_or_default();
+
+  assert!(
+    text.contains("Job#41") && text.contains("implementation") && text.contains("coder"),
+    "the question names the job, the stage key and the role: {text}"
+  );
+
+  let kept = agency_jobs::queue::stage_waits::read(db, 71, "implementation")
+    .await
+    .unwrap()
+    .expect("the wait stands");
+
+  assert!(kept.question.is_some(), "the wait keeps the question the take put: {kept:?}");
+  assert_eq!(take::open(db).await.unwrap().len(), 1, "one ask stands");
+
+  let told = peers.told("queue-ask:coder-a");
+
+  assert!(
+    told
+      .iter()
+      .any(|notice| notice["summary"].as_str().unwrap_or_default().contains("implementation")),
+    "the seat's notice names the stage: {told:?}"
+  );
+}
+
+// A seat of another role, another place, another model or another node is asked for no stage wait, and with no item
+// open it asks nothing at all.
+#[tokio::test]
+async fn a_seat_of_another_role_place_model_or_node_is_asked_for_no_stage_wait() {
+  let mut wait = a_stage_wait(71, 41, "implementation");
+
+  wait.model = Some("claude-opus-5".to_owned());
+  wait.node = Some("node-a".to_owned());
+
+  let mut right = seat("coder-a", Some(GLOBAL_PLACE));
+
+  right.model = Some("claude-opus-5".to_owned());
+  right.home_node = Some("node-a".to_owned());
+  assert!(take::serves_stage(&right, &wait), "the matching seat takes it");
+
+  let mut role = right.clone();
+  role.role = "reviewer".to_owned();
+  assert!(!take::serves_stage(&role, &wait), "another role");
+
+  let mut place = right.clone();
+  place.place = Some("project-3".to_owned());
+  assert!(!take::serves_stage(&place, &wait), "another place");
+
+  let mut model = right.clone();
+  model.model = Some("deepseek-flash".to_owned());
+  assert!(!take::serves_stage(&model, &wait), "another model");
+
+  let mut node = right.clone();
+  node.home_node = Some("node-b".to_owned());
+  assert!(!take::serves_stage(&node, &wait), "another node");
+
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  let read = standing(vec![], vec![role, place, model, node]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  assert!(
+    peers.bodies("POST /questions").is_empty(),
+    "no seat that cannot take the stage asks about it"
+  );
+}
+
+// A `start` answer gives the waiting stage the agent of the seat that asked, writes it through the job's lease,
+// records the ask `seated` and forgets the wait.
+#[tokio::test]
+async fn a_start_answer_gives_a_waiting_stage_the_seat_that_asked() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 72, 42, json!({})).await;
+  peers.set(42, json!({ "id": 42, "state": "leased", "title": "stage job", "labels": {} }));
+
+  let mut wait = a_stage_wait(72, 42, "implementation");
+
+  wait.question = Some(7);
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+  stand_an_ask(&scratch, 42, "coder-a", 7).await;
+
+  let house = tempfile::TempDir::new().unwrap();
+  let ground = crate::support::grounds::ground_with(db.clone(), house.path(), &vars);
+  let front =
+    Arc::new(agency_server::control::Front::new("test-front".to_owned(), Arc::new(ground)).unwrap());
+  let service = JobService::of(&vars).expect("a job service");
+
+  assert!(
+    take::answered(db, &vars, &front, &service, 7, START, None)
+      .await
+      .expect("the answer is carried out")
+  );
+
+  let ask = take::by_question(db, 7).await.unwrap().unwrap();
+
+  assert_eq!((ask.state.as_str(), ask.outcome.as_deref()), ("seated", Some("seated")));
+  assert!(
+    agency_jobs::queue::stage_waits::read(db, 72, "implementation").await.unwrap().is_none(),
+    "the wait is forgotten once the stage has its agent"
+  );
+
+  let row = store::one(db, r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = 72"#, vec![])
+    .await
+    .unwrap()
+    .unwrap();
+  let seats: Value =
+    serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
+
+  assert_eq!(seats["stages"]["implementation"]["agent"], "coder-a", "{seats}");
+
+  let merged = peers.merged(42).expect("the stage label is written through the job's lease");
+
+  assert_eq!(merged["labels"]["agent-implementation"], "coder-a", "{merged}");
+}
+
+// A `wait` answer leaves the stage waiting, writes no label on the item, and asks the supervisor again only once
+// the span has passed.
+#[tokio::test]
+async fn a_wait_answer_leaves_a_stage_waiting_and_asks_again_after_its_span() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 74, 44, json!({})).await;
+  peers.set(44, json!({ "id": 44, "state": "leased", "title": "stage job", "roomId": 5 }));
+
+  let mut wait = a_stage_wait(74, 44, "verification");
+
+  wait.question = Some(8);
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+  stand_an_ask(&scratch, 44, "coder-a", 8).await;
+
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+  let service = JobService::of(&vars).expect("a job service");
+
+  assert!(
+    take::answered(db, &vars, &own, &service, 8, WAIT, Some("the verifier is busy"))
+      .await
+      .expect("the answer is carried out")
+  );
+
+  let ask = take::by_question(db, 8).await.unwrap().unwrap();
+
+  assert_eq!((ask.state.as_str(), ask.outcome.as_deref()), ("waiting", Some("waiting")));
+  assert!(
+    peers.merged(44).is_none(),
+    "a running job's lease holds its labels fixed, so none is written"
+  );
+
+  let kept = agency_jobs::queue::stage_waits::read(db, 74, "verification")
+    .await
+    .unwrap()
+    .expect("the wait stands");
+  let waited = kept.waited_at.expect("the moment of the wait is kept");
+
+  assert_eq!(kept.question, None, "the ask is closed: {kept:?}");
+
+  let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, waited)
+    .await
+    .expect("the take looked within the span");
+  assert!(
+    peers.bodies("POST /questions").is_empty(),
+    "the stage is not asked about again within the span"
+  );
+
+  let span = policy::queue_idle::QUEUE_IDLE.ask_again_seconds.saturating_mul(1000);
+
+  take::pass(db, &vars, &own, &read, waited + span + 1)
+    .await
+    .expect("the take looked past the span");
+  assert_eq!(
+    peers.bodies("POST /questions").len(),
+    1,
+    "the stage is asked about again once the span passed"
+  );
+}
+
+// A seat promised to a moved stage asks for neither an item nor another job's stage until the job holds it, and
+// asks as usual once its active request names it.
+#[tokio::test]
+async fn a_seat_promised_to_a_moved_stage_asks_for_nothing_until_the_job_holds_it() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(
+    &scratch,
+    73,
+    43,
+    json!({ "implementation": { "agent": "coder-a", "model": null, "role": "coder" } }),
+  )
+  .await;
+  stage_job(&scratch, 75, 41, json!({})).await;
+
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "other stage", "roomId": 5 }));
+
+  let wait = a_stage_wait(75, 41, "implementation");
+
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  let read = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  assert!(
+    peers.bodies("POST /questions").is_empty(),
+    "the seat promised to job 73 asks about neither the item nor the other job's stage"
+  );
+  assert!(take::open(db).await.unwrap().is_empty(), "no ask stands");
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",
+           "model", "effort", "capacity", "state", "enqueued_at", "class", "seat")
+         VALUES ('held-a', 'held-a', 'job-73', 'job', 'coder', '/checkouts/', 'deepseek', 'deepseek-flash', '',
+           1, 'active', 0, 'foreground', 'coder-a')"#,
+      vec![],
+    )
+    .await;
+
+  take::pass(db, &vars, &own, &read, now_ms())
+    .await
+    .expect("the take looked once the job holds the seat");
+
+  let asked = peers.bodies("POST /questions");
+
+  assert_eq!(asked.len(), 1, "the seat asks as usual once its request names it");
+  assert_eq!(asked[0]["itemId"], 41, "the oldest stage wait of another job is asked first");
+}

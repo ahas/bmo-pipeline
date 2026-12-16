@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use store::{all, one, run};
 
 use crate::agency;
+use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL, for_accounts, open_of, serves};
 use agency_server::control::Front;
 use agency_server::outbox;
@@ -366,6 +367,7 @@ pub mod outcome {
   pub const LAUNCHED: &str = "launched";
   pub const WAITING: &str = "waiting";
   pub const REFUSED: &str = "refused";
+  pub const SEATED: &str = "seated";
 }
 
 /// One ask, as the store keeps it.
@@ -730,6 +732,34 @@ pub fn top_item<'a>(
   askable.into_iter().find(|item| held_by(standing, item, held.get(&item.id)).is_none())
 }
 
+/// Whether `agent` may take the stage waiting under `wait`: of its place and role, on the model the stage names
+/// where it names one, a seat the wait's account may take, and standing on the node the job's checkout stands on
+/// where the agent names a home (docs/agent-control.md, 「A free seat asks for the top item of its place」).
+pub fn serves_stage(agent: &RoleAgent, wait: &StageWait) -> bool {
+  agent.place.as_deref() == Some(wait.place.as_str())
+    && agent.role == wait.role
+    && wait.model.as_deref().is_none_or(|model| agent.runs(model))
+    && agency_server::role_agents::Launcher {
+      account: wait.account,
+      run_place: None,
+    }
+    .may_seat(agent)
+    && agent.stands_on(wait.node.as_deref())
+}
+
+/// The stage wait at its job and key changed as `change` does, where it still stands.
+async fn stage_wait_set(
+  db: &DatabaseConnection,
+  job: i64,
+  key: &str,
+  change: impl FnOnce(&mut StageWait),
+) -> Result<(), String> {
+  let Some(mut current) = stage_waits::read(db, job, key).await? else { return Ok(()) };
+
+  change(&mut current);
+  stage_waits::write(db, &current).await
+}
+
 /// The whole of one look at the take: every ask whose item or seat moved is taken back, every open one still
 /// standing is kept told, every `start` answer kept for the machine's room or a free checkout is carried out once
 /// its block has passed, every wait whose named thing has come is taken off its item, and every seat that may ask
@@ -750,6 +780,26 @@ pub async fn pass(
     return Err(NO_ASKER.to_owned());
   };
 
+  let live: BTreeSet<i64> = all(
+    db,
+    &format!(r#"SELECT "id" FROM "jobs" WHERE "state" IN {}"#, agency_server::job_facts::LIVE),
+    vec![],
+  )
+  .await
+  .map_err(|why| why.detail)?
+  .iter()
+  .filter_map(|row| row.try_get::<i64>("", "id").ok())
+  .collect();
+  let mut waits: Vec<StageWait> = Vec::new();
+
+  for wait in stage_waits::every(db).await? {
+    if live.contains(&wait.job) {
+      waits.push(wait);
+    } else {
+      stage_waits::forget(db, wait.job, &wait.key).await?;
+    }
+  }
+
   let asks = standing_asks(db).await.map_err(|why| why.detail)?;
   let mut held = holding(db, now).await.map_err(|why| why.detail)?;
   let items: BTreeMap<i64, &Open> = standing.open.iter().map(|item| (item.id, item)).collect();
@@ -761,6 +811,74 @@ pub async fn pass(
   let mut failed: BTreeMap<i64, Failure> = BTreeMap::new();
 
   for ask in &asks {
+    // An ask whose question a stage wait holds is about the stage and not about an item: its answer names the
+    // stage a seat, and a wait a seat can no longer take is taken back.
+    if let Some(wait) = waits.iter().find(|wait| wait.question == Some(ask.question)).cloned() {
+      let seat = seats.get(ask.agent.as_str()).copied();
+
+      if !seat.is_some_and(|seat| serves_stage(seat, &wait)) {
+        let said = "the seat serves the stage's place, role or road no longer";
+
+        match withdraw(db, vars, &service, ask, said).await {
+          Ok(()) => {
+            if let Err(why) =
+              stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await
+            {
+              eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
+            }
+          }
+          Err(why) => {
+            eprintln!("queue: the {} stage ask of job {} was not taken back: {why}", wait.key, wait.job);
+            failed.insert(
+              wait.item,
+              Failure::of(Step::Withdraw, format!("its stage ask would not be taken back: {why}")),
+            );
+          }
+        }
+
+        continue;
+      }
+
+      if ask.state == "open" {
+        match asker.settled_answer(ask.question).await {
+          Ok(Some((choice, said))) => {
+            if let Err(why) =
+              answered(db, vars, front, &service, ask.question, &choice, said.as_deref()).await
+            {
+              eprintln!("queue: the answer to question #{} was not carried out: {why}", ask.question);
+
+              if let Err(kept) = answer_failed(db, ask.question, &why).await {
+                eprintln!("queue: what the answer could not do was not kept: {kept}");
+              }
+            }
+          }
+          answer => {
+            if let Err(why) = answer {
+              eprintln!(
+                "queue: the {} stage wait of job {} was not read for its answer: {why}",
+                wait.key, wait.job
+              );
+            }
+
+            if now - ask.told_at >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000)
+              && let Err(why) = tell_stage(db, vars, &service, ask, seat, &wait).await
+            {
+              eprintln!(
+                "queue: the {} stage wait of job {} was not asked about again: {why}",
+                wait.key, wait.job
+              );
+              failed.insert(
+                wait.item,
+                Failure::of(Step::Ask, format!("its stage ask would not be told again: {why}")),
+              );
+            }
+          }
+        }
+      }
+
+      continue;
+    }
+
     let item = items.get(&ask.item).copied();
     let seat = seats.get(ask.agent.as_str()).copied();
     let moved = item.is_none_or(|item| item.queue != ask.place);
@@ -851,10 +969,56 @@ pub async fn pass(
   failed.extend(ends);
   // Every wait this look took off its item is worked, whatever the item looked like when the look read the queue.
   let cleared: BTreeSet<i64> = ended.into_iter().collect();
+  let mut waits = stage_waits::every(db).await?;
+
+  waits.retain(|wait| live.contains(&wait.job));
+
+  let mut open_questions: BTreeSet<i64> = standing_asks(db)
+    .await
+    .map_err(|why| why.detail)?
+    .into_iter()
+    .filter(|ask| ask.state == "open" || ask.state == PENDING)
+    .map(|ask| ask.question)
+    .collect();
+  let promised = crate::control::work::promised_seats(front.ground()).await?;
 
   if Receiver::of(vars).is_some() {
     for agent in standing.agents.iter().filter(|agent| may_ask(standing, agent)) {
-      if asking.contains(agent.name.as_str()) {
+      if asking.contains(agent.name.as_str()) || promised.contains(&agent.name) {
+        continue;
+      }
+
+      // A stage waiting for its supervisor to give it a seat is asked about before the top item of the seat's
+      // place: the work of the job already stands with its checkout and lease, so it is cleared first
+      // (docs/agent-control.md, 「A free seat asks for the top item of its place」).
+      let wait_at = waits.iter().position(|wait| {
+        serves_stage(agent, wait)
+          && wait.question.is_none_or(|question| !open_questions.contains(&question))
+          && wait
+            .waited_at
+            .is_none_or(|waited| now - waited >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000))
+      });
+
+      if let Some(at) = wait_at {
+        let wait = waits[at].clone();
+
+        match asked_stage(db, vars, &service, &asker, agent, &wait, now).await {
+          Ok(Some(ask)) => {
+            waits[at].question = Some(ask.question);
+            open_questions.insert(ask.question);
+            failed.remove(&wait.item);
+          }
+          Ok(None) => {}
+          Err(why) => {
+            eprintln!(
+              "queue: the seat {} did not ask for the {} stage of Job#{}: {why}",
+              agent.name, wait.key, wait.item
+            );
+            failed
+              .insert(wait.item, Failure::of(Step::Ask, format!("its stage ask would not be put: {why}")));
+          }
+        }
+
         continue;
       }
 
@@ -1059,6 +1223,119 @@ async fn tell(
       "sort": "job",
       "kind": ask.notice_kind(orderer.room),
       "summary": format!("The seat {} asks for Job#{}", agent.name, item.id),
+      "run": Value::Null,
+    })),
+    Keep::Kept,
+  )
+  .keyed(ask.owed())
+  .marked(ask.question.to_string());
+
+  outbox::owe(db, vars, notice).await?;
+  retold(db, ask.id, agency_server::now_ms()).await.map_err(|why| why.detail)?;
+
+  Ok(())
+}
+
+/// The stage wait `agent` is asked to take: the job service's question the supervisor answers alone, and the
+/// notice of it owed to the item's orderer (docs/job-review.md, 「Stages」). A question whose notice reached
+/// nobody is closed `unsent` and its ask taken back, so no stage stands asked about that nobody was told of.
+async fn asked_stage(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  asker: &JobService,
+  agent: &RoleAgent,
+  wait: &StageWait,
+  now: i64,
+) -> Result<Option<Ask>, String> {
+  let item = wait.item.to_string();
+  let said = fill_marks(
+    &QUEUE_IDLE.ask_stage_question,
+    &[
+      ("agent", &agent.name),
+      ("role", &agent.role),
+      ("provider", agent.provider.as_deref().unwrap_or_default()),
+      ("model", agent.model.as_deref().unwrap_or_default()),
+      ("place", &wait.place),
+      ("item", &item),
+      ("key", &wait.key),
+      ("asked", "being put now"),
+    ],
+  );
+  let question = asker
+    .ask(&json!({
+      "askerName": agent.name,
+      "itemId": wait.item,
+      "addressee": "supervisor",
+      "supervisorOnly": true,
+      "toldByAsker": true,
+      "text": said,
+      "choices": choices(),
+    }))
+    .await?;
+  let Some(ask) = put(db, wait.item, &agent.name, &wait.place, question, now)
+    .await
+    .map_err(|why| why.detail)?
+  else {
+    service.close_unsent(question).await;
+    println!(
+      "queue: the seat {} leaves the {} stage of Job#{} to the ask another look put first; its question {question} \
+       is closed unsent",
+      agent.name, wait.key, wait.item
+    );
+
+    return Ok(None);
+  };
+
+  if let Err(why) = tell_stage(db, vars, service, &ask, Some(agent), wait).await {
+    service.close_unsent(question).await;
+    let_go(db, ask.id, Some("the notice reached nobody"), now)
+      .await
+      .map_err(|why| why.detail)?;
+
+    return Err(why);
+  }
+
+  stage_wait_set(db, wait.job, &wait.key, |current| current.question = Some(question)).await?;
+  println!(
+    "queue: the seat {} asks for the {} stage of Job#{} (question {question})",
+    agent.name, wait.key, wait.item
+  );
+
+  Ok(Some(ask))
+}
+
+/// The notice of a stage ask: one while it stands open, replaced and never added to.
+async fn tell_stage(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  ask: &Ask,
+  agent: Option<&RoleAgent>,
+  wait: &StageWait,
+) -> Result<(), String> {
+  let Some(agent) = agent else { return Ok(()) };
+  let item = service.item(wait.item).await?.unwrap_or_else(|| json!({ "id": wait.item }));
+  let orderer = service.orderer_of(&item).await?;
+  let said = fill_marks(
+    &QUEUE_IDLE.ask_stage_order,
+    &[
+      ("agent", &agent.name),
+      ("role", &agent.role),
+      ("model", agent.model.as_deref().unwrap_or_default()),
+      ("key", &wait.key),
+      ("item", &wait.item.to_string()),
+      ("asked", &format!("#{}", ask.question)),
+    ],
+  );
+  let notice = Notice::instruction(
+    agency_server::outbox::tagged(json!({
+      "room": orderer.room,
+      "said": { "order": agency_server::outbox::one_line(said) },
+      "agentName": orderer.ordered_by,
+      "sort": "job",
+      "kind": ask.notice_kind(orderer.room),
+      "summary": format!("The seat {} asks for the {} stage of Job#{}", agent.name, wait.key, wait.item),
       "run": Value::Null,
     })),
     Keep::Kept,
@@ -1297,6 +1574,8 @@ pub async fn answered(
     return Ok(false);
   }
 
+  let stage = stage_waits::every(db).await?.into_iter().find(|wait| wait.question == Some(question));
+
   outbox::let_go(db, vars, &ask.owed()).await?;
   // The answer is taken up by the road that writes it first: where the other road has it already, nothing of this
   // one is done, and the ask is left as that road leaves it.
@@ -1305,11 +1584,86 @@ pub async fn answered(
   }
   let seat = agency_server::role_agents::named(db, &ask.agent).await.map_err(|why| why.detail)?;
 
+  if let Some(wait) = stage {
+    return match choice {
+      START => seated_stage(db, vars, front, service, &ask, &wait, now).await,
+      WAIT => waited_stage(db, &ask, &wait, said.unwrap_or_default(), now).await,
+      _ => {
+        if let Err(why) = stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await {
+          eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
+        }
+
+        refused(db, vars, service, &ask, "the answer gives neither start nor wait", now).await
+      }
+    };
+  }
+
   match choice {
     START => started(db, vars, front, service, &ask, seat.as_ref(), now).await,
     WAIT => waited(db, vars, service, &ask, seat.as_ref(), said.unwrap_or_default(), now).await,
     _ => refused(db, vars, service, &ask, "the answer gives neither start nor wait", now).await,
   }
+}
+
+/// The `start` answer of a stage's ask carried out: the stage is given the agent of the seat that asked, written on
+/// the job's stage seats and through its lease as a move after the supervisor's word does (docs/job-review.md,
+/// 「Stages」). Where the move is refused the wait stands for another ask and the answer is refused with the
+/// sentence that says why.
+async fn seated_stage(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  front: &Arc<Front>,
+  service: &JobService,
+  ask: &Ask,
+  wait: &StageWait,
+  now: i64,
+) -> Result<bool, String> {
+  let wanted = crate::control::job_moves::Wanted::Agent(ask.agent.clone());
+
+  match crate::control::job_moves::seat_moved(front.ground(), wait.job, &wait.key, &wanted).await {
+    Ok(_) => {
+      stage_waits::forget(db, wait.job, &wait.key).await?;
+      carried(db, ask.id, outcome::SEATED, None, now).await.map_err(|why| why.detail)?;
+      println!(
+        "queue: the {} stage of Job#{} goes to {}: the supervisor answered start",
+        wait.key, wait.item, ask.agent
+      );
+
+      Ok(true)
+    }
+    Err(refusal) => {
+      if let Err(why) = stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await {
+        eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
+      }
+
+      refused(db, vars, service, ask, &refusal.error, now).await
+    }
+  }
+}
+
+/// The `wait` answer of a stage's ask taken: the stage keeps waiting and is asked about again once
+/// `ask_again_seconds` has passed. No label goes on the item, since a running job's lease holds its labels fixed.
+async fn waited_stage(
+  db: &DatabaseConnection,
+  ask: &Ask,
+  wait: &StageWait,
+  said: &str,
+  now: i64,
+) -> Result<bool, String> {
+  let why = said.trim();
+
+  stage_wait_set(db, wait.job, &wait.key, |current| {
+    current.question = None;
+    current.waited_at = Some(now);
+  })
+  .await?;
+  carried(db, ask.id, outcome::WAITING, Some(why), now).await.map_err(|why| why.detail)?;
+  println!(
+    "queue: the {} stage of Job#{} waits, on the supervisor's answer: {why}",
+    wait.key, wait.item
+  );
+
+  Ok(true)
 }
 
 /// The `start` answer carried out on the seat the ask named and no other.

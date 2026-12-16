@@ -10,6 +10,7 @@ use agency_jobs::node_agents::declaration_name;
 use agency_jobs::pipeline_graph::{Progress, install, stage_of, stand, steps};
 use agency_server::job_listener::Moment;
 use agency_server::places::Ground;
+use agency_server::queue::orderer::JobService;
 use agency_server::queue::{cancels, settings, stops};
 use agency_server::run_ledger::{self, Opening};
 use agency_server::turn_marks;
@@ -144,10 +145,25 @@ async fn forking_with_peers(
   worker: &str,
   job: i64,
 ) -> (Arc<Ground>, Peers) {
-  forking_over(scratch, home, pipeline, worker, job, &[]).await
+  forking_over(scratch, home, pipeline, worker, job, &[], true).await
 }
 
-// The same, on a ground whose variables carry `more` too.
+// The same with every branch node naming no agent, so each branch waits for its supervisor.
+const ACCOUNT: i64 = 7;
+
+async fn forking_bare(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  pipeline: Pipeline,
+  worker: &str,
+  job: i64,
+) -> (Arc<Ground>, Peers) {
+  forking_over(scratch, home, pipeline, worker, job, &[], false).await
+}
+
+// The same, on a ground whose variables carry `more` too. With `named`, each node naming no agent of its own gets
+// an agent of its role kept on its seat, so its run goes out without waiting; without, the stages keep no agent
+// and wait for their supervisor.
 async fn forking_over(
   scratch: &Scratch,
   home: &std::path::Path,
@@ -155,6 +171,7 @@ async fn forking_over(
   worker: &str,
   job: i64,
   more: &[(&str, String)],
+  named: bool,
 ) -> (Arc<Ground>, Peers) {
   standalone(&home.join("data"));
   let (peers, mut vars) = crate::support::peers::stand().await;
@@ -176,12 +193,64 @@ async fn forking_over(
   let nodes = Progress::from_stage(&pipeline, Some(1), stages.len()).unwrap();
 
   running_at(scratch, worker, job, job + 40, &words, 1).await;
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_nodes" = $2 WHERE "id" = $1"#,
-      vec![job.into(), serde_json::to_string(&nodes).unwrap().into()],
-    )
-    .await;
+
+  let mut seats = serde_json::Map::new();
+
+  if named {
+    let mut branch_round: std::collections::BTreeMap<String, usize> = Default::default();
+
+    for node in &pipeline.node {
+      if node.seat.is_some() || node.declare.is_some() {
+        continue;
+      }
+
+      if !matches!(node.agent.as_str(), "scout" | "verifier" | "coder") {
+        continue;
+      }
+
+      let index = if node.key.starts_with("review_") {
+        let at = branch_round.entry(node.agent.clone()).or_insert(0);
+
+        *at += 1;
+        *at
+      } else {
+        1
+      };
+
+      seats.insert(
+        node.key.clone(),
+        json!({ "agent": format!("{}-{:02}", node.agent, index), "model": null, "role": node.agent }),
+      );
+    }
+
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "review_nodes" = $2, "stage_seats" = $3 WHERE "id" = $1"#,
+        vec![
+          job.into(),
+          serde_json::to_string(&nodes).unwrap().into(),
+          json!({ "place": "todo", "account": null, "stages": seats }).to_string().into(),
+        ],
+      )
+      .await;
+  } else {
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "review_nodes" = $2, "stage_seats" = $3 WHERE "id" = $1"#,
+        vec![
+          job.into(),
+          serde_json::to_string(&nodes).unwrap().into(),
+          json!({ "place": "todo", "account": ACCOUNT, "stages": seats }).to_string().into(),
+        ],
+      )
+      .await;
+    scratch
+      .run(
+        r#"UPDATE "role_agents" SET "owner_account" = $1 WHERE "owner_account" IS NULL"#,
+        vec![ACCOUNT.into()],
+      )
+      .await;
+  }
 
   (ground, peers)
 }
@@ -438,21 +507,132 @@ async fn a_job_holds_no_more_seats_for_its_branches_than_its_most() {
 
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
-  let ground = forking(&scratch, home.path(), wide(), "worker-wd", 82).await;
+  let (ground, peers) = forking_bare(&scratch, home.path(), wide(), "worker-wd", 82).await;
   let sessions = StandIn::holding();
 
+  peers.lock().unwrap().items.insert(
+    122,
+    json!({
+      "id": 122,
+      "title": "item 122",
+      "brief": "",
+      "background": null,
+      "goal": "",
+      "conversation": [],
+      "state": "leased",
+      "queueName": "todo",
+      "position": 0,
+      "priority": 0,
+      "labels": {},
+      "approvals": [],
+      "createdAt": 0,
+      "changedAt": 0,
+      "roomId": 5,
+    }),
+  );
   forked_out(&ground, &sessions, 82).await;
 
-  let mut runs: Vec<String> = sent(&sessions, 3).await.into_iter().map(|(run, _)| run).collect();
+  // A branch naming no agent waits with its own stage wait, and the cap of three branch turns still holds: the
+  // fourth branch waits a turn to end before it enters its wait.
+  let mut named: Vec<String> = Vec::new();
 
-  runs.sort_unstable();
-  assert_eq!(runs, ["a", "b", "c"].map(|key| format!("job-82-branch-review_{key}")));
-  assert_eq!(branch_seats(&scratch, 82).await, 3);
-  assert_eq!(row(&scratch, 82).await["nodes"]["review_d"]["seat"], Value::Null);
+  for _ in 0..600 {
+    let waits = agency_jobs::queue::stage_waits::every(scratch.db()).await.unwrap();
 
-  finish(&ground, &sessions, 82, "review_b", "B read it all.").await;
+    named = waits.iter().filter(|wait| wait.job == 82).map(|wait| wait.key.clone()).collect();
 
-  assert_eq!(sent(&sessions, 4).await[3].0, "job-82-branch-review_d");
+    if named.len() >= 3 {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  assert_eq!(named.len(), 3, "three branches wait, each with its own record: {named:?}");
+  named.sort();
+  assert_eq!(named, ["review_a", "review_b", "review_c"]);
+  assert!(sessions.runs().is_empty(), "no branch turn goes out while its stage waits");
+  assert_eq!(branch_seats(&scratch, 82).await, 0);
+
+  let agents = agency_server::role_agents::every(scratch.db()).await.unwrap();
+  let read = agency_jobs::watches::queue_idle::Standing {
+    accounts: [ACCOUNT].into(),
+    agents,
+    ..agency_jobs::watches::queue_idle::Standing::default()
+  };
+  let front =
+    Arc::new(agency_server::control::Front::new("test-front".to_owned(), ground.clone()).unwrap());
+
+  agency_jobs::queue::take::pass(scratch.db(), ground.vars(), &front, &read, agency_server::now_ms())
+    .await
+    .expect("the take looked");
+
+  let open = agency_jobs::queue::take::open(scratch.db()).await.unwrap();
+
+  assert_eq!(open.len(), 1, "one branch's stage is asked about at a time");
+  let question = open[0].question;
+  let asked = agency_jobs::queue::stage_waits::every(scratch.db())
+    .await
+    .unwrap()
+    .into_iter()
+    .find(|wait| wait.question == Some(question))
+    .expect("the ask belongs to a stage wait");
+  let service = JobService::of(ground.vars()).expect("a job service");
+
+  assert!(
+    agency_jobs::queue::take::answered(
+      scratch.db(),
+      ground.vars(),
+      &front,
+      &service,
+      question,
+      agency_jobs::queue::take::START,
+      None,
+    )
+    .await
+    .expect("the answer is carried out")
+  );
+
+  let turns = sent(&sessions, 1).await;
+  let (run, _) = &turns[0];
+
+  assert_eq!(run, &format!("job-82-branch-{}", asked.key));
+  assert_eq!(sessions.runs().len(), 1, "only the branch the supervisor gave a seat goes out");
+  assert_eq!(branch_seats(&scratch, 82).await, 1, "the branch it went out on holds one seat");
+
+  finish(&ground, &sessions, 82, &asked.key, "That branch read it all.").await;
+  done(&scratch, 82, &asked.key).await;
+
+  // The branch ended, so the fourth branch enters its wait, still no more than three branch turns at once.
+  for _ in 0..600 {
+    let named = agency_jobs::queue::stage_waits::every(scratch.db()).await.unwrap();
+    let fourth = named.iter().any(|wait| wait.job == 82 && wait.key == "review_d");
+
+    if fourth {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  let named = agency_jobs::queue::stage_waits::every(scratch.db()).await.unwrap();
+  let mut keys: Vec<String> =
+    named.iter().filter(|wait| wait.job == 82).map(|wait| wait.key.clone()).collect();
+  let mut expected: Vec<String> = ["review_a", "review_b", "review_c"]
+    .into_iter()
+    .filter(|key| *key != asked.key.as_str())
+    .map(str::to_owned)
+    .collect();
+
+  expected.push("review_d".to_owned());
+
+  keys.sort_unstable();
+  expected.sort_unstable();
+  assert_eq!(
+    keys, expected,
+    "the branch given a seat forgot its wait and the fourth branch entered its own"
+  );
+  assert_eq!(sessions.runs().len(), 1, "still only the one branch given a seat ran");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -883,7 +1063,7 @@ pub(super) async fn tooling(
   let socket = home.join("mcp-host.sock");
   let host = tool_host::stand(&socket);
   let more = tool_host::vars(&socket);
-  let (ground, peers) = forking_over(scratch, home, pipeline, worker, job, &more).await;
+  let (ground, peers) = forking_over(scratch, home, pipeline, worker, job, &more, true).await;
 
   (ground, peers, host)
 }

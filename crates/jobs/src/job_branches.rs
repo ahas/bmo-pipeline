@@ -472,7 +472,9 @@ async fn opening(ground: &Ground, id: i64, key: &str) -> Result<Option<Opened>, 
     return Ok(None);
   }
 
-  let opened = words_of(ground, id, &mut standing, key).await?;
+  let Some(opened) = words_of(ground, id, &mut standing, key).await? else {
+    return Ok(None);
+  };
 
   // A turn going out has said nothing yet of its work being done, and a stop left standing over its run's name by a
   // process that ended before taking it back would refuse it.
@@ -492,8 +494,13 @@ enum Opened {
   Tool(Node),
 }
 
-// The branch at `key` and what it opens on.
-async fn words_of(ground: &Ground, id: i64, standing: &mut Standing, key: &str) -> Result<Opened, String> {
+// The branch at `key` and what it opens on, or none where it goes no further.
+async fn words_of(
+  ground: &Ground,
+  id: i64,
+  standing: &mut Standing,
+  key: &str,
+) -> Result<Option<Opened>, String> {
   let pipeline = standing.pipeline();
   let count = standing.stages.len();
   let (Some(node), Some(stage)) = (pipeline.find(key), pipeline_graph::stage_of(&pipeline, key, count))
@@ -502,13 +509,19 @@ async fn words_of(ground: &Ground, id: i64, standing: &mut Standing, key: &str) 
   };
 
   if node.kind == NodeKind::Tool {
-    return Ok(Opened::Tool(node.clone()));
+    return Ok(Some(Opened::Tool(node.clone())));
   }
 
   let report = report_before(ground, id, standing, &pipeline, key).await?;
   let content = job_review::handover_content(ground, id, standing, stage, count, &report).await?;
   let words = job_review::stage_words(ground, standing, stage, &content).await;
-  let agent = work::branch_agent(ground, id, &pipeline, node).await?;
+  let agent = match work::branch_agent(ground, id, &pipeline, node).await? {
+    Some(agent) => Some(agent),
+    None => match work::wait_for_branch_seat(ground, id, node).await? {
+      Some(agent) => Some(agent),
+      None => return Ok(None),
+    },
+  };
   let branch = Branch {
     node: node.key.clone(),
     role: node.agent.clone(),
@@ -516,7 +529,7 @@ async fn words_of(ground: &Ground, id: i64, standing: &mut Standing, key: &str) 
     agent,
   };
 
-  Ok(Opened::Turn(branch, words))
+  Ok(Some(Opened::Turn(branch, words)))
 }
 
 // The report the node at `key` of a branch goes on from: the fork node's, which the job's row keeps, for the head
@@ -1056,7 +1069,7 @@ async fn follow(
     }
 
     // A tool node runs no turn, so no session of its own is followed.
-    let Opened::Turn(_, words) = words_of(ground, id, standing, key).await? else {
+    let Some(Opened::Turn(_, words)) = words_of(ground, id, standing, key).await? else {
       return Ok(None);
     };
 

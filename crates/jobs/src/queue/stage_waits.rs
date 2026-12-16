@@ -50,6 +50,15 @@ pub async fn forget(db: &impl ConnectionTrait, job: i64, key: &str) -> Result<()
   settings::forget(db, &record_key(job, key)).await.map_err(|why| why.detail)
 }
 
+/// The record written under its job and stage key, where one stands.
+pub async fn read(db: &impl ConnectionTrait, job: i64, key: &str) -> Result<Option<StageWait>, String> {
+  let Some(text) = settings::get(db, &record_key(job, key)).await.map_err(|why| why.detail)? else {
+    return Ok(None);
+  };
+
+  Ok(serde_json::from_str(&text).ok())
+}
+
 /// Every stage wait standing, oldest first: by the moment it was written, then by job and stage key.
 pub async fn every(db: &impl ConnectionTrait) -> Result<Vec<StageWait>, String> {
   let mut waits = vec![];

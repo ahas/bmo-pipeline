@@ -3921,6 +3921,64 @@ async fn stage_seats_of(ground: &Ground, id: i64) -> Result<Option<StageSeats>, 
   StageSeats::read(id, kept.as_deref())
 }
 
+/// The agents live jobs are promised by the seat their current stage names: each live job whose current stage's
+/// seat names an agent the job holds no active slot request on. The queue's take asks neither an item nor a stage
+/// of any seat promised here, so a seat a supervisor gave a job by moving its stage goes to that job across a
+/// restart (docs/job-review.md, 「A stage moved to another seat」).
+pub(crate) async fn promised_seats(ground: &Ground) -> Result<BTreeSet<String>, String> {
+  let rows = all(
+    &ground.db,
+    &format!(
+      r#"SELECT "id", "review_stage", "review_stages", "review_nodes", "stage_seats"
+         FROM "jobs" WHERE "state" IN {}"#,
+      agency_server::job_facts::LIVE
+    ),
+    vec![],
+  )
+  .await
+  .map_err(|why| format!("the promised seats could not be read: {}", why.detail))?;
+  let mut promised = BTreeSet::new();
+
+  for row in rows {
+    let id: i64 = row.try_get("", "id").map_err(|why| why.to_string())?;
+    let kept: Option<String> = row.try_get("", "stage_seats").map_err(|why| why.to_string())?;
+    let Some(config) = StageSeats::read(id, kept.as_deref())? else { continue };
+    let under: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
+    let plan: Vec<String> = row
+      .try_get::<Option<String>>("", "review_stages")
+      .ok()
+      .flatten()
+      .and_then(|text| serde_json::from_str(&text).ok())
+      .unwrap_or_default();
+    let pipeline =
+      crate::job_review::pipeline_kept(row.try_get("", "review_nodes").map_err(|why| why.to_string())?)
+        .map_err(|why| format!("job {id}: {why}"))?;
+    let total = i64::try_from(plan.len().max(pipeline.node.len())).unwrap_or_default();
+    let at_report = under.is_none() && !plan.is_empty();
+
+    if at_report {
+      continue;
+    }
+
+    let current = under.unwrap_or(1);
+    let Some(node) =
+      pipeline_graph::seat_node_at(&pipeline, current, usize::try_from(total).unwrap_or_default())
+    else {
+      continue;
+    };
+    let Some(agent) = config.stages.get(&node.key).and_then(|seat| seat.agent.clone()) else {
+      continue;
+    };
+    let on = kept_seat(ground, id).await?.and_then(|held| held.seat.or(held.agent_wanted));
+
+    if on.as_deref() != Some(agent.as_str()) {
+      promised.insert(agent);
+    }
+  }
+
+  Ok(promised)
+}
+
 /// The model a job's item names, as its row keeps it from the launch (docs/repositories.md, 「A model an item
 /// names」); none where its item named none, an error where the row cannot be read.
 pub async fn item_model_of_job(ground: &Ground, id: i64) -> Result<Option<Pin>, String> {
@@ -4438,6 +4496,106 @@ pub(crate) async fn branch_agent(
       crate::node_agents::seat_of(ground, &pipeline.name, node, config.and_then(|config| config.account))
         .await
     }
+  }
+}
+
+/// A branch naming no agent waits for its supervisor to give it a seat, as a stage does: its wait is kept under the
+/// job and the branch's node key, the job is held at its seat, and the wait looks until the branch's seat names
+/// an agent, the job was stopped, or the branch was stopped (docs/job-review.md, 「Stages」). `Some` is the agent
+/// the branch then goes out on; none where the branch goes no further.
+pub(crate) async fn wait_for_branch_seat(
+  ground: &Ground,
+  id: i64,
+  node: &Node,
+) -> Result<Option<String>, String> {
+  let key = node.key.as_str();
+  let mut waits = false;
+
+  loop {
+    if !waits {
+      waits = true;
+
+      let row = one(
+        &ground.db,
+        r#"SELECT "item_id", "worker_name" FROM "jobs" WHERE "id" = $1"#,
+        vec![id.into()],
+      )
+      .await
+      .map_err(|why| why.to_string())?;
+      let Some(row) = row else { return Ok(None) };
+      let item: i64 = row.try_get("", "item_id").map_err(|why| why.to_string())?;
+      let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
+      let node_name = agency_server::queue::workers::worker_row(&ground.db, &worker)
+        .await
+        .map_err(|why| why.detail)?
+        .and_then(|worker| worker.node)
+        .filter(|node| !node.trim().is_empty());
+      let config = stage_seats_of(ground, id).await?;
+      let place = config
+        .as_ref()
+        .map(|config| config.place.clone())
+        .unwrap_or_else(|| agency_server::queue::GLOBAL_PLACE.to_owned());
+      let account = config.as_ref().and_then(|config| config.account);
+      let model = config
+        .as_ref()
+        .and_then(|config| config.stages.get(key))
+        .and_then(|seat| seat.model.clone());
+      let record = StageWait {
+        job: id,
+        item,
+        key: key.to_owned(),
+        role: node.agent.clone(),
+        model,
+        place,
+        account,
+        node: node_name,
+        since: now_ms(),
+        question: None,
+        waited_at: None,
+      };
+
+      stage_waits::write(&ground.db, &record).await?;
+
+      let why = format!("stage {key} waits for the supervisor to give it a seat");
+      let hold =
+        agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, &node.agent, why.clone());
+
+      hold_job(ground, id, Some(hold), true).await;
+      noted_line(ground, id, &format!("Waiting: {why}")).await;
+    }
+
+    if stop_asked(ground, id).await || crate::job_branches::stopped(id, key) {
+      stage_waits::forget(&ground.db, id, key).await?;
+      release_branch_hold(ground, id, key).await;
+
+      return Ok(None);
+    }
+
+    if let Some(agent) = stage_seats_of(ground, id)
+      .await?
+      .and_then(|config| config.stages.get(key).cloned())
+      .and_then(|seat| seat.agent)
+    {
+      stage_waits::forget(&ground.db, id, key).await?;
+      release_branch_hold(ground, id, key).await;
+
+      return Ok(Some(agent));
+    }
+
+    tokio::time::sleep(SLOT_ASK_EVERY).await;
+  }
+}
+
+// A branch's seat hold let go once no other stage of the job still waits: another branch of the fork keeps the
+// job held until it too has its seat or stops.
+async fn release_branch_hold(ground: &Ground, id: i64, key: &str) {
+  let others = stage_waits::every(&ground.db)
+    .await
+    .map(|waits| waits.into_iter().any(|wait| wait.job == id && wait.key != key))
+    .unwrap_or(false);
+
+  if !others && job_held(ground, id).await {
+    hold_job(ground, id, None, false).await;
   }
 }
 
