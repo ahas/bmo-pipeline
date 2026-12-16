@@ -1903,7 +1903,7 @@ async fn a_resting_command_whose_awaited_work_moves_is_left_alone_until_that_wor
   std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
   let log = dir.path().join("check.log").to_string_lossy().into_owned();
   let output = dir.path().join("tasks/bwait.output").to_string_lossy().into_owned();
-  let wait = format!("until grep -q '^exit ' {log}; do sleep 0.05; done");
+  let wait = format!("until grep -q '^exit ' {log}; do sleep 0.5; done");
   // The job's own work: a process of the program's tree holding its log open as a check's output. Beside it the
   // command the round rests on, polling that log and writing nothing of its own.
   let script = "( exec -a held-check sleep 1000 ) >> \"$0\" 2>&1 & bash -c \"$1\" > \"$2\" 2>&1 & wait";
