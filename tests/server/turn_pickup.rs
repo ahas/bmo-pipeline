@@ -1048,7 +1048,10 @@ fn a_picked_up_turn_its_failed_request_ended_ends_on_the_failure_though_only_its
 
   assert_eq!(
     standing(&place, &turn),
-    Standing::Ended(Came::Failed(NO_TABLE.to_owned())),
+    Standing::Ended(Came::Errored {
+      error: NO_TABLE.to_owned(),
+      kind: Some("server_error".to_owned()),
+    }),
     "the step before the failed request is no answer"
   );
 
@@ -1096,7 +1099,13 @@ fn a_turn_in_a_pane_of_its_own_resting_on_its_program_s_error_ends_failed_on_it(
               "error": "server_error",
               "message": { "id": "e1", "model": "<synthetic>", "content": [{ "type": "text", "text": NO_TABLE }] } })],
   );
-  assert_eq!(standing_in_pane(&pane), Standing::Ended(Came::Failed(NO_TABLE.to_owned())));
+  assert_eq!(
+    standing_in_pane(&pane),
+    Standing::Ended(Came::Errored {
+      error: NO_TABLE.to_owned(),
+      kind: Some("server_error".to_owned()),
+    })
+  );
 }
 
 /// a turn picked up off its place's hooks, whose stop left the run open on a count expecting a turn none is

@@ -222,7 +222,7 @@ impl Attempt<String> for Turn {
         }
 
         Err(match self.said {
-          Some(said) => of_errored(said, "bmo"),
+          Some(said) => of_errored(said, None, "bmo"),
           None => Failure::limit(Some(now() + HOUR), None),
         })
       }

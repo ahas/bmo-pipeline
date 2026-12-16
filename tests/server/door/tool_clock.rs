@@ -1054,7 +1054,7 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
   let turn = Turn {
     name: name.into(),
     title: "the work".into(),
-    seat: Seat::Own(herdr::Herdr::there(herdr_model.socket.clone())),
+    seat: Seat::Own(herdr::Herdr::there(herdr_model.socket.clone()), None),
     cwd: at(&cwd),
     command: command.clone(),
     env: BTreeMap::from([
@@ -1210,7 +1210,7 @@ async fn the_door_cuts_a_job_turn_s_in_process_call_and_the_model_gets_a_result(
   let turn = Turn {
     name: "job-42".into(),
     title: "the work".into(),
-    seat: Seat::Own(herdr::Herdr::there(herdr_model.socket.clone())),
+    seat: Seat::Own(herdr::Herdr::there(herdr_model.socket.clone()), None),
     cwd: at(&cwd),
     command: command.clone(),
     env: BTreeMap::from([
@@ -1457,7 +1457,7 @@ async fn stall_turn(stands_still: bool) -> Vec<StallChange> {
   let turn = Turn {
     name: "job-41".into(),
     title: "the work".into(),
-    seat: Seat::Own(herdr::Herdr::there(herdr_model.socket.clone())),
+    seat: Seat::Own(herdr::Herdr::there(herdr_model.socket.clone()), None),
     cwd: at(&cwd),
     command: command.clone(),
     env: BTreeMap::from([

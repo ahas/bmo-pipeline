@@ -421,6 +421,11 @@ async fn the_mcp_server_s_calls_are_made_under_the_key_with_the_control_token_be
 
 #[tokio::test]
 async fn a_node_verb_s_node_service_read_from_the_settings_file_is_asked_under_the_key() {
+  // The verb reads the process environment first, which a deployed machine fills with its own node service's
+  // name; a blank value is the verb's word for none, so the test blanks it rather than trusting the runner.
+  // SAFETY: the standard library locks the environment around a write.
+  unsafe { std::env::set_var(agency_server::peers::node::ADDRESS.url, "") };
+
   let root = data_root_with_key();
   let callee = Callee::old(401).await;
   let scratch = Scratch::new().await;
