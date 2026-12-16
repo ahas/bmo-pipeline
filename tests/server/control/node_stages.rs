@@ -364,16 +364,6 @@ async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_wai
     )
     .await;
 
-  turn_marks::carrying(
-    "seat-giver",
-    "run-1",
-    Mark {
-      chat_id: -5,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
-
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = listener.local_addr().unwrap().port();
   let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground.clone()).unwrap()));
@@ -518,5 +508,4 @@ async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_wai
 
   carried.abort();
   let _ = carried.await;
-  turn_marks::ended("seat-giver", "run-1");
 }
