@@ -2926,14 +2926,6 @@ impl Route for ReviewJob {
       )));
     }
 
-    if crate::agency::mark_of_caller(&ask.agent_name, ask.place.as_deref()).await?.is_none() {
-      return Err(refused(
-        StatusCode::CONFLICT,
-        "no-turn",
-        format!("{} is carrying no turn to review a job for", ask.agent_name),
-      ));
-    }
-
     let ground = call.shared_ground();
     let sessions = sessions::of_call(&call);
     let id = ask.job_id;

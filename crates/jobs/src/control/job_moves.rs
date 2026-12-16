@@ -1,7 +1,7 @@
 //! A running job's stage moved to another seat (docs/api.md, 「assignments and jobs」): by the job's id or by its
-//! item, only for a turn the receiver marked privileged, so whether the turn may move it is agency's
-//! reading of the turn and never the model's word. The seat is judged as a launch judges one, and what the job
-//! kept of its launch is rewritten with the item's labels that name it, so the stage's next turn goes out on it.
+//! item, whoever or whatever the supervisor's turn was answering when it asked. The seat is judged as a launch
+//! judges one, and what the job kept of its launch is rewritten with the item's labels that name it, so the
+//! stage's next turn goes out on it.
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -17,7 +17,7 @@ use agency_server::places::Ground;
 use agency_server::repositories::{StageSeat, stage_agent_label, stage_model_label};
 use agency_server::role_agents::ItemSeats;
 
-/// One job's stage moved to a seat for the turn an agent carries now.
+/// One job's stage moved to a seat for the supervisor named in the ask.
 pub struct MoveJob;
 
 impl Route for MoveJob {
@@ -28,8 +28,6 @@ impl Route for MoveJob {
     let ask: JobMoveAsk =
       serde_json::from_value(call.body().await?).map_err(|why| bad(format!("a job's move: {why}")))?;
     let seat = Wanted::of(&ask)?;
-
-    job_stops::owner_turn(&ask.agent_name, ask.place.as_deref(), "move a stage of").await?;
 
     let id = match (ask.job_id, ask.item_id) {
       (Some(job), None) => job,

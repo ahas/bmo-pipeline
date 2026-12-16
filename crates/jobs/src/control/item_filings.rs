@@ -1,11 +1,11 @@
-//! An item a supervisor files (docs/api.md, 「assignments and jobs」): raised in the job service under the room of
-//! the turn the agent carries now, or in the queue the room's owner answers (「Hook points」), for the account the
-//! supervisor is filed under and as that person's own raise where the turn is privileged, labelled with the
-//! supervisor that filed it, and carrying the words of that turn as the item's own conversation — so what the
-//! item says of where it was asked, who asked and in what words is agency's reading of the turn and none of it
-//! the model's to write. Of the three texts an item holds the model writes two, its goal and where it says one
-//! its background, and never a `brief`; the repository it names goes where a launch reads it, the item's
-//! `assigneeName`.
+//! An item a supervisor files (docs/api.md, 「assignments and jobs」): raised in the job service under the room
+//! the filing names, or in the queue the room's owner answers (「Hook points」), for the account the supervisor is
+//! filed under and as that person's own raise, labelled with the supervisor that filed it, and carrying the words
+//! of the turn that asked as the item's own conversation — the room and the message numbers the ask carries were
+//! read off the run record agency wrote for the calling program, so what the item says of where it was asked, who
+//! asked and in what words is agency's record and none of it the model's to write. Of the three texts an item
+//! holds the model writes two, its goal and where it says one its background, and never a `brief`; the repository
+//! it names goes where a launch reads it, the item's `assigneeName`.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,6 @@ use policy::fill_marks;
 use policy::job_review::JOB_REVIEW;
 use serde_json::{Value, json};
 
-use crate::agency;
 use agency_server::control::{Call, Refused, Route, answer};
 use agency_server::peers::named::address;
 use agency_server::peers::named::service_credential;
@@ -24,7 +23,6 @@ use agency_server::peers::named::token;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::{ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE};
 use agency_server::queue::room_queue::{RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
-use agency_server::turn_marks;
 
 /// The label naming the account whose supervisor filed the item, agency's alone.
 pub const ACCOUNT: &str = "account";
@@ -47,14 +45,14 @@ pub fn assignee_of(ask: &ItemFilingAsk) -> Result<Option<&str>, String> {
 }
 
 /// The item the job service is asked to raise: the ask as it came with its own words — the goal, the background
-/// where it names one, and `conversation` as the caller or the turn's messages gave them — its room the turn's,
-/// or its queue and scope the `place` the room's owner answered, its `account` and `ordered-by` labels agency's
-/// alone, and its `assigneeName` the repository it names. A `brief` is written nowhere: an item raised from now
-/// holds three texts of its own, and the words that asked for it are the conversation, not a summary of them
-/// (`docs/api.md`, 「assignments and jobs」).
+/// where it names one, and `conversation` as the caller or the turn's messages gave them — its queue the `place`
+/// the room's owner answered or the ask's own, and its scope that place's or the room the ask names, left out
+/// where neither gives one; its `account` and `ordered-by` labels agency's alone, and its `assigneeName` the
+/// repository it names. A `brief` is written nowhere: an item raised from now holds three texts of its own, and
+/// the words that asked for it are the conversation, not a summary of them (`docs/api.md`, 「assignments and
+/// jobs」).
 pub fn item_of(
   ask: &ItemFilingAsk,
-  mark: turn_marks::Mark,
   conversation: &[ConversationPiece],
   place: Option<&RoomPlace>,
 ) -> Result<Value, String> {
@@ -76,9 +74,14 @@ pub fn item_of(
     "title": ask.title,
     "goal": ask.goal,
     "queueName": place.map_or(&ask.queue_name, |place| &place.queue_name),
-    "scope": place.map_or_else(|| mark.chat_id.to_string(), |place| place.scope.clone()),
     "labels": labels,
   });
+
+  if let Some(scope) =
+    place.map(|place| place.scope.clone()).or_else(|| ask.room.map(|room| room.to_string()))
+  {
+    item["scope"] = Value::from(scope);
+  }
 
   for (field, value) in [
     ("priority", ask.priority.map(Value::from)),
@@ -120,26 +123,28 @@ pub fn refuse_brief(named: bool) -> Option<Refused> {
   })
 }
 
-/// The words an item was asked in, as this turn said them.
+/// The words an item was asked in, as the turn that asked said them.
 ///
-/// Pieces the caller names stand as it gave them. Left to agency, the messages the turn answers are read from the
-/// receiver in the order they were numbered, each piece its message's number, its speaker, the moment it was said
-/// and its words as said; an agent's own answer is copied under the name it is archived under, and a message whose
-/// words the record cleared carries no piece. Where there was nothing to read, or the receiver gave nothing to
-/// read them at, the pieces come back empty with the sentence saying which it was: the item is filed either way,
-/// and its filer is told (`docs/api.md`, 「assignments and jobs」).
+/// Pieces the caller names stand as it gave them. Left to agency, the messages the ask names are read from the
+/// receiver in the room it names, in the order they were numbered, each piece its message's number, its speaker,
+/// the moment it was said and its words as said; an agent's own answer is copied under the name it is archived
+/// under, and a message whose words the record cleared carries no piece. Where the ask names no room or no
+/// messages, or the receiver gave nothing to read them at, the pieces come back empty, with the sentence saying
+/// which it was where the reading failed: the item is filed either way, and its filer is told
+/// (`docs/api.md`, 「assignments and jobs」).
 pub async fn turn_words(
   vars: &BTreeMap<String, String>,
   named: &[ConversationPiece],
-  mark: &turn_marks::Mark,
+  room: Option<i64>,
+  messages: &[i64],
 ) -> (Vec<ConversationPiece>, Option<String>) {
   if !named.is_empty() {
     return (named.to_vec(), None);
   }
 
-  if mark.answers.is_empty() {
+  let Some(room) = room.filter(|_| !messages.is_empty()) else {
     return (vec![], None);
-  }
+  };
 
   let Some(receiver) = agency_server::outbox::Receiver::of(vars) else {
     return (
@@ -148,7 +153,7 @@ pub async fn turn_words(
     );
   };
 
-  let mut numbers = mark.answers.clone();
+  let mut numbers = messages.to_vec();
 
   numbers.sort_unstable();
 
@@ -156,7 +161,7 @@ pub async fn turn_words(
   let mut missed = Vec::new();
 
   for number in numbers {
-    match receiver.message(mark.chat_id, number).await {
+    match receiver.message(room, number).await {
       Ok(Some(message)) => {
         if let Some(said) = piece(&message) {
           pieces.push(ConversationPiece {
@@ -208,13 +213,6 @@ pub fn with_account(mut item: Value, account: Option<i64>) -> Value {
   item
 }
 
-/// The person the job service is told the filing acts for: the account the supervisor is filed under, where the
-/// turn is privileged — every new message in it that person's own — so the item is raised as their own word and
-/// opens at once; none otherwise, so the item stays a draft until a person who may edit it approves it.
-pub fn acting_for(mark: &turn_marks::Mark, account: Option<i64>) -> Option<i64> {
-  account.filter(|_| mark.privileged)
-}
-
 /// What a filing or a launch whose model has no candidate is answered with (docs/repositories.md, 「An agent an
 /// item names」): where agents of the role run the model and none is one the launch of `account` may take, each of
 /// them with why; else that no agent of the role runs it. Answers the sentence and those agents' lines, empty for
@@ -248,7 +246,7 @@ pub async fn no_candidate(
   Ok((sentence, untaken))
 }
 
-/// One item filed for the turn an agent carries now.
+/// One item filed for the supervisor named in the ask.
 pub struct FileItem;
 
 impl Route for FileItem {
@@ -259,15 +257,6 @@ impl Route for FileItem {
     let ask: ItemFilingAsk = serde_json::from_value(call.body().await?).map_err(|why| {
       Refused::new(StatusCode::BAD_REQUEST, format!("an item's filing: {why}")).with_code("bad-request")
     })?;
-    let Some(mark) = agency::mark_of_caller(&ask.agent_name, ask.place.as_deref()).await? else {
-      return Err(
-        Refused::new(
-          StatusCode::CONFLICT,
-          format!("{} is carrying no turn to file an item for", ask.agent_name),
-        )
-        .with_code("no-turn"),
-      );
-    };
 
     if let Some(refused) = refuse_brief(ask.brief.is_some()) {
       return Err(refused);
@@ -275,7 +264,8 @@ impl Route for FileItem {
 
     // The words the item was asked in are read before it is raised, so the item stands with them or is filed
     // without them saying why they did not come.
-    let (conversation, words_refused) = turn_words(call.ground().vars(), &ask.conversation, &mark).await;
+    let (conversation, words_refused) =
+      turn_words(call.ground().vars(), &ask.conversation, ask.room, &ask.messages).await;
     let raised_from = conversation.is_empty().then(|| ConversationPiece {
       message_id: None,
       speaker_name: ask.agent_name.clone(),
@@ -332,27 +322,37 @@ impl Route for FileItem {
     }
 
     let upstream = |why: String| Refused::new(StatusCode::BAD_GATEWAY, why).with_code("upstream-failed");
-    let asked = RoomQueueAsk {
-      room: mark.chat_id,
-      account,
-      repository: goes_to.map(str::to_owned),
-      repositories: lent.clone(),
-    };
-    let place = match call.ground().hooks.ask::<RoomQueue>(asked).await {
-      RoomQueueAnswer::Place(place) => Some(place),
-      RoomQueueAnswer::Nowhere => None,
-      RoomQueueAnswer::Declined(declined) => {
-        return Err(
-          Refused::new(StatusCode::UNPROCESSABLE_ENTITY, declined.error)
-            .with_code(declined.code)
-            .with_recourse(None, declined.next),
-        );
+    // Which queue a filing's room belongs to is the room's owner's to answer; a filing naming no room asks
+    // no queue hook and is raised without a scope.
+    let place = match ask.room {
+      Some(room) => {
+        let asked = RoomQueueAsk {
+          room,
+          account,
+          repository: goes_to.map(str::to_owned),
+          repositories: lent.clone(),
+        };
+
+        match call.ground().hooks.ask::<RoomQueue>(asked).await {
+          RoomQueueAnswer::Place(place) => Some(place),
+          RoomQueueAnswer::Nowhere => None,
+          RoomQueueAnswer::Declined(declined) => {
+            return Err(
+              Refused::new(StatusCode::UNPROCESSABLE_ENTITY, declined.error)
+                .with_code(declined.code)
+                .with_recourse(None, declined.next),
+            );
+          }
+          RoomQueueAnswer::Unanswered => {
+            return Err(upstream(
+              "the room's owner did not answer which queue the item goes to".to_owned(),
+            ));
+          }
+        }
       }
-      RoomQueueAnswer::Unanswered => {
-        return Err(upstream("the room's owner did not answer which queue the item goes to".to_owned()));
-      }
+      None => None,
     };
-    let item = item_of(&ask, mark.clone(), &conversation, place.as_ref()).map_err(unfit)?;
+    let item = item_of(&ask, &conversation, place.as_ref()).map_err(unfit)?;
     let item = with_account(item, account);
 
     let vars = call.ground().vars();
@@ -364,7 +364,8 @@ impl Route for FileItem {
     // have to be mended off (docs/job-review.md, 「A stage that works on the live system」).
 
     let request = agency_server::transport_road::client(&url).post(format!("{url}/items"));
-    let request = match acting_for(&mark, account) {
+    // The item is raised as the account owner's own word, so it opens at once.
+    let request = match account {
       Some(person) => request.header(bmo_job_client::ACTING_HEADER, person.to_string()),
       None => request,
     };
