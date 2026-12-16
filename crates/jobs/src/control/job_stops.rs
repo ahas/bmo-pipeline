@@ -1,16 +1,15 @@
-//! A job a supervisor stops (docs/api.md, 「assignments and jobs」): by its id or by its item, only for a turn
-//! the receiver marked privileged, so whether the turn may stop it is agency's reading of the turn and
-//! never the model's word.
+//! A job a supervisor stops (docs/api.md, 「assignments and jobs」): by its id or by its item, whoever or
+//! whatever the supervisor's turn was answering when it asked.
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::JobStopAsk;
 use store::one;
 
-use crate::agency::{self, RunStops};
+use crate::agency::RunStops;
 use agency_server::control::{Call, Refused, Route, answer};
 
-/// One job stopped for the turn an agent carries now.
+/// One job stopped for the supervisor named in the ask.
 pub struct StopJob;
 
 impl Route for StopJob {
@@ -27,8 +26,6 @@ impl Route for StopJob {
       return Err(bad("a job's stop: reason says why, in a short line".to_owned()));
     }
 
-    owner_turn(&ask.agent_name, ask.place.as_deref(), "stop").await?;
-
     let id = match (ask.job_id, ask.item_id) {
       (Some(job), None) => job,
       (None, Some(item)) => running_job_of(call.store(), item).await?,
@@ -39,30 +36,6 @@ impl Route for StopJob {
 
     Ok(answer(StatusCode::OK, stopped))
   }
-}
-
-/// Whether the turn the named agent carries now is privileged: refused 409 `no-turn` for an agent carrying
-/// none and 409 `not-owner` for one whose turn holds a message of anyone but the owner. `verb` is what the
-/// call does to a job, in the sentences of those refusals.
-pub(super) async fn owner_turn(agent: &str, place: Option<&str>, verb: &str) -> Result<(), Refused> {
-  let Some(mark) = agency::mark_of_caller(agent, place).await? else {
-    return Err(
-      Refused::new(StatusCode::CONFLICT, format!("{agent} is carrying no turn to {verb} a job for"))
-        .with_code("no-turn"),
-    );
-  };
-
-  if !mark.privileged {
-    return Err(
-      Refused::new(
-        StatusCode::CONFLICT,
-        format!("{agent}'s turn holds another person's message, and such a turn may not {verb} a job"),
-      )
-      .with_code("not-owner"),
-    );
-  }
-
-  Ok(())
 }
 
 // The newest job of an item that is starting, running or reviewing.

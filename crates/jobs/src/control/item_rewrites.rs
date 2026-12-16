@@ -11,7 +11,6 @@ use policy::fill_marks;
 use policy::job_review::JOB_REVIEW;
 use serde_json::{Value, json};
 
-use crate::agency;
 use crate::control::item_filings::turn_words;
 use agency_server::control::{Call, Refused, Route, answer};
 use agency_server::queue::orderer::JobService;
@@ -83,7 +82,7 @@ pub fn save_of(actor: &str, ask: &ItemRewriteAsk, pieces: &[ConversationPiece]) 
   body
 }
 
-/// A further instruction on an item, for the turn its orderer is carrying now.
+/// A further instruction on an item, for the supervisor named in the ask.
 pub struct RewriteItem;
 
 impl Route for RewriteItem {
@@ -95,16 +94,6 @@ impl Route for RewriteItem {
       Refused::new(StatusCode::BAD_REQUEST, format!("an item's further instruction: {why}"))
         .with_code("bad-request")
     })?;
-    let Some(mark) = agency::mark_of_caller(&ask.agent_name, ask.place.as_deref()).await? else {
-      return Err(
-        Refused::new(
-          StatusCode::CONFLICT,
-          format!("{} is carrying no turn to put an instruction on an item for", ask.agent_name),
-        )
-        .with_code("no-turn"),
-      );
-    };
-
     if ask.goal.is_none() && ask.background.is_none() && ask.found.is_none() && ask.conversation.is_empty()
     {
       return Err(unsaid(ask.item_id));
@@ -114,7 +103,7 @@ impl Route for RewriteItem {
 
     // The words of this instruction's turn are read before anything is asked, so the item takes them with the
     // rewrite rather than a later reader guessing which turn asked for it.
-    let (pieces, words_refused) = turn_words(vars, &ask.conversation, &mark).await;
+    let (pieces, words_refused) = turn_words(vars, &ask.conversation, ask.room, &ask.messages).await;
 
     // An instruction that arrived as room words and whose words could not be read has nothing left to save: the
     // item is left standing and the orderer is told which reading failed.

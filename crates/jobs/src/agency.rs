@@ -1,7 +1,7 @@
-//! What the pipeline reads or asks of agency's process: the cancel of a run, a turn's mark, words offered to a
-//! working turn, the supply a job's turn was chosen and what each run's turn waits on. In agency's own process
-//! each is read there; a pipeline standing apart reaches the agency it stands beside over its routes
-//! (docs/api.md, 「executions」, 「turn marks and asides」, 「supply choices」, 「turn waits」 and 「tool calls」).
+//! What the pipeline reads or asks of agency's process: the cancel of a run, words offered to a working turn,
+//! the supply a job's turn was chosen and what each run's turn waits on. In agency's own process each is read
+//! there; a pipeline standing apart reaches the agency it stands beside over its routes
+//! (docs/api.md, 「executions」, 「asides」, 「supply choices」, 「turn waits」 and 「tool calls」).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -12,7 +12,6 @@ use agency_server::door::turn::AsideOutcome;
 use agency_server::places::Ground;
 use agency_server::queue::stops::Stops;
 use agency_server::supply::Chosen;
-use agency_server::turn_marks::{self, Mark};
 use agency_server::turn_waits::{HOLDING_COMMAND, HOLDING_WORK};
 use axum::http::StatusCode;
 use bmo_agency_client::{
@@ -72,39 +71,6 @@ impl RunStops {
     }
 
     Ok(())
-  }
-}
-
-/// The room turn the program a call of `agent` came from carries now.
-pub async fn mark_of_caller(agent: &str, place: Option<&str>) -> Result<Option<Mark>, Refused> {
-  match apart() {
-    Some(agency) => mark_over(agency, agent, place).await,
-    None => Ok(turn_marks::of_caller(agent, place)),
-  }
-}
-
-/// `mark_of_caller` of the agency given.
-pub async fn mark_over(
-  agency: &AgencyClient,
-  agent: &str,
-  place: Option<&str>,
-) -> Result<Option<Mark>, Refused> {
-  // No turn is an unnamed agent's, and the route refuses the question rather than answering it.
-  if agent.is_empty() {
-    return Ok(None);
-  }
-
-  match crate::sessions::asked("turn mark", || agency.get_turn_mark(agent, place)).await {
-    Ok(mark) => Ok(Some(Mark {
-      chat_id: mark.chat_id,
-      privileged: mark.privileged,
-      answers: mark.answers,
-    })),
-    Err(ClientFailure::Answered {
-      answer: Some(answer),
-      ..
-    }) if answer.code == "no-turn" => Ok(None),
-    Err(failure) => Err(unanswered(failure)),
   }
 }
 
