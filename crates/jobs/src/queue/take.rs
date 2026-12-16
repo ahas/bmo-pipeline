@@ -399,7 +399,7 @@ impl Ask {
     format!("{ASK_OWED}{}@{}", self.item, self.agent)
   }
 
-  /// The kind its notice stands under in the orderer's room: the seat's own, so the asks one seat puts in send are
+  /// The kind its notice stands under in the orderer's room: the seat's own, so the asks one seat puts in turn are
   /// one notice there — an ask that comes while the notice of the seat's earlier ask has still to reach a send
   /// takes that notice's place instead of adding one (docs/agent-control.md, 「The ask is told once and replaced,
   /// never added to」).

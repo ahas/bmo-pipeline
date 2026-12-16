@@ -2564,7 +2564,7 @@ async fn the_read_names_the_part_each_stage_works() {
 }
 
 // The nodes of the interleaved plan in the order a job of two parts reaches them, the investigation, each part's
-// implementation and review in send, and the verification.
+// implementation and review in turn, and the verification.
 const INTERLEAVED: [&str; 6] = [
   "investigation",
   "implementation",

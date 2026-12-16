@@ -25,7 +25,7 @@ use crate::support::standing::{self, Standing};
 pub(super) const TOKEN: &str = "secret";
 const BOUND: Duration = Duration::from_secs(120);
 
-// One send of a send, held until the test answers it.
+// One send of a session, held until the test answers it.
 pub(super) struct Sent {
   session: String,
   pub(super) body: Value,
