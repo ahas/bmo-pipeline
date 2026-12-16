@@ -396,7 +396,7 @@ async fn a_queue_notice_is_spoken_by_the_supervisor_that_ordered_the_item_its_ro
 
 const MINUTE: i64 = 60_000;
 
-// A job standing under review with no turn running: its row says where its review stands.
+// A job standing under review with no send running: its row says where its review stands.
 async fn reviewing(
   scratch: &Scratch,
   id: i64,
@@ -423,7 +423,7 @@ async fn reviewing(
 }
 
 #[tokio::test]
-async fn a_review_standing_with_no_turn_is_told_again_then_raised_to_the_owner() {
+async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner() {
   let scratch = Scratch::new().await;
   let (peers, vars) = stand().await;
 
@@ -446,7 +446,7 @@ async fn a_review_standing_with_no_turn_is_told_again_then_raised_to_the_owner()
   assert_eq!((&told[0]["kind"], &told[0]["room"]), (&json!("job-review-waiting:70"), &json!(-700)));
   assert_eq!(
     told[0]["said"]["order"],
-    "Job#70 review of job 70 waits 20m with no turn running: its orderer's check is owed"
+    "Job#70 review of job 70 waits 20m with no send running: its orderer's check is owed"
   );
   assert_eq!(told[0]["whisper"], true, "{told:?}");
   assert_eq!(
@@ -493,14 +493,14 @@ async fn a_review_standing_with_no_turn_is_told_again_then_raised_to_the_owner()
 }
 
 #[tokio::test]
-async fn a_review_wait_begins_only_with_no_turn_and_clears_when_one_goes_out() {
+async fn a_review_wait_begins_only_with_no_send_and_clears_when_one_goes_out() {
   let scratch = Scratch::new().await;
   let (_peers, vars) = stand().await;
 
   reviewing(&scratch, 71, 71, 0, None, None).await;
   scratch
     .run(
-      r#"UPDATE "jobs" SET "review_check" = 'the goal''s language', "review_turn" = 'work' WHERE "id" = 71"#,
+      r#"UPDATE "jobs" SET "review_check" = 'the goal''s language', "review_step" = 'work' WHERE "id" = 71"#,
       vec![],
     )
     .await;
@@ -511,13 +511,13 @@ async fn a_review_wait_begins_only_with_no_turn_and_clears_when_one_goes_out() {
       .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 71 AND "review_since" IS NULL"#, vec![])
       .await,
     1,
-    "a turn running is no wait"
+    "a send running is no wait"
   );
 
-  // No turn, but the owner's question waits and the review is parked: still no wait of this clock.
+  // No send, but the owner's question waits and the review is parked: still no wait of this clock.
   scratch
     .run(
-      r#"UPDATE "jobs" SET "review_turn" = NULL, "review_parked" = true, "review_question" = 9 WHERE "id" = 71"#,
+      r#"UPDATE "jobs" SET "review_step" = NULL, "review_parked" = true, "review_question" = 9 WHERE "id" = 71"#,
       vec![],
     )
     .await;
@@ -535,7 +535,7 @@ async fn a_review_wait_begins_only_with_no_turn_and_clears_when_one_goes_out() {
     "the owner's question is a wait whose moment is kept, but a wait this clock tells nobody of"
   );
 
-  // The review owes its close turn: the clock begins, and nothing is told before its first span passes.
+  // The review owes its close send: the clock begins, and nothing is told before its first span passes.
   scratch
     .run(
       r#"UPDATE "jobs" SET "review_parked" = false, "review_question" = NULL, "review_check" = NULL,
@@ -553,9 +553,9 @@ async fn a_review_wait_begins_only_with_no_turn_and_clears_when_one_goes_out() {
     "the wait's moment is marked when it is first seen"
   );
 
-  // A turn goes out: the clock goes with it.
+  // A send goes out: the clock goes with it.
   scratch
-    .run(r#"UPDATE "jobs" SET "review_turn" = 'close' WHERE "id" = 71"#, vec![])
+    .run(r#"UPDATE "jobs" SET "review_step" = 'close' WHERE "id" = 71"#, vec![])
     .await;
 
   assert_eq!(long_reviews(scratch.db(), &vars).await.unwrap(), 0);
@@ -568,7 +568,7 @@ async fn a_review_wait_begins_only_with_no_turn_and_clears_when_one_goes_out() {
       )
       .await,
     1,
-    "a turn going out ends the wait and its clocks"
+    "a send going out ends the wait and its clocks"
   );
 }
 

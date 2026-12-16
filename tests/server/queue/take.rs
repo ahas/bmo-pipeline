@@ -1222,7 +1222,7 @@ fn asked_text(peers: &Peers) -> String {
 
 // "A seat's run of asks stands under the answer already given it" and the seat's own notice kind
 // (docs/agent-control.md, 「The ask is told once and replaced, never added to」 and 「A seat's run of asks stands
-// under the answer already given it」): the asks one seat puts in turn stand in one notice, which says the `wait`
+// under the answer already given it」): the asks one seat puts in send stand in one notice, which says the `wait`
 // answer the orderer already gave it; an ask taken back with no answer carries nothing onward.
 #[tokio::test]
 async fn a_seats_asks_stand_in_one_notice_under_the_answer_already_given() {
@@ -2895,7 +2895,7 @@ async fn stage_job(scratch: &Scratch, job: i64, item: i64, stages: Value) {
   scratch
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
-           "state", "started_at", "prompt", "review_stages", "review_stage", "review_turn", "stage_seats",
+           "state", "started_at", "prompt", "review_stages", "review_stage", "review_step", "stage_seats",
            "review_nodes")
          VALUES ($1, $2, 77, 'harness', $1, 'worker-stage', 'running', 0, 'work', $3, 2, 'work', $4, $5)"#,
       vec![

@@ -330,7 +330,7 @@ fn only_a_reason_someone_outside_must_be_told_to_the_orderer() {
     assert_eq!(said.must_be_mended(), told, "{why}: {}", said.text);
   }
 
-  // An item a free seat could take this minute waits on nothing but its turn at asking.
+  // An item a free seat could take this minute waits on nothing but its send at asking.
   let held = one_coder();
   let idle: Vec<&RoleAgent> = vec![&held.agents[0]];
   let said = why_waiting(&held, &held.open[0], &idle);
@@ -1393,7 +1393,7 @@ fn a_seat_holding_a_resting_job_keeps_its_reason_with_that_job_and_never_reads_i
       Resting {
         job: 908538,
         item: 4483,
-        holding: agency_server::turn_waits::HOLDING_WORK,
+        holding: agency_server::run_waits::HOLDING_WORK,
       },
     )]),
     ..standing(vec![for_coder(1)], &["w1"])
@@ -1409,14 +1409,14 @@ fn a_seat_holding_a_resting_job_keeps_its_reason_with_that_job_and_never_reads_i
     "a seat with nothing resting still reads idle"
   );
 
-  // A seat whose turn stands in a shell command of its turn is named as one.
+  // A seat whose job rests in a shell command is named as one.
   let command = Standing {
     resting: BTreeMap::from([(
       "coder-rest".to_owned(),
       Resting {
         job: 7,
         item: 9,
-        holding: agency_server::turn_waits::HOLDING_COMMAND,
+        holding: agency_server::run_waits::HOLDING_COMMAND,
       },
     )]),
     ..held
@@ -1425,7 +1425,7 @@ fn a_seat_holding_a_resting_job_keeps_its_reason_with_that_job_and_never_reads_i
   let reason = kept.iter().find(|one| one.subject == "agent:coder-rest").expect("its reason");
 
   assert!(
-    reason.reason.contains("its job 7 of Job#9 standing in a shell command of its turn"),
+    reason.reason.contains("its job 7 of Job#9 standing in a shell command of its send"),
     "{}",
     reason.reason
   );

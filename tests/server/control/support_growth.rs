@@ -118,7 +118,7 @@ async fn a_seat_goes_back_to_the_checkout_it_last_worked_in() {
   crate::support::grounds::standalone(&data);
   let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
 
-  // One seat holds two checkouts in turn, the second because the first was still its own.
+  // One seat holds two checkouts in send, the second because the first was still its own.
   let (first, one) = assign_as(server.port, 71, "seat-a").await;
   let (second, other) = assign_as(server.port, 72, "seat-a").await;
 
