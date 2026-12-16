@@ -1,12 +1,12 @@
 # agency/file_item, agency/rewrite_item, agency/stop_job, agency/move_job, agency/review_job
 
-Each call acts for the supervisor this session is held by; no argument names another agent. The turn you call in
-decides the room an item is filed from and whether the owner asked for it.
+Each call acts for the supervisor this session is held by; no argument names another agent. A filing and a further
+instruction carry the room and the messages your run answers, read off the run record agency wrote for it, so the
+item says where and in what words it was asked.
 
 ## agency/file_item
 
-Files an item in the job service. An item the owner asked for himself opens at once; any other is a draft until an
-approver approves it.
+Files an item in the job service. It is raised as the account owner's own word and opens at once as filed.
 
 - `title` (required): the item's name in the queue, a short line in the asker's language.
 - `goal` (required): what the work is to reach, in the language the person who asked wrote in, with no file name and
@@ -22,9 +22,9 @@ approver approves it.
   (file and line where you saw it), what you checked it against, a choice you already made. The investigation
   starts from it instead of finding it again, so write what you saw, not guesses. Leave it out where you looked
   into nothing.
-- `conversation`: the words the item was asked in, left out in almost every filing: agency writes the messages of
-  the turn you call in, each with who said it and when, as they were said. Name pieces only for words that stand in
-  no message of that turn, such as a document's own terms or a word handed to you outside the room.
+- `conversation`: the words the item was asked in, left out in almost every filing: agency writes the messages your
+  run answers, each with who said it and when, as they were said. Name pieces only for words that stand in no
+  message of those, such as a document's own terms or a word handed to you outside the room.
 - `queueName` (required): the queue it is filed in. In a room whose owning service answers a queue of its own, the
   item goes to that queue and scope, whatever `queueName` names.
 - `repository`: the repository the work is in, exactly as `bmo repository list` names it, so only that
@@ -42,10 +42,10 @@ approver approves it.
 bmo use agency/file_item --json '{"queueName": "<queue>", "title": "<title>", "goal": "<what the work is to reach>", "background": "<what stands around it>", "repository": "<repository>", "labels": {"model": "<model>"}}'
 ```
 
-Answer: `{"id", "state" ("open" or "draft"), "scope", "labels", "conversation", "raisedFrom", "wordsRefused"}`. `conversation` is the pieces the item now holds, as they were written; `raisedFrom` is null
-where it holds any, and the one piece the item was raised from — your own filing — where it holds none;
-`wordsRefused` is null, or the sentence saying why the turn's messages could not be read (file again naming the
-pieces yourself where the words matter).
+Answer: `{"id", "state", "scope", "labels", "conversation", "raisedFrom", "wordsRefused"}`. `conversation` is the
+pieces the item now holds, as they were written; `raisedFrom` is null where it holds any, and the one piece the item
+was raised from — your own filing — where it holds none; `wordsRefused` is null, or the sentence saying why the
+messages your run answers could not be read (file again naming the pieces yourself where the words matter).
 
 ## agency/rewrite_item
 
@@ -61,7 +61,7 @@ condition is added to work already filed — that is what moves the goal, not a 
 - `background`: what stands around the work now; left out, it stands.
 - `found`: what was found of the work, as it now stands; left out, it stands.
 - `conversation`: the pieces this instruction adds, standing behind the conversation that stood. Leave it out and
-  agency adds the messages of the turn you call in, as they were said.
+  agency adds the messages your run answers, as they were said.
 - Name at least one of `goal`, `background` and `conversation`.
 
 ```
@@ -91,8 +91,8 @@ Answer: the job, with its `id`, `itemId`, `state`, `outcome`, `report` and the r
 ## agency/move_job
 
 Changes the seat one stage of a starting, running or reviewing job runs on. Call it on your own judgement where the
-work needs another seat, without waiting for the owner's word; it is refused for a turn holding another person's
-message. A move changes the job and the item's labels that name the stage's seat; it does nothing else.
+work needs another seat, without waiting for the owner's word. A move changes the job and the item's labels that
+name the stage's seat; it does nothing else.
 
 - `jobId` or `itemId`: exactly one. `itemId` names that item's newest starting, running or reviewing job.
 - `stage`: the plan's stage key, `investigation`, `implementation` or `verification`; left out, the stage under way.
@@ -149,7 +149,6 @@ why.
 |---|---|
 | `this session is held by no supervisor` | Call from a supervisor's session; nothing was filed, stopped or reviewed. |
 | `bad-request` | Fix the argument the sentence names and call again. |
-| `no-turn` | Call from within a turn you are carrying. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |
 | `foreign-repository` | The repository belongs to another account or unit, and your work may not run in it; tell the asker so. |
 | `too-many-checkouts` | Name fewer repositories in `repositories`, or split the work into items tied by a `series=<name>` label. |
@@ -159,7 +158,6 @@ why.
 | `the job service refused the item: ...` | Change the item as the sentence says (a label it does not hold, a queue it does not know) and file again. |
 | `upstream-failed` | The job service, or the room's owning service, did not answer; call again once it does, or tell the owner. |
 | status 422 to a filing | The room's owning service refused it; the `error` sentence says why. |
-| `not-owner` | A turn holding another person's message stops and moves no job; tell the asker so. |
 | `no-job` | No such job, or no starting or running job of that item; read the item or the job again. |
 | status 409, `job <id> is <state>` | The job already ended or stopped; nothing to stop. |
 | `not-reviewing` | The job is not under review, or a turn the review asked for is still out; wait for the next job-review instruction. |

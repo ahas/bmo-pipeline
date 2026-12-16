@@ -1,6 +1,5 @@
-//! What a pipeline standing apart reads and asks of agency over its routes (docs/api.md, 「executions」, 「turn
-//! marks and asides」, 「turn waits」, 「events」 and 「Sessions」) answers as the pipeline reads it in agency's own
-//! process.
+//! What a pipeline standing apart reads and asks of agency over its routes (docs/api.md, 「executions」, 「asides」,
+//! 「turn waits」, 「events」 and 「Sessions」) answers as the pipeline reads it in agency's own process.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -15,7 +14,6 @@ use agency_server::door::aside;
 use agency_server::door::turn::AsideOutcome;
 use agency_server::events::Named;
 use agency_server::places::Ground;
-use agency_server::turn_marks::{self, Mark};
 use agency_server::turn_waits::{self, HOLDING_COMMAND, HOLDING_WORK, RestRun};
 use agent_session::{FaultKind, SessionId};
 use axum::extract::{Path, RawQuery};
@@ -61,29 +59,6 @@ async fn a_run_stopped_over_the_routes_stands_cancelled() {
       .await,
     1
   );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turn_s_mark_reads_over_the_routes_as_agency_holds_it() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (_ground, client) = served(&scratch, home.path()).await;
-  let mark = Mark {
-    chat_id: -100,
-    privileged: true,
-    answers: vec![7, 9],
-  };
-
-  turn_marks::carrying("marked-apart", "chat:-100:1", mark.clone());
-
-  let read =
-    async |agent: &str| agency::mark_over(&client, agent, None).await.map_err(|refused| refused.error);
-
-  assert_eq!(read("marked-apart").await, Ok(Some(mark)));
-  assert_eq!(read("unmarked-apart").await, Ok(None), "an agent carrying no turn has no mark");
-  assert_eq!(read("").await, Ok(None), "no turn is an unnamed agent's");
-
-  turn_marks::ended("marked-apart", "chat:-100:1");
 }
 
 #[tokio::test(flavor = "multi_thread")]

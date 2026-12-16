@@ -1,6 +1,6 @@
 //! The job tools on a node (docs/tools.md, 「The job tools on a node」): each entry asks its route of agency's server
-//! for the supervisor the session's record is held by, whatever its arguments say, and for the program the record's
-//! place names, a record held by nobody refused
+//! for the supervisor the session's record is held by, whatever its arguments say, a filing and an instruction
+//! carrying the room and the messages their place's run record names; a record held by nobody is refused
 //! before agency is asked, and a refusal answered with agency's status, code and sentence. The manifest is held to
 //! the tool, and each input schema to the type the supervisor's own server reads.
 
@@ -72,12 +72,21 @@ fn text(answer: &tool_call::Answer) -> String {
 async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
   let asked = Asked::default();
   let control = agency(asked.clone()).await;
-  // The record of a room's own program names its place, which each call names as the program it came from.
+  // The record of a room's own program names its place, whose run record holds the room and the messages its turn
+  // answers.
+  let place = tempfile::tempdir().unwrap();
+
+  std::fs::write(
+    place.path().join("run.json"),
+    json!({ "env": { "BMO_TURN_CHAT": "-9", "BMO_TURN_MESSAGES": "41,42" } }).to_string(),
+  )
+  .unwrap();
+
   let held = Session {
     holder_name: "member-supervisor".to_owned(),
     owner_account: Some("60".to_owned()),
     labels: Labels {
-      place: Some("/places/own--9_member-supervisor".into()),
+      place: Some(place.path().to_string_lossy().into_owned().into()),
       ..Labels::default()
     },
     ..Session::default()
@@ -127,7 +136,14 @@ async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
     ["item-filings", "item-filings", "job-stops", "item-rewrites"]
   );
   assert!(asked.iter().all(|(_, body)| body["agentName"] == "member-supervisor"), "{asked:?}");
-  assert!(asked.iter().all(|(_, body)| body["place"] == "own--9_member-supervisor"), "{asked:?}");
+  // The filing and the instruction carry the room and the messages the run record of their place names; a stop,
+  // a move and a review name neither.
+  assert_eq!((&asked[0].1["room"], &asked[0].1["messages"]), (&json!(-9), &json!([41, 42])));
+  assert_eq!((&asked[3].1["room"], &asked[3].1["messages"]), (&json!(-9), &json!([41, 42])));
+  assert!(
+    asked[2].1.get("room").is_none() && asked[2].1.get("messages").is_none(),
+    "a stop carries no room and no messages: {asked:?}",
+  );
   assert_eq!(asked[0].1["repository"], "bmo-agency");
   assert_eq!(asked[3].1["goal"], "The guard refuses a good command once.");
 }

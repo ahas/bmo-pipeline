@@ -30,8 +30,6 @@ use agency_server::order_run::dispatch::{Asked, Wanted};
 use agency_server::outbox::{owed, restarted, send_due};
 use agency_server::places::Ground;
 use agency_server::queue::settings;
-use agency_server::turn_marks;
-use agency_server::turn_marks::Mark;
 use harness_providers::Machine;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -340,18 +338,6 @@ async fn until_state(port: u16, job: i64, state: &str) -> Value {
   panic!("job {job} never stood {state}: {}", read(port, job).await);
 }
 
-fn carrying(agent: &str, run: &str) {
-  turn_marks::carrying(
-    agent,
-    run,
-    Mark {
-      chat_id: -5,
-      privileged: false,
-      answers: Vec::new(),
-    },
-  );
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answered_turn_puts_the_job_under_review_and_keeps_its_checkout() {
   let scratch = Scratch::new().await;
@@ -404,12 +390,6 @@ async fn the_check_passed_hands_the_verification_stage_with_its_report() {
   running_at(&scratch, "worker-s", 22, 62, &fixed_plan(), 2).await;
   agency_jobs::job_review::reported(&ground, 22, "All of it is done.", None, true).await;
 
-  // No turn, no move.
-  let (status, refused) = review(port, agent, 22, "pass", None).await;
-
-  assert_eq!((status, refused["code"].as_str()), (409, Some("no-turn")), "{refused}");
-  carrying(agent, "run-r1");
-
   // A move outside the four, and one that needs words and names none, are refused.
   let (status, refused) = review(port, agent, 22, "approve", None).await;
 
@@ -438,7 +418,6 @@ async fn the_check_passed_hands_the_verification_stage_with_its_report() {
   let (status, refused) = review(port, agent, 22, "pass", None).await;
 
   assert_eq!((status, refused["code"].as_str()), (409, Some("not-reviewing")), "{refused}");
-  turn_marks::ended(agent, "run-r1");
 }
 
 // One report, one instruction, one verdict (docs/job-review.md, 「The checks」): the orderer is told the one check as
@@ -476,7 +455,6 @@ async fn one_check_and_one_verdict_settle_a_report_and_the_move_answers_where_th
 
   // The one verdict carries the stage on, its entry written once under the check it passed, and the answer carries
   // the job's position alone: no report, no steps and no spend.
-  carrying(agent, "run-c1");
 
   let (status, member) = review(port, agent, 26, "pass", Some("Every promise is kept.")).await;
 
@@ -505,7 +483,6 @@ async fn one_check_and_one_verdict_settle_a_report_and_the_move_answers_where_th
   // The stage went out as a turn, which finds no seat on this ground; it is waited out, so nothing of it still
   // holds the store when the test's database is dropped.
   until_state(port, 26, "stopped").await;
-  turn_marks::ended(agent, "run-c1");
 }
 
 // A job under review outlives the policy its check was read from: one standing at a check the policy holds not is
@@ -579,8 +556,6 @@ async fn a_rejection_is_counted_and_a_stage_passed_hands_the_next_one_over() {
   let port = front(ground.clone()).await;
   let agent = "staging-chat-agent";
 
-  carrying(agent, "run-s1");
-
   // Sent back: counted, the round moves on, and the rework goes out as a turn of the job.
   running(&scratch, "worker-t", 23, 63, &[]).await;
   agency_jobs::job_review::reported(&ground, 23, "Done, but the docs are for later.", None, true).await;
@@ -607,7 +582,6 @@ async fn a_rejection_is_counted_and_a_stage_passed_hands_the_next_one_over() {
   // The second stage goes out as a turn the way the rework did; it is waited out, so no turn of it still holds the
   // store when the test's database is dropped.
   until_state(port, 24, "stopped").await;
-  turn_marks::ended(agent, "run-s1");
 }
 
 // The verification handed over by the orderer's pass — the road an implementation whose turn did not say its step
@@ -634,7 +608,6 @@ async fn the_verification_stage_is_given_the_implementation_report_and_the_diff(
   crate::support::git::git(&["-C", &at, "add", "work.txt"]);
   crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "work"]);
 
-  carrying(agent, "run-v1");
   agency_jobs::job_review::reported(&ground, 25, "The guard is mended.", None, true).await;
 
   let (status, member) = review(port, agent, 25, "pass", None).await;
@@ -669,7 +642,6 @@ async fn the_verification_stage_is_given_the_implementation_report_and_the_diff(
   assert_eq!(session, None, "the verification opens a fresh session");
 
   until_state(port, 25, "stopped").await;
-  turn_marks::ended(agent, "run-v1");
 }
 
 // A review whose kept plan cannot be read opens no prompt on a plan of one stage: the error names the job and the
@@ -1141,7 +1113,6 @@ async fn a_pass_whose_way_on_the_store_refuses_leaves_the_check_due_and_the_next
   peers.lock().unwrap().items.insert(71, item(71, "leased", json!({ "roomId": -5 })));
   running(&scratch, "worker-x", 31, 71, &["Investigate", "Implement"]).await;
   agency_jobs::job_review::reported(&ground, 31, "The first stage is whole.", None, true).await;
-  carrying(agent, "run-x1");
 
   // The store refuses the one writing that hands the next stage over.
   scratch
@@ -1187,7 +1158,6 @@ async fn a_pass_whose_way_on_the_store_refuses_leaves_the_check_due_and_the_next
 
   // The stage went out as a turn, which finds no seat on this ground; it is waited out.
   until_state(port, 31, "stopped").await;
-  turn_marks::ended(agent, "run-x1");
 }
 
 // The close's turn reads a job's checkouts by the job's own name, never by the seat holding it (docs/job-review.md,
@@ -1292,7 +1262,6 @@ async fn the_owner_s_word_holds_the_review_gives_the_checkout_up_past_its_wait_a
   let agent = "escalating-chat-agent";
   let vars = std::collections::BTreeMap::new();
 
-  carrying(agent, "run-e1");
   running(&scratch, "worker-v", 25, 65, &[]).await;
   seated(&scratch, 25).await;
   agency_jobs::job_review::reported(&ground, 25, "Done, but one matter is the owner's.", None, true).await;
@@ -1348,7 +1317,6 @@ async fn the_owner_s_word_holds_the_review_gives_the_checkout_up_past_its_wait_a
   let member = until_state(port, 25, "stopped").await;
 
   assert_eq!(member["review"]["parked"], false, "{member}");
-  turn_marks::ended(agent, "run-e1");
 }
 
 // A review that stands with no turn running past its park span holds no seat (docs/job-review.md, 「The checks」):
@@ -1363,7 +1331,6 @@ async fn a_review_waiting_past_its_park_span_gives_its_seat_back_and_takes_its_c
   let agent = "parked-review-agent";
 
   peers.lock().unwrap().items.insert(66, item(66, "leased", json!({ "scope": "-660" })));
-  carrying(agent, "run-p1");
   running(&scratch, "worker-p", 26, 66, &[]).await;
   seated(&scratch, 26).await;
   agency_jobs::job_review::reported(&ground, 26, "Done.", None, true).await;
@@ -1400,7 +1367,6 @@ async fn a_review_waiting_past_its_park_span_gives_its_seat_back_and_takes_its_c
   let member = until_state(port, 26, "stopped").await;
 
   assert_eq!(member["review"]["parked"], false, "{member}");
-  turn_marks::ended(agent, "run-p1");
 }
 
 // One question is one row told once (docs/job-review.md, 「The owner's word」): an escalation made again after its
@@ -1419,7 +1385,6 @@ async fn an_escalation_made_again_asks_the_owner_once_and_waits_until_a_reply_se
 
   peers.lock().unwrap().items.insert(67, item(67, "leased", json!({ "scope": "-670" })));
   settings::set(db, CURSOR_KEY, "0").await.unwrap();
-  carrying(agent, "run-q1");
   running(&scratch, "worker-q", 27, 67, &[]).await;
   agency_jobs::job_review::reported(&ground, 27, "Done, but one matter is the owner's.", None, true).await;
   scratch.run(r#"UPDATE "jobs" SET "rejections" = 10 WHERE "id" = 27"#, vec![]).await;
@@ -1502,7 +1467,6 @@ async fn an_escalation_made_again_asks_the_owner_once_and_waits_until_a_reply_se
 
   assert_eq!((status, &member["review"]["question"]), (200, &json!(2)), "{member}");
   assert_eq!(peers.lock().unwrap().questions.len(), 2);
-  turn_marks::ended(agent, "run-q1");
 }
 
 // One turn's ask of a job's seat, as the job's turn asks it: under the job's owner, at its checkout, naming the
@@ -2741,7 +2705,6 @@ async fn a_rejection_at_a_review_node_sends_the_part_back_to_its_implementation(
   let agent = "part-review-agent";
 
   peers.lock().unwrap().items.insert(173, item(173, "leased", json!({ "roomId": -5 })));
-  carrying(agent, "run-pr1");
   interleaved_at(&scratch, "worker-rv3", 73, 173, 2, 0).await;
   said_done(&ground, 73, &[]).await;
   agency_jobs::job_review::reported(&ground, 73, "The road in is written.", None, true).await;
@@ -2759,7 +2722,6 @@ async fn a_rejection_at_a_review_node_sends_the_part_back_to_its_implementation(
 
   // This ground stands no places, so the rework's turn fails as it goes out; that it went out is what is read.
   until_state(port, 73, "stopped").await;
-  turn_marks::ended(agent, "run-pr1");
 }
 
 // A pass at a review node hands the next part's implementation over, with the review's report as its content.
@@ -2772,7 +2734,6 @@ async fn a_pass_at_a_review_node_hands_the_next_part_over() {
   let agent = "part-pass-agent";
 
   peers.lock().unwrap().items.insert(174, item(174, "leased", json!({ "roomId": -5 })));
-  carrying(agent, "run-pp1");
   interleaved_at(&scratch, "worker-rv4", 74, 174, 2, 0).await;
   said_done(&ground, 74, &[]).await;
   agency_jobs::job_review::reported(&ground, 74, "The road in is written.", None, true).await;
@@ -2788,7 +2749,6 @@ async fn a_pass_at_a_review_node_hands_the_next_part_over() {
   assert_eq!(running_nodes(&scratch, 74).await, [("implementation".to_owned(), 2)]);
 
   until_state(port, 74, "stopped").await;
-  turn_marks::ended(agent, "run-pp1");
 }
 
 // A rejection at a review node whose `fail` edge was taken its most is put to the supervisor as a question, and the
@@ -2806,7 +2766,6 @@ async fn a_rejection_past_the_most_of_a_review_node_s_edge_is_put_to_the_supervi
     .unwrap()
     .items
     .insert(175, item(175, "leased", json!({ "scope": "-1750" })));
-  carrying(agent, "run-pb1");
   interleaved_at(&scratch, "worker-rv5", 75, 175, 2, 2).await;
   said_done(&ground, 75, &[]).await;
   agency_jobs::job_review::reported(&ground, 75, "The road in is written.", None, true).await;
@@ -2829,7 +2788,6 @@ async fn a_rejection_past_the_most_of_a_review_node_s_edge_is_put_to_the_supervi
     .expect("the question asked");
 
   assert_eq!(asked.body["addressee"], "supervisor");
-  turn_marks::ended(agent, "run-pb1");
 }
 
 // A verification that fails sends the work back to the last part's implementation, whose report goes to that part's
@@ -2872,7 +2830,6 @@ async fn a_question_at_a_review_node_is_carried_and_a_tool_stage_takes_none() {
   let agent = "part-ask-agent";
 
   peers.lock().unwrap().items.insert(177, item(177, "leased", json!({ "roomId": -5 })));
-  carrying(agent, "run-pa1");
   interleaved_at(&scratch, "worker-rv7", 77, 177, 2, 0).await;
   said_done(&ground, 77, &[]).await;
   agency_jobs::job_review::reported(&ground, 77, "The road in is written.", None, true).await;
@@ -2902,8 +2859,6 @@ async fn a_question_at_a_review_node_is_carried_and_a_tool_stage_takes_none() {
 
     assert_eq!((status, refused["code"].as_str()), (409, Some("tool-node")), "{action}: {refused}");
   }
-
-  turn_marks::ended(agent, "run-pa1");
 }
 
 // A check told while the receiver is cut — nothing listening at its address — stays owed with its line whole, and
@@ -2984,7 +2939,6 @@ async fn a_pass_may_carry_the_report_written_again_for_the_person_it_is_for() {
   let port = front(ground.clone()).await;
   let agent = "rewording-chat-agent";
 
-  carrying(agent, "run-w1");
   running_at(&scratch, "worker-w", 41, 81, &fixed_plan(), 2).await;
   agency_jobs::job_review::reported(&ground, 41, "Done. The guard refuses it now.", None, true).await;
 
@@ -3018,8 +2972,6 @@ async fn a_pass_may_carry_the_report_written_again_for_the_person_it_is_for() {
     "the worker's own words stand, with what was found beside them"
   );
   assert_eq!(read(port, 41).await["review"]["stage"], json!(3));
-
-  turn_marks::ended(agent, "run-w1");
 }
 
 // A correction hands the job the sentences and moves the round on, and the count of times the work was sent back
@@ -3032,7 +2984,6 @@ async fn a_correction_goes_to_the_job_and_sends_the_work_back_no_further() {
   let port = front(ground.clone()).await;
   let agent = "correcting-chat-agent";
 
-  carrying(agent, "run-k1");
   running(&scratch, "worker-k", 42, 82, &[]).await;
   agency_jobs::job_review::reported(&ground, 42, "Done, with the row saying its words.", None, true).await;
 
@@ -3069,8 +3020,6 @@ async fn a_correction_goes_to_the_job_and_sends_the_work_back_no_further() {
       .expect("the correction")["labels"]["corrects"],
     "sentences"
   );
-
-  turn_marks::ended(agent, "run-k1");
 }
 
 // A job of one stage under agency's own review, its report standing and the question agency asks about it out
@@ -3407,7 +3356,6 @@ async fn a_report_written_again_belongs_to_a_pass_and_to_no_other_action() {
   let port = front(ground.clone()).await;
   let agent = "repeating-report-chat-agent";
 
-  carrying(agent, "run-m1");
   running(&scratch, "worker-m", 43, 83, &[]).await;
   agency_jobs::job_review::reported(&ground, 43, "Done.", None, true).await;
 
@@ -3437,8 +3385,6 @@ async fn a_report_written_again_belongs_to_a_pass_and_to_no_other_action() {
 
   assert_eq!(kinds, ["report"], "a refusal writes nothing: {kinds:?}");
   drop(held);
-
-  turn_marks::ended(agent, "run-m1");
 }
 
 #[tokio::test]
@@ -3448,8 +3394,6 @@ async fn a_cut_between_a_stage_and_its_turn_leaves_the_job_where_it_stood() {
   let (ground, peers, _) = ground_on_peers(&scratch, home.path()).await;
   let port = front(ground.clone()).await;
   let agent = "atomic-stage-chat-agent";
-
-  carrying(agent, "run-a1");
 
   peers.lock().unwrap().items.insert(75, item(75, "leased", json!({ "roomId": -5 })));
   peers.lock().unwrap().work_orders.insert(
@@ -3505,7 +3449,6 @@ async fn a_cut_between_a_stage_and_its_turn_leaves_the_job_where_it_stood() {
   );
 
   until_state(port, 35, "stopped").await;
-  turn_marks::ended(agent, "run-a1");
 }
 
 // The round a sending back moves on goes out with its rework's turn in one writing (docs/job-review.md,
@@ -3520,7 +3463,6 @@ async fn a_cut_between_a_sending_back_and_its_turn_leaves_the_count_and_the_roun
   let port = front(ground.clone()).await;
   let agent = "atomic-reject-chat-agent";
 
-  carrying(agent, "run-y1");
   peers.lock().unwrap().items.insert(87, item(87, "leased", json!({ "roomId": -5 })));
   running(&scratch, "worker-y", 47, 87, &["Investigate", "Implement"]).await;
   agency_jobs::job_review::reported(&ground, 47, "Investigated, but on no ground.", None, true).await;
@@ -3563,7 +3505,6 @@ async fn a_cut_between_a_sending_back_and_its_turn_leaves_the_count_and_the_roun
   assert_eq!(stands(&scratch, 47).await["turn"], json!("work"), "the rework's turn stands with them");
 
   until_state(port, 47, "stopped").await;
-  turn_marks::ended(agent, "run-y1");
 }
 
 // A correction moves the round on and counts no sending back, and the round goes out with its turn in the one
@@ -3577,7 +3518,6 @@ async fn a_cut_between_a_correction_and_its_turn_leaves_the_round_unmoved() {
   let port = front(ground.clone()).await;
   let agent = "atomic-correct-chat-agent";
 
-  carrying(agent, "run-z1");
   peers.lock().unwrap().items.insert(88, item(88, "leased", json!({ "roomId": -5 })));
   running(&scratch, "worker-z", 48, 88, &["Investigate", "Implement"]).await;
   agency_jobs::job_review::reported(&ground, 48, "Done, with the row saying its own words.", None, true)
@@ -3622,7 +3562,6 @@ async fn a_cut_between_a_correction_and_its_turn_leaves_the_round_unmoved() {
   );
 
   until_state(port, 48, "stopped").await;
-  turn_marks::ended(agent, "run-z1");
 }
 
 // A question's turn is the one verdict that leaves the check due standing: the same report is examined again once
@@ -3636,7 +3575,6 @@ async fn a_question_goes_out_with_its_check_still_due_and_no_round_moved() {
   let port = front(ground.clone()).await;
   let agent = "asking-chat-agent";
 
-  carrying(agent, "run-j1");
   peers.lock().unwrap().items.insert(89, item(89, "leased", json!({ "roomId": -5 })));
   running(&scratch, "worker-j", 49, 89, &[]).await;
   agency_jobs::job_review::reported(&ground, 49, "Done, on the road the brief names.", None, true).await;
@@ -3656,7 +3594,6 @@ async fn a_question_goes_out_with_its_check_still_due_and_no_round_moved() {
   );
 
   until_state(port, 49, "stopped").await;
-  turn_marks::ended(agent, "run-j1");
 }
 
 // The plan of an item whose stages run on: its stages, each with whether the orderer examines its work as it
@@ -3779,9 +3716,7 @@ async fn a_step_that_is_not_examined_runs_the_next_stage_out_with_no_word_to_the
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
   let port = front(ground.clone()).await;
-  let agent = "running-on-chat-agent";
 
-  carrying(agent, "run-r1");
   running_on(
     &peers,
     101,
@@ -3858,8 +3793,6 @@ async fn a_step_that_is_not_examined_runs_the_next_stage_out_with_no_word_to_the
     "the record says it ran on"
   );
   assert!(held.instructed().is_empty(), "nothing was told to the orderer: {:?}", held.instructed());
-
-  turn_marks::ended(agent, "run-r1");
 }
 
 // The implementation is not examined either: its turn saying with `bmo job done` that the step is done hands the
@@ -3965,9 +3898,7 @@ async fn a_step_whose_turn_did_not_say_it_is_done_is_told_with_what_was_found() 
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
   let port = front(ground.clone()).await;
-  let agent = "unmarked-chat-agent";
 
-  carrying(agent, "run-r3");
   running_on(&peers, 103, "worker-u", &[("Cut the guard", false), ("Verify the guard", true)]);
   running(&scratch, "worker-u", 63, 103, &["Cut the guard", "Verify the guard"]).await;
 
@@ -4011,8 +3942,6 @@ async fn a_step_whose_turn_did_not_say_it_is_done_is_told_with_what_was_found() 
     text.contains(&policy::job_review::JOB_REVIEW.run_on_unsaid),
     "it says the turn did not say the step is done: {text}"
   );
-
-  turn_marks::ended(agent, "run-r3");
 }
 
 // Files no commit took stop the run-on: the work is not whole, and the orderer is told with what was found.
@@ -4022,9 +3951,7 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
   let port = front(ground.clone()).await;
-  let agent = "open-files-chat-agent";
 
-  carrying(agent, "run-r4");
   running_on(&peers, 104, "worker-o", &[("Cut the guard", false), ("Verify the guard", true)]);
   running(&scratch, "worker-o", 64, 104, &["Cut the guard", "Verify the guard"]).await;
   checkout_of(&scratch, home.path(), "worker-o", false, true).await;
@@ -4053,8 +3980,6 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
 
   assert!(text.contains("files no commit took"), "{text}");
   assert!(text.contains("its guard note.txt"), "the whole name is told, space and all: {text}");
-
-  turn_marks::ended(agent, "run-r4");
 }
 
 // Work left outside a commit never ends a job: its report is told with the files, and the orderer's pass over the
@@ -4216,9 +4141,7 @@ async fn a_step_running_on_without_places_to_carry_its_next_stage_is_told_instea
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
   let port = front(ground.clone()).await;
-  let agent = "unplaced-chat-agent";
 
-  carrying(agent, "run-r6");
   running_on(&peers, 106, "worker-p", &[("Cut the guard", false), ("Verify the guard", true)]);
   running(&scratch, "worker-p", 66, 106, &["Cut the guard", "Verify the guard"]).await;
   said_done(&ground, 66, &[]).await;
@@ -4239,8 +4162,6 @@ async fn a_step_running_on_without_places_to_carry_its_next_stage_is_told_instea
   let text = last_entry(&peers, 106);
 
   assert!(text.contains("no places of its own"), "{text}");
-
-  turn_marks::ended(agent, "run-r6");
 }
 
 // A job stopped between its turn's end and the run-on's writing is handed nothing: no task moves, no report of a
@@ -4251,9 +4172,7 @@ async fn a_job_stopped_while_its_stage_ran_on_is_handed_no_next_stage() {
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
   let port = front(ground.clone()).await;
-  let agent = "stopped-running-on-chat-agent";
 
-  carrying(agent, "run-r7");
   running_on(&peers, 107, "worker-k", &[("Cut the guard", false), ("Verify the guard", true)]);
   running(&scratch, "worker-k", 67, 107, &["Cut the guard", "Verify the guard"]).await;
   said_done(&ground, 67, &[]).await;
@@ -4281,8 +4200,6 @@ async fn a_job_stopped_while_its_stage_ran_on_is_handed_no_next_stage() {
     vec![json!("current"), json!("waiting")],
     "no task moved for a job that was stopped",
   );
-
-  turn_marks::ended(agent, "run-r7");
 }
 
 // What a turn that ran on cost stands on the job, as it does for a report that came due for examination.
@@ -4291,9 +4208,7 @@ async fn a_stage_that_ran_on_keeps_what_its_turn_cost() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-  let agent = "costed-running-on-chat-agent";
 
-  carrying(agent, "run-r8");
   running_on(&peers, 108, "worker-c", &[("Cut the guard", false), ("Verify the guard", true)]);
   running(&scratch, "worker-c", 68, 108, &["Cut the guard", "Verify the guard"]).await;
   said_done(&ground, 68, &[]).await;
@@ -4327,8 +4242,6 @@ async fn a_stage_that_ran_on_keeps_what_its_turn_cost() {
 
   assert_eq!(kept["tokens"], json!(150), "the turn's tokens stand: {kept}");
   assert_eq!(kept["cost"], json!(4000), "and so does what it cost: {kept}");
-
-  turn_marks::ended(agent, "run-r8");
 }
 
 // One head, made in one place, opens every word agency hands out, and no text under it says the item's number or
@@ -4756,7 +4669,6 @@ async fn a_rework_that_passes_after_a_refused_close_is_handed_the_close_again() 
   let port = front(ground.clone()).await;
   let agent = "refused-close-chat-agent";
 
-  carrying(agent, "run-refused");
   peers
     .lock()
     .unwrap()
@@ -4805,8 +4717,6 @@ async fn a_rework_that_passes_after_a_refused_close_is_handed_the_close_again() 
     "{:?}",
     held.reviews[&126]
   );
-
-  turn_marks::ended(agent, "run-refused");
 }
 
 // Another merge may move main past a close before its report is examined: the checkout does not hold that main, so
@@ -5200,7 +5110,6 @@ async fn a_rework_of_a_stage_that_is_not_examined_is_asked_for_the_word_that_run
   let agent = "reworking-chat-agent";
   let asked = &policy::job_review::JOB_REVIEW;
 
-  carrying(agent, "run-rw");
   // The implementation's turn did not say its step is done, so its report is told with what was found.
   running(&scratch, "worker-rw", 86, 126, &[]).await;
   agency_jobs::job_review::reported(
@@ -5226,7 +5135,6 @@ async fn a_rework_of_a_stage_that_is_not_examined_is_asked_for_the_word_that_run
 
   // The rework goes out as a turn of the job; this ground stands no places, so it fails as it goes out.
   until_state(port, 86, "stopped").await;
-  turn_marks::ended(agent, "run-rw");
 }
 
 // The checks owed once the change is live that the word running the implementation on named are kept on the job
@@ -6029,7 +5937,6 @@ async fn a_pass_over_one_part_keeps_the_whole_plan_and_hands_the_next_part_the_p
     .await;
 
   agency_jobs::job_review::reported(&ground, 94, "Part one is built.", None, true).await;
-  carrying(agent, "run-parts");
 
   let (status, member) = review(port, agent, 94, "pass", Some("It is built.")).await;
 
@@ -6046,7 +5953,6 @@ async fn a_pass_over_one_part_keeps_the_whole_plan_and_hands_the_next_part_the_p
   assert!(words.contains("stage 3 of 4"), "{words}");
   assert!(words.contains("The investigation found two things."), "{words}");
   assert!(!words.contains("Part one is built."), "{words}");
-  turn_marks::ended(agent, "run-parts");
 }
 
 // The verification is handed what the supervisor said of the work since the plan, its sendings back and corrections
@@ -6086,7 +5992,6 @@ async fn the_verification_is_handed_what_the_supervisor_said_since_the_plan() {
   }
 
   agency_jobs::job_review::reported(&ground, 98, "The pin is moved.", None, true).await;
-  carrying(agent, "run-said");
 
   let (status, member) = review(port, agent, 98, "pass", Some("It is done.")).await;
 
@@ -6106,7 +6011,6 @@ async fn the_verification_is_handed_what_the_supervisor_said_since_the_plan() {
     !said.contains("The verifier checked the change"),
     "agency's own sending back is no word of the supervisor's: {words}"
   );
-  turn_marks::ended(agent, "run-said");
 }
 
 // What the supervisor said of the work cannot be read: the pass that would hand the verification over is refused
@@ -6124,7 +6028,6 @@ async fn a_pass_whose_supervisor_s_words_cannot_be_read_hands_no_verification_ov
   running_at(&scratch, "worker-pu", 99, 139, &fixed_plan(), 2).await;
 
   agency_jobs::job_review::reported(&ground, 99, "The pin is moved.", None, true).await;
-  carrying(agent, "run-unsaid");
   peers.lock().unwrap().failing.insert("/items/139/reviews".to_owned());
 
   let (status, member) = review(port, agent, 99, "pass", Some("It is done.")).await;
@@ -6147,7 +6050,6 @@ async fn a_pass_whose_supervisor_s_words_cannot_be_read_hands_no_verification_ov
   assert_eq!(row.try_get::<String>("", "state").unwrap(), "reviewing");
   assert_eq!(row.try_get::<Option<i64>>("", "review_stage").unwrap(), Some(2));
   assert_eq!(owed_turn(&scratch, 99).await[0], Value::Null, "no verification turn is owed");
-  turn_marks::ended(agent, "run-unsaid");
 }
 
 // The same where the stage runs on by its own word: what the supervisor said of the work cannot be read, so the
@@ -6240,7 +6142,6 @@ async fn a_pass_over_the_last_part_hands_the_verification_the_plan() {
     .await;
 
   agency_jobs::job_review::reported(&ground, 97, "Part two is built.", None, true).await;
-  carrying(agent, "run-parts-last");
 
   let (status, member) = review(port, agent, 97, "pass", Some("It is built.")).await;
 
@@ -6254,7 +6155,6 @@ async fn a_pass_over_the_last_part_hands_the_verification_the_plan() {
   assert!(words.contains("Part two is built."), "the report before it: {words}");
   assert!(words.contains("## The plan"), "{words}");
   assert!(words.contains("The investigation found two things."), "the plan itself: {words}");
-  turn_marks::ended(agent, "run-parts-last");
 }
 
 // The parts are the investigation's alone, and the route refuses what it cannot keep

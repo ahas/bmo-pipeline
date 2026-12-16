@@ -55,17 +55,7 @@ async fn work_stands_only_on_a_repository_of_its_holder_s_side() {
   assert_eq!((status, &answer["code"]), (403, &json!("foreign-repository")), "{answer}");
   assert_eq!(scratch.count(r#"SELECT COUNT(*) FROM "jobs""#, vec![]).await, 0);
 
-  // A supervisor carrying a turn files no item on another account's repository.
-  agency_server::turn_marks::carrying(
-    "sup-eight",
-    "run-foreign",
-    agency_server::turn_marks::Mark {
-      chat_id: -8,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
-
+  // A supervisor files no item on another account's repository.
   let filing = |repository: &str| json!({ "agentName": "sup-eight", "title": "t", "goal": "b", "queueName": "todo", "repository": repository });
   let (status, answer) =
     send(port, reqwest::Method::POST, "/item-filings", None, None, filing("repo-seven")).await;
@@ -79,6 +69,4 @@ async fn work_stands_only_on_a_repository_of_its_holder_s_side() {
     answer["code"], "foreign-repository",
     "its own repository passes the check: {status} {answer}"
   );
-
-  agency_server::turn_marks::ended("sup-eight", "run-foreign");
 }

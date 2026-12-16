@@ -1,6 +1,7 @@
 //! The pipeline as a program of its own beside agency's server: a job ends there as one run in the server's process
-//! does and is taken from its intake to its close, a privileged turn stops it over agency's address, and the
-//! pipeline's points and the moments of the jobs' turns cross between the two.
+//! does and is taken from its intake to its close, a supervisor stops it over agency's address whoever that
+//! supervisor's turn was answering, and the pipeline's points and the moments of the jobs' turns cross between the
+//! two.
 
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use agency_server::job_hold::{CARD, Hold};
 use agency_server::job_listener::{JobMomentTold, Moment};
 use agency_server::queue::settings;
 use agent_session::TurnEnd;
-use bmo_agency_client::{AgencyClient, JobStopAsk, PublishedEvent, TurnMark};
+use bmo_agency_client::{AgencyClient, JobStopAsk, PublishedEvent};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -137,39 +138,22 @@ async fn a_job_of_a_pipeline_apart_is_taken_from_its_intake_to_its_close() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_privileged_turn_stops_a_job_the_pipeline_apart_carries() {
+async fn a_supervisor_stops_a_job_the_pipeline_apart_carries() {
   let mut scene = Scene::new().await;
 
   scene.open();
 
   let turn = scene.sent().await;
   let run = job(&scene).await["runName"].as_str().unwrap().to_owned();
-  let marked = |privileged| {
-    let mark = TurnMark {
-      chat_id: -100,
-      privileged,
-      answers: vec![],
-    };
-
-    *scene.script.mark.lock().unwrap() = Some(serde_json::to_value(mark).unwrap());
-  };
   let ask = JobStopAsk {
     agent_name: "harness".to_owned(),
-    place: None,
     job_id: Some(scene.job),
     item_id: None,
     reason: "no longer wanted".to_owned(),
   };
   let server = client(scene.agency.port);
 
-  marked(false);
-
-  let refused = server.create_job_stops(&ask).await.map(drop).map_err(|why| why.to_string());
-
-  assert!(refused.as_ref().is_err_and(|why| why.contains("another person")), "{refused:?}");
-
-  marked(true);
-
+  // The supervisor carries no turn of its own: the stop is made as its own, over agency's address.
   let stopping = tokio::spawn(async move { server.create_job_stops(&ask).await.map(drop) });
 
   // The stop answers once the turn it cancelled over agency's route has ended.

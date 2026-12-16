@@ -12,8 +12,6 @@ use agency_server::job_listener::Moment;
 use agency_server::places::Ground;
 use agency_server::queue::{cancels, settings, stops};
 use agency_server::run_ledger::{self, Opening};
-use agency_server::turn_marks;
-use agency_server::turn_marks::Mark;
 use agency_server::turn_pickup::{self, InFlight};
 use agent_session::TurnEnd;
 use policy::job_review::{Condition, Edge, NodeAgent, Pipeline};
@@ -578,15 +576,6 @@ async fn a_stop_ends_every_branch_and_a_move_waits_for_the_join() {
 
   forked_out(&ground, &sessions, 85).await;
   sent(&sessions, 2).await;
-  turn_marks::carrying(
-    agent,
-    "run-1",
-    Mark {
-      chat_id: -5,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
 
   let moved = json!({ "agentName": agent, "jobId": 85, "agent": "coder-02", "stage": "implementation" });
   let (status, refused) = call(port, reqwest::Method::POST, "/job-moves", Some(moved)).await;

@@ -2,7 +2,7 @@
 
 **The process is `agency-pipeline`**, the binary `bmo-pipeline`, on agency's server's machine and data root: its port
 is `--port` or `AGENCY_PIPELINE_PORT`, the server's control port `AGENCY_CONTROL_PORT` on the loopback, and the token
-`AGENCY_CONTROL_TOKEN`. It reaches sessions, seats, events, a run's cancel, a turn's mark, words for a working turn
+`AGENCY_CONTROL_TOKEN`. It reaches sessions, seats, events, a run's cancel, words for a working turn
 and the turn waits over the server's routes, registers its four points at agency by its own `POST /job-hooks`
 (agency's docs/api.md, 「Hooks」), follows the store's kept registrations each minute, reads `job.moment` on from the
 number kept in the setting `job-moments-read`, and runs its take-up and clocks. Started again under a job's turn, it
