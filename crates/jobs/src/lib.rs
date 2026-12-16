@@ -53,6 +53,7 @@ pub mod places {
 }
 
 pub mod queue {
+  pub mod stage_waits;
   pub mod take;
 }
 

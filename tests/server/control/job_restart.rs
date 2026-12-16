@@ -17,6 +17,7 @@ use agency_jobs::pipeline_graph::{Progress, steps};
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::places::Ground;
+use agency_server::queue::settings;
 
 use super::job_branches::{sent, tooling};
 use crate::server::pipeline_graph::with_tool_and_instruction;
@@ -381,4 +382,153 @@ async fn a_restart_calls_the_tool_of_the_stage_the_job_stood_at_again() {
   assert_eq!(turns[0].0, "job-106");
   assert!(turns[0].1.contains("formatted 3 files"), "{}", turns[0].1);
   assert_eq!(host.lock().unwrap().called.len(), 1, "the tool was called once, by the launch");
+}
+
+// A stage that names no agent waits for its supervisor to give it a seat, and after agency restarts it waits
+// there still: the next process launches the job again, writes its wait and holds its seat, and asks the line for
+// no slot until the supervisor names the agent (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_waiting_for_its_supervisor_still_waits_after_a_restart() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = super::node_stages::ground_with_seats(&scratch, home.path()).await;
+  let job = 871;
+  let item = 971;
+  let plan = ["plan one", "plan two", "plan three"];
+
+  super::job_reviews::running_at(&scratch, &format!("worker-{job}"), job, item, &plan, 2).await;
+
+  let pipeline = agency_jobs::pipeline_graph::default();
+  let nodes = Progress::from_stage(&pipeline, Some(2), plan.len()).unwrap();
+  let seats = json!({ "place": "todo", "account": null, "stages": {} });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_turn" = 'work', "turn_words" = 'Do this stage now.',
+           "report" = 'The stage before is done.', "stage_seats" = $2, "role" = 'coder', "item_agent" = NULL,
+           "review_nodes" = $3 WHERE "id" = $1"#,
+      vec![job.into(), seats.to_string().into(), serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+
+  let sessions = StandIn::holding();
+  let carried = tokio::spawn(agency_jobs::control::work::carry_review_turn(
+    ground.clone(),
+    Some(sessions),
+    job,
+    agency_jobs::job_review::Turn {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+
+  let wait_key = format!("stage_seat_wait:{job}:implementation");
+  tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let kept = settings::get(scratch.db(), &wait_key).await.unwrap();
+      let held = scratch
+        .count(
+          r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat'"#,
+          vec![job.into()],
+        )
+        .await;
+
+      if kept.is_some() && held == 1 {
+        return;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stage waits for its supervisor before the restart");
+
+  // The process goes away while the stage waits.
+  carried.abort();
+  let _ = carried.await;
+
+  // The wait the killed process wrote stands in the store; the hold row is cleared so the next process's own is
+  // read.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "held_for" = NULL, "held_kind" = NULL, "held_of" = NULL WHERE "id" = $1"#,
+      vec![job.into()],
+    )
+    .await;
+
+  let machine: Machine = ground.machine();
+  let vars = ground.vars().clone();
+  drop(ground);
+
+  let service = Service::new(scratch.db().clone(), Config::read(|name| vars.get(name).cloned()).unwrap());
+  let next = std::sync::Arc::new(Ground::new(&service, &machine, None));
+  let sessions = StandIn::holding();
+
+  assert_eq!(agency_jobs::control::work::resume_launches(&next, Some(sessions.clone())).await, 1);
+  assert_eq!(resumed(&scratch, job).await, 1, "the next process launches the job again");
+
+  tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let held = scratch
+        .count(
+          r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat'"#,
+          vec![job.into()],
+        )
+        .await;
+
+      if held == 1 {
+        return;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stage waits again after the restart");
+
+  let text = settings::get(scratch.db(), &wait_key)
+    .await
+    .unwrap()
+    .expect("the wait stands after the restart");
+  let wait: Value = serde_json::from_str(&text).unwrap();
+
+  assert_eq!(wait["job"], json!(job), "{wait}");
+  assert_eq!(wait["key"], "implementation", "{wait}");
+  assert_eq!(wait["role"], "coder", "{wait}");
+  assert_eq!(wait["question"], Value::Null, "{wait}");
+  assert_eq!(wait["waited_at"], Value::Null, "{wait}");
+
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = $1"#,
+        vec![format!("job-{job}").into()],
+      )
+      .await,
+    0,
+    "no slot is asked after the restart"
+  );
+  assert!(sessions.started.lock().unwrap().is_empty(), "no turn goes out after the restart");
+  assert!(sessions.sent.lock().unwrap().is_empty());
+
+  // The job is ended so the relaunched wait leaves its loop and the test holds no task alive.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'ended', "outcome" = 'stopped' WHERE "id" = $1"#,
+      vec![job.into()],
+    )
+    .await;
+
+  tokio::time::timeout(Duration::from_secs(10), async {
+    loop {
+      if settings::get(scratch.db(), &wait_key).await.unwrap().is_none() {
+        return;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the relaunched wait ends once the job is ended");
 }

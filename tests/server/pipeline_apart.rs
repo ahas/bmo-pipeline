@@ -93,6 +93,51 @@ async fn job(scene: &Scene) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_of_a_pipeline_apart_is_taken_from_its_intake_to_its_close() {
   let mut scene = Scene::new().await;
+  let db = scene.prepared.scratch.db();
+  let mut named = serde_json::Map::new();
+
+  // Each stage names an agent, so none waits for its supervisor to give it one.
+  for role in ["investigation", "implementation", "verification"] {
+    let agent_role = match role {
+      "investigation" => "scout",
+      "implementation" => "coder",
+      _ => "verifier",
+    };
+    let name: String = store::one(
+      db,
+      r#"SELECT "name" FROM "role_agents"
+         WHERE "role" = $1 AND "declared" = 0 AND "enabled" = 1
+         ORDER BY "name" LIMIT 1"#,
+      vec![agent_role.into()],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get("", "name")
+    .unwrap();
+
+    named.insert(role.to_owned(), json!(name));
+  }
+
+  let row = store::one(db, r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = $1"#, vec![scene.job.into()])
+    .await
+    .unwrap()
+    .unwrap();
+  let mut seats: Value =
+    serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
+
+  for (key, agent) in &named {
+    seats["stages"][key.as_str()]["agent"] = agent.clone();
+  }
+
+  scene
+    .prepared
+    .scratch
+    .run(
+      r#"UPDATE "jobs" SET "stage_seats" = $2 WHERE "id" = $1"#,
+      vec![scene.job.into(), seats.to_string().into()],
+    )
+    .await;
 
   scene.open();
 

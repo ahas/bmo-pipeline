@@ -1,0 +1,72 @@
+//! A stage waiting for its supervisor to give it a seat: a job whose stage names no agent does not ask the line
+//! for one by its role or model alone, and stands with this record written until the supervisor names the agent
+//! (docs/job-review.md, 「Stages」). One record stands a stage, kept as a settings row under its job and stage key.
+
+use sea_orm::ConnectionTrait;
+
+use agency_server::queue::settings;
+
+/// The settings key prefix each stage wait is kept under, `<job>:<key>` after it: the job's number and the stage
+/// node's key, or the branch node's key for a fork.
+pub const PREFIX: &str = "stage_seat_wait:";
+
+/// One stage waiting for the supervisor to give it a seat.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct StageWait {
+  pub job: i64,
+  pub item: i64,
+  /// The stage node's key, or the branch node's key for a fork.
+  pub key: String,
+  pub role: String,
+  /// The model the stage names, none where it names none or the model no seat of its role runs.
+  pub model: Option<String>,
+  pub place: String,
+  pub account: Option<i64>,
+  /// The node the job's checkout stands on.
+  pub node: Option<String>,
+  /// The moment the wait was written, in epoch milliseconds.
+  pub since: i64,
+  /// The question the take put to the supervisor for this wait, none where it has not asked yet.
+  pub question: Option<i64>,
+  /// The moment the supervisor answered `wait`, none where it has not been answered so.
+  pub waited_at: Option<i64>,
+}
+
+fn record_key(job: i64, key: &str) -> String {
+  format!("{PREFIX}{job}:{key}")
+}
+
+/// The record written under its job and stage key, whatever stood there before.
+pub async fn write(db: &impl ConnectionTrait, wait: &StageWait) -> Result<(), String> {
+  let text = serde_json::to_string(wait).map_err(|why| why.to_string())?;
+
+  settings::set(db, &record_key(wait.job, &wait.key), &text)
+    .await
+    .map_err(|why| why.detail)
+}
+
+/// The record of the job's stage gone, where there was one.
+pub async fn forget(db: &impl ConnectionTrait, job: i64, key: &str) -> Result<(), String> {
+  settings::forget(db, &record_key(job, key)).await.map_err(|why| why.detail)
+}
+
+/// Every stage wait standing, oldest first: by the moment it was written, then by job and stage key.
+pub async fn every(db: &impl ConnectionTrait) -> Result<Vec<StageWait>, String> {
+  let mut waits = vec![];
+
+  for name in settings::named(db, PREFIX).await.map_err(|why| why.detail)? {
+    let record = format!("{PREFIX}{name}");
+    let Some(text) = settings::get(db, &record).await.map_err(|why| why.detail)? else {
+      continue;
+    };
+    let Ok(wait) = serde_json::from_str::<StageWait>(&text) else {
+      continue;
+    };
+
+    waits.push(wait);
+  }
+
+  waits.sort_by(|a, b| (a.since, a.job, &a.key).cmp(&(b.since, b.job, &b.key)));
+
+  Ok(waits)
+}

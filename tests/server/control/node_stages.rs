@@ -355,16 +355,181 @@ async fn a_stage_of_a_graph_installed_after_the_launch_takes_the_seat_given_of_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_runs_as_it_did() {
+async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_waits_for_its_supervisor() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
   let graph = graph("Late none test", None, None);
+  let job = 863;
+  let item = 963;
 
   agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  running_at(&scratch, &format!("worker-{job}"), job, item, &PLAN, 2).await;
 
-  let row = carried_on(&scratch, ground, &graph, 863, None).await;
+  let nodes = Progress::from_stage(&graph, Some(2), PLAN.len()).unwrap();
+  let seats = json!({ "place": "todo", "account": null, "stages": {} });
 
-  assert_eq!(row["role"], "scout", "{row}");
-  assert!(row["agent"].as_str().is_some_and(|agent| agent.starts_with("scout-")), "{row}");
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_turn" = 'work', "stage_seats" = $2, "role" = 'scout', "item_agent" = NULL,
+           "review_nodes" = $3 WHERE "id" = $1"#,
+      vec![job.into(), seats.to_string().into(), serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+
+  turn_marks::carrying(
+    "seat-giver",
+    "run-1",
+    Mark {
+      chat_id: -5,
+      privileged: true,
+      answers: Vec::new(),
+    },
+  );
+
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = listener.local_addr().unwrap().port();
+  let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground.clone()).unwrap()));
+
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+  let sessions = StandIn::holding();
+  let carried = tokio::spawn(work::carry_review_turn(
+    ground.clone(),
+    Some(sessions.clone()),
+    job,
+    agency_jobs::job_review::Turn {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+
+  let wait_key = format!("stage_seat_wait:{job}:implementation");
+  let (held, text) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    loop {
+      let held = store::one(
+        scratch.db(),
+        r#"SELECT "held_for", "held_kind", "held_of" FROM "jobs" WHERE "id" = $1"#,
+        vec![job.into()],
+      )
+      .await
+      .unwrap()
+      .unwrap();
+      let kind = held.try_get::<Option<String>>("", "held_kind").unwrap();
+
+      if kind.as_deref() == Some("seat")
+        && let Some(kept) = agency_server::queue::settings::get(scratch.db(), &wait_key).await.unwrap()
+      {
+        return (held, kept);
+      }
+
+      tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stage waits for its supervisor");
+
+  assert_eq!(
+    held.try_get::<Option<String>>("", "held_for").unwrap().as_deref(),
+    Some("stage implementation waits for the supervisor to give it a seat")
+  );
+  assert_eq!(held.try_get::<Option<String>>("", "held_of").unwrap().as_deref(), Some("coder"));
+
+  let wait: Value = serde_json::from_str(&text).unwrap();
+
+  assert_eq!(wait["job"], json!(job), "{wait}");
+  assert_eq!(wait["item"], json!(item), "{wait}");
+  assert_eq!(wait["key"], "implementation", "{wait}");
+  assert_eq!(wait["role"], "coder", "{wait}");
+  assert_eq!(wait["model"], Value::Null, "{wait}");
+  assert_eq!(wait["place"], "todo", "{wait}");
+  assert_eq!(wait["account"], Value::Null, "{wait}");
+  assert_eq!(wait["node"], Value::Null, "{wait}");
+  assert!(wait["since"].as_i64().is_some_and(|since| since > 0), "{wait}");
+  assert_eq!(wait["question"], Value::Null, "{wait}");
+  assert_eq!(wait["waited_at"], Value::Null, "{wait}");
+
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = $1"#,
+        vec![format!("job-{job}").into()],
+      )
+      .await,
+    0,
+    "no slot is asked while the stage waits for its supervisor"
+  );
+  assert!(sessions.started.lock().unwrap().is_empty(), "no turn goes out while the stage waits");
+
+  let answer = reqwest::Client::new()
+    .post(format!("http://127.0.0.1:{port}/job-moves"))
+    .bearer_auth(TOKEN)
+    .json(&json!({ "agentName": "seat-giver", "jobId": job, "agent": "coder-01" }))
+    .send()
+    .await
+    .unwrap();
+  let status = answer.status().as_u16();
+  let moved = answer.json::<Value>().await.unwrap();
+
+  assert_eq!(status, 200, "{moved}");
+  assert_eq!(moved["agent"], "coder-01", "{moved}");
+
+  tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    loop {
+      if !sessions.started.lock().unwrap().is_empty() && !sessions.sent.lock().unwrap().is_empty() {
+        return;
+      }
+
+      tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stage goes out once its supervisor names its agent");
+
+  let row = store::one(
+    scratch.db(),
+    r#"SELECT "item_agent", "stage_seats", "held_for", "held_kind" FROM "jobs" WHERE "id" = $1"#,
+    vec![job.into()],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  assert_eq!(
+    row.try_get::<Option<String>>("", "item_agent").unwrap().as_deref(),
+    Some("coder-01"),
+    "the named agent stands on the row"
+  );
+  assert_eq!(row.try_get::<Option<String>>("", "held_for").unwrap(), None, "the seat hold is let go");
+  assert_eq!(row.try_get::<Option<String>>("", "held_kind").unwrap(), None);
+  let kept: Value =
+    serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
+  assert_eq!(kept["stages"]["implementation"]["agent"], "coder-01", "{kept}");
+  assert_eq!(
+    agency_server::queue::settings::get(scratch.db(), &wait_key).await.unwrap(),
+    None,
+    "the wait is gone once the supervisor named the agent"
+  );
+
+  let started = sessions.started.lock().unwrap().clone();
+
+  assert_eq!(started.len(), 1, "one turn goes out");
+  assert_eq!(sessions.sent.lock().unwrap().len(), 1, "the turn is handed to its session");
+
+  let asked = store::all(
+    scratch.db(),
+    r#"SELECT "role", "seat" FROM "role_slot_requests" WHERE "owner" = $1"#,
+    vec![format!("job-{job}").into()],
+  )
+  .await
+  .unwrap();
+
+  assert_eq!(asked.len(), 1, "the turn asks the line once, by the named agent");
+  assert_eq!(asked[0].try_get::<String>("", "role").unwrap(), "coder");
+  assert_eq!(asked[0].try_get::<Option<String>>("", "seat").unwrap().as_deref(), Some("coder-01"));
+
+  carried.abort();
+  let _ = carried.await;
+  turn_marks::ended("seat-giver", "run-1");
 }

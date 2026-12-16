@@ -47,7 +47,7 @@ fn bad(why: String) -> Refused {
 }
 
 // The seat a move names: an agent or a model, exactly one, neither `auto` nor blank.
-enum Wanted {
+pub(crate) enum Wanted {
   Agent(String),
   Model(String),
 }
@@ -79,17 +79,28 @@ fn numbers_of<'a>(pipeline: &'a Pipeline, key: &'a str, stages: i64) -> impl Ite
   (1..=stages).filter(move |number| crate::job_review::stage_key(pipeline, *number, count) == Some(key))
 }
 
-async fn moved(
+/// What a stage's seat was moved to and what it named before, as `seat_moved` writes it.
+pub(crate) struct SeatMoved {
+  pub item: i64,
+  pub role: String,
+  pub agent: Option<String>,
+  pub model: Option<String>,
+  pub previous_agent: Option<String>,
+  pub previous_model: Option<String>,
+}
+
+/// A stage's seat judged and written on the job, with the item's labels that name it: the seat judged as a launch
+/// judges one, the item's labels written through the job's lease, and `stage_seats` updated where it still holds
+/// what was read (docs/job-review.md, 「A stage moved to another seat」).
+pub(crate) async fn seat_moved(
   ground: &Ground,
-  stops: &RunStops,
   id: i64,
-  stage: Option<&str>,
+  key: &str,
   wanted: &Wanted,
-) -> Result<JobMoved, Refused> {
+) -> Result<SeatMoved, Refused> {
   let Some(row) = one(
     &ground.db,
-    r#"SELECT "item_id", "lease_id", "state", "review_stage", "review_stages", "stage_seats", "worker_name",
-         "item_agent", "review_nodes", "review_waits"
+    r#"SELECT "item_id", "lease_id", "stage_seats", "worker_name", "item_agent", "review_nodes"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
@@ -97,57 +108,13 @@ async fn moved(
   else {
     return Err(Refused::new(StatusCode::NOT_FOUND, format!("no job {id} stands")).with_code("no-job"));
   };
-  let state: String = row.try_get("", "state")?;
-
-  if !matches!(state.as_str(), "starting" | "running" | "reviewing") {
-    return Err(Refused::new(StatusCode::CONFLICT, format!("job {id} is {state}")));
-  }
-
-  let waits: Option<String> = row.try_get("", "review_waits")?;
-
-  if state == "reviewing" && waits.as_deref() == Some(crate::job_review::WAIT_BRANCHES) {
-    return Err(
-      Refused::new(
-        StatusCode::CONFLICT,
-        format!("job {id} runs the branches of its fork, so no stage of it moves until they join"),
-      )
-      .with_code("branches-under-way"),
-    );
-  }
-
   let item: i64 = row.try_get("", "item_id")?;
   let lease: i64 = row.try_get("", "lease_id")?;
-  let under: Option<i64> = row.try_get("", "review_stage")?;
-  let plan: Vec<String> = row
-    .try_get::<Option<String>>("", "review_stages")?
-    .and_then(|text| serde_json::from_str(&text).ok())
-    .unwrap_or_default();
   let kept: Option<String> = row.try_get("", "stage_seats")?;
   let worker: String = row.try_get("", "worker_name")?;
   let agent_held: Option<String> = row.try_get("", "item_agent")?;
   let pipeline = crate::job_review::pipeline_kept(row.try_get("", "review_nodes")?)
     .map_err(|why| Refused::failed(format!("job {id}: {why}")))?;
-  let keys: Vec<&str> = pipeline.node.iter().map(|node| node.key.as_str()).collect();
-  // A job whose plan is not opened yet stands at its first stage; one at its final report stands at none.
-  let total = i64::try_from(plan.len().max(keys.len())).unwrap_or_default();
-  let at_report = under.is_none() && !plan.is_empty();
-  let current = under.unwrap_or(1);
-  let key = match stage.map(str::trim).filter(|key| !key.is_empty()) {
-    Some(key) => keys.iter().copied().find(|held| *held == key).ok_or_else(|| {
-      bad(format!(
-        "a job's move names the stage {key}, and the plan's stages are {}",
-        keys.join(", ")
-      ))
-    })?,
-    None => crate::job_review::stage_key(&pipeline, current, usize::try_from(total).unwrap_or_default())
-      .filter(|_| !at_report)
-      .ok_or_else(|| stage_passed(id, "the stage under way"))?,
-  };
-
-  if at_report || numbers_of(&pipeline, key, total).all(|number| number < current) {
-    return Err(stage_passed(id, key));
-  }
-
   let role = pipeline.find(key).map(|node| node.agent.clone()).unwrap_or_default();
   let Some(mut config) = StageSeats::read(id, kept.as_deref())
     .map_err(|why| Refused::new(StatusCode::CONFLICT, why).with_code("no-seats"))?
@@ -210,6 +177,82 @@ async fn moved(
 
   println!("job {id}: its {key} stage moved to {}", describe(&named));
 
+  Ok(SeatMoved {
+    item,
+    role,
+    previous_agent: previous.as_ref().and_then(|seat| seat.agent.clone()),
+    previous_model: previous.and_then(|seat| seat.model),
+    agent: named.0,
+    model: named.1,
+  })
+}
+
+async fn moved(
+  ground: &Ground,
+  stops: &RunStops,
+  id: i64,
+  stage: Option<&str>,
+  wanted: &Wanted,
+) -> Result<JobMoved, Refused> {
+  let Some(row) = one(
+    &ground.db,
+    r#"SELECT "state", "review_stage", "review_stages", "review_nodes", "review_waits"
+       FROM "jobs" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await?
+  else {
+    return Err(Refused::new(StatusCode::NOT_FOUND, format!("no job {id} stands")).with_code("no-job"));
+  };
+  let state: String = row.try_get("", "state")?;
+
+  if !matches!(state.as_str(), "starting" | "running" | "reviewing") {
+    return Err(Refused::new(StatusCode::CONFLICT, format!("job {id} is {state}")));
+  }
+
+  let waits: Option<String> = row.try_get("", "review_waits")?;
+
+  if state == "reviewing" && waits.as_deref() == Some(crate::job_review::WAIT_BRANCHES) {
+    return Err(
+      Refused::new(
+        StatusCode::CONFLICT,
+        format!("job {id} runs the branches of its fork, so no stage of it moves until they join"),
+      )
+      .with_code("branches-under-way"),
+    );
+  }
+
+  let under: Option<i64> = row.try_get("", "review_stage")?;
+  let plan: Vec<String> = row
+    .try_get::<Option<String>>("", "review_stages")?
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default();
+  let pipeline = crate::job_review::pipeline_kept(row.try_get("", "review_nodes")?)
+    .map_err(|why| Refused::failed(format!("job {id}: {why}")))?;
+  let keys: Vec<&str> = pipeline.node.iter().map(|node| node.key.as_str()).collect();
+  // A job whose plan is not opened yet stands at its first stage; one at its final report stands at none.
+  let total = i64::try_from(plan.len().max(keys.len())).unwrap_or_default();
+  let at_report = under.is_none() && !plan.is_empty();
+  let current = under.unwrap_or(1);
+  let key = match stage.map(str::trim).filter(|key| !key.is_empty()) {
+    Some(key) => keys.iter().copied().find(|held| *held == key).ok_or_else(|| {
+      bad(format!(
+        "a job's move names the stage {key}, and the plan's stages are {}",
+        keys.join(", ")
+      ))
+    })?,
+    None => crate::job_review::stage_key(&pipeline, current, usize::try_from(total).unwrap_or_default())
+      .filter(|_| !at_report)
+      .ok_or_else(|| stage_passed(id, "the stage under way"))?,
+  };
+
+  if at_report || numbers_of(&pipeline, key, total).all(|number| number < current) {
+    return Err(stage_passed(id, key));
+  }
+
+  let seat = seat_moved(ground, id, key, wanted).await?;
+  let named = (seat.agent.clone(), seat.model.clone());
+
   // The stage under way goes on at its new seat now: the turn carrying it is cut at once, its work dropped, and the
   // same stage is handed back from the words it went out with (docs/job-review.md, 「A stage moved to another
   // seat」).
@@ -227,13 +270,13 @@ async fn moved(
 
   Ok(JobMoved {
     job_id: id,
-    item_id: item,
+    item_id: seat.item,
     stage: key.to_owned(),
-    role,
-    agent: named.0,
-    model: named.1,
-    previous_agent: previous.as_ref().and_then(|seat| seat.agent.clone()),
-    previous_model: previous.and_then(|seat| seat.model),
+    role: seat.role,
+    agent: seat.agent,
+    model: seat.model,
+    previous_agent: seat.previous_agent,
+    previous_model: seat.previous_model,
     under_way,
     running_work: asked.then(|| "graceful-resume".to_owned()),
   })

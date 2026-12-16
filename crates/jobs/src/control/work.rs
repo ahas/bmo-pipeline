@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::agency::RunStops;
 use crate::job_waits;
 use crate::pipeline_graph;
+use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
 use crate::sessions::{self, JobSessions};
 use agency_server::control::session_ops::{WorkAsk, work_of};
@@ -4031,25 +4032,142 @@ impl StageSeats {
 
 /// The seat the stage under way names, settled before its turn goes out: an agent it names is written on the row
 /// where the row does not already run on it, and a model it names settles the road (docs/repositories.md,
-/// 「An agent an item names」). A stage naming neither names no agent at all: it settles only the role and the
-/// road, and its turn asks the line for a free seat of that role. The seat of the stage before is given back as
-/// the turn asks for this one. A stage the row keeps no seats for, or one whose role or road the row already
-/// holds, changes nothing. False where the job should not go on; the reason it cannot is its error.
+/// 「An agent an item names」). A stage naming no agent does not ask the line for one by its role or model alone:
+/// it waits for the supervisor to give it a seat (`granted`), and once an agent stands named on its seat the stage
+/// is settled again from the start. The seat of the stage before is given back as the turn asks for this one. A
+/// stage the row keeps no seats for, or one whose role or road the row already holds, changes nothing. False where
+/// the job should not go on; the reason it cannot is its error.
 async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
+  loop {
+    match settle_stage_seat(ground, id).await? {
+      Settled::Done(go_on) => return Ok(go_on),
+      Settled::Granted => {}
+    }
+  }
+}
+
+// What one settling of a stage's seat came to: the job goes on (`true`) or stops (`false`), or the supervisor gave
+// the stage an agent and the stage is settled again from the start.
+enum Settled {
+  Done(bool),
+  Granted,
+}
+
+// What a stage waited for its supervisor came to: the job went no further, or the stage now names an agent.
+enum WaitEnd {
+  CalledOff,
+  Named,
+}
+
+// The stage waiting for its supervisor to give it a seat.
+struct WaitFor<'a> {
+  id: i64,
+  item: i64,
+  key: &'a str,
+  role: &'a str,
+  model: Option<&'a str>,
+  config: &'a StageSeats,
+  node: Option<&'a str>,
+}
+
+// A stage naming no agent waits for its supervisor to give it a seat rather than asking the line for one by its
+// role or model alone (docs/job-review.md, 「Stages」): the seat the stage before held is given back, no agent
+// stands on the row, the wait is kept as a `StageWait` and the job is held at its seat, and the job looks again
+// until the stage's seat names an agent, the job was called off, or the job ended while it waited. `Named` where
+// the stage now names an agent, whose seat the caller settles again from the start; `CalledOff` where the job
+// goes no further.
+async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEnd, String> {
+  let WaitFor {
+    id,
+    item,
+    key,
+    role,
+    model,
+    config,
+    node,
+  } = wait;
+  let mut waits = false;
+
+  loop {
+    if !waits {
+      waits = true;
+
+      if let Some(kept) = kept_seat(ground, id).await? {
+        seats::of(ground)
+          .give_back(&kept.token, "released: its stage waits for the supervisor to name its seat")
+          .await?;
+      }
+
+      run(&ground.db, r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1"#, vec![id.into()])
+        .await
+        .map_err(|why| why.to_string())?;
+
+      let record = StageWait {
+        job: id,
+        item,
+        key: key.to_owned(),
+        role: role.to_owned(),
+        model: model.map(str::to_owned),
+        place: config.place.clone(),
+        account: config.account,
+        node: node.map(str::to_owned),
+        since: now_ms(),
+        question: None,
+        waited_at: None,
+      };
+      stage_waits::write(&ground.db, &record).await?;
+
+      let why = format!("stage {key} waits for the supervisor to give it a seat");
+      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, why.clone());
+
+      hold_job(ground, id, Some(hold), true).await;
+      noted_line(ground, id, &format!("Waiting: {why}")).await;
+    }
+
+    if called_off(ground, id).await {
+      stage_waits::forget(&ground.db, id, key).await?;
+
+      return Ok(WaitEnd::CalledOff);
+    }
+
+    if stage_seats_of(ground, id)
+      .await?
+      .and_then(|config| config.stages.get(key).cloned())
+      .and_then(|seat| seat.agent)
+      .is_some()
+    {
+      stage_waits::forget(&ground.db, id, key).await?;
+
+      // A wait written before agency restarted ends here too.
+      if job_held(ground, id).await {
+        hold_job(ground, id, None, false).await;
+      }
+
+      return Ok(WaitEnd::Named);
+    }
+
+    tokio::time::sleep(SLOT_ASK_EVERY).await;
+  }
+}
+
+async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> {
   let row = one(
     &ground.db,
-    r#"SELECT "review_stage", "review_stages", "stage_seats", "item_agent", "item_model", "role", "worker_name",
-         "review_nodes"
+    r#"SELECT "review_stage", "review_stages", "stage_seats", "item_id", "item_agent", "item_model", "role",
+         "worker_name", "review_nodes"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
   .await
   .map_err(|why| why.to_string())?;
-  let Some(row) = row else { return Ok(false) };
+  let Some(row) = row else { return Ok(Settled::Done(false)) };
   let stage: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
-  let Some(stage) = stage else { return Ok(true) };
+  let Some(stage) = stage else { return Ok(Settled::Done(true)) };
+  let item: i64 = row.try_get("", "item_id").map_err(|why| why.to_string())?;
   let kept: Option<String> = row.try_get("", "stage_seats").map_err(|why| why.to_string())?;
-  let Some(config) = StageSeats::read(id, kept.as_deref())? else { return Ok(true) };
+  let Some(config) = StageSeats::read(id, kept.as_deref())? else {
+    return Ok(Settled::Done(true));
+  };
   let count = match row.try_get::<Option<String>>("", "review_stages").map_err(|why| why.to_string())? {
     Some(text) => serde_json::from_str::<Vec<String>>(&text)
       .map_err(|why| format!("job {id}: its review_stages could not be read: {why}"))?
@@ -4061,21 +4179,19 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   // A stage that runs no turn of its own, a tool node, has no seat to settle; a review or an instruction node that
   // names no agent runs on the seat of the node before it.
   let Some(seat_node) = pipeline_graph::seat_node_at(&pipeline, stage, count) else {
-    return Ok(true);
+    return Ok(Settled::Done(true));
   };
   let key = seat_node.key.as_str();
-  // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names.
+  // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names and runs as
+  // its node's role where it names none.
   let seat = match config.stages.get(key) {
     Some(seat) => seat.clone(),
     None => {
       let node = seat_node;
-      let Some(agent) = crate::node_agents::seat_of(ground, &pipeline.name, node, config.account).await?
-      else {
-        return Ok(true);
-      };
+      let agent = crate::node_agents::seat_of(ground, &pipeline.name, node, config.account).await?;
 
       StageSeat {
-        agent: Some(agent),
+        agent,
         model: None,
         role: Some(node.agent.clone()).filter(|role| !role.is_empty()),
       }
@@ -4112,16 +4228,44 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   };
 
   if same {
-    // A stage naming no agent asks the line for a free seat of its role at its turn's start, so the row keeps
-    // no agent between turns: the seat it held is taken up again by the line, never pinned on the row, and one
-    // given back while the job waited is the line's to give again.
+    // A stage naming no agent and holding no seat the line let it in on waits for its supervisor to give it one:
+    // the line is never asked for a seat by role or model alone (docs/job-review.md, 「Stages」).
+    if seat.agent.is_none() && kept_seat(ground, id).await?.is_none() {
+      let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
+      let node = agency_server::queue::workers::worker_row(&ground.db, &worker)
+        .await
+        .map_err(|why| why.detail)?
+        .and_then(|worker| worker.node)
+        .filter(|node| !node.trim().is_empty());
+
+      return match granted(
+        ground,
+        WaitFor {
+          id,
+          item,
+          key,
+          role,
+          model,
+          config: &config,
+          node: node.as_deref(),
+        },
+      )
+      .await?
+      {
+        WaitEnd::CalledOff => Ok(Settled::Done(false)),
+        WaitEnd::Named => Ok(Settled::Granted),
+      };
+    }
+
+    // A stage naming no agent keeps no agent on the row between turns: the seat it held is taken up again by the
+    // line, never pinned on the row, and one given back while the job waited is the line's to give again.
     if seat.agent.is_none() && current_agent.is_some() {
       run(&ground.db, r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1"#, vec![id.into()])
         .await
         .map_err(|why| why.to_string())?;
     }
 
-    return Ok(true);
+    return Ok(Settled::Done(true));
   }
 
   // The node the job's checkout stands on, where it stands on one: a run works in that checkout, so a stage's
@@ -4139,7 +4283,7 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
     && role != current_role
     && !role_seat_stood(ground, id, role, &config, follow).await?
   {
-    return Ok(false);
+    return Ok(Settled::Done(false));
   }
 
   let seats = agency_server::role_agents::item_seats(
@@ -4153,20 +4297,15 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
   )
   .await
   .map_err(|why| why.detail)?;
-  // A stage that names no agent is not pinned to one here: the candidates only settle the role and the road the
-  // run goes out on, and the line gives the first of them free at the turn's start (docs/role-agents.md,
-  // 「Which agent a run takes」).
+  // A stage that names no agent is not pinned to one here: the candidates only show that a seat of its role and
+  // road stands, and the stage waits for its supervisor to name its agent (docs/job-review.md, 「Stages」).
   let named = seat.agent.is_some();
   let chosen = match seats {
-    Ok(ItemSeats::Named(agent)) => (*agent).into_agent(),
+    Ok(ItemSeats::Named(agent)) => Some((*agent).into_agent()),
     Ok(ItemSeats::Model { candidates, .. }) if !candidates.is_empty() => {
-      match first_free(ground, standing(candidates, node.as_deref()))
-        .await
-        .map_err(|why| why.detail)?
-      {
-        Some(agent) => agent,
-        None => return Err(no_one_standing(role, node.as_deref(), stage, key)),
-      }
+      stage_standing(candidates, node.as_deref(), role, follow, stage, key)?;
+
+      None
     }
     Ok(ItemSeats::Model { model, .. }) => {
       let agents = agency_server::role_agents::listing(&ground.db, role).await.map_err(|why| why.detail)?;
@@ -4177,15 +4316,11 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
         &[("item", &called), ("model", &model), ("role", role), ("agents", &agents)],
       ));
     }
-    // A stage naming neither agent nor model runs on a free agent of its role.
+    // A stage naming neither agent nor model shows the seats of its role, and waits for its supervisor.
     Ok(ItemSeats::Role { candidates }) if !candidates.is_empty() => {
-      match first_free(ground, standing(candidates, node.as_deref()))
-        .await
-        .map_err(|why| why.detail)?
-      {
-        Some(agent) => agent,
-        None => return Err(no_one_standing(role, node.as_deref(), stage, key)),
-      }
+      stage_standing(candidates, node.as_deref(), role, follow, stage, key)?;
+
+      None
     }
     Ok(ItemSeats::Role { .. }) => {
       let agents = agency_server::role_agents::listing(&ground.db, role).await.map_err(|why| why.detail)?;
@@ -4203,6 +4338,25 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
         format!("the stage {stage} ({key}) names no agent and no model, so the job cannot go on")
       }));
     }
+  };
+  let Some(chosen) = chosen else {
+    return match granted(
+      ground,
+      WaitFor {
+        id,
+        item,
+        key,
+        role,
+        model,
+        config: &config,
+        node: node.as_deref(),
+      },
+    )
+    .await?
+    {
+      WaitEnd::CalledOff => Ok(Settled::Done(false)),
+      WaitEnd::Named => Ok(Settled::Granted),
+    };
   };
   let chosen_role = chosen.role.clone();
   let entry = chosen.entry();
@@ -4248,7 +4402,7 @@ async fn stage_seat(ground: &Ground, id: i64) -> Result<bool, String> {
     None => println!("job {id}: stage {stage} ({key}) asks for a free agent of the {chosen_role} role"),
   }
 
-  Ok(true)
+  Ok(Settled::Done(true))
 }
 
 // The agent each node of `pipeline` runs on for `account`, by node key: the one its reference names or the seat given
@@ -4368,6 +4522,32 @@ pub(super) fn standing(
     .collect()
 }
 
+// The candidates of an unnamed stage that stand where the job's checkout does, or why none of them can carry it.
+fn stage_standing(
+  candidates: Vec<agency_server::role_agents::Seated>,
+  node: Option<&str>,
+  role: &str,
+  follow: bool,
+  stage: i64,
+  key: &str,
+) -> Result<(), String> {
+  let standing = standing(candidates, node);
+
+  if standing.is_empty() {
+    return Err(no_one_standing(role, node, stage, key));
+  }
+
+  if !follow && standing.iter().all(|agent| agent.entry().is_none()) {
+    return Err(format!(
+      "the agent {} of the {role} role follows a supervisor's road, and the supervisor that ordered the job \
+       names no road, so the job cannot go on at stage {stage} ({key})",
+      standing[0].name
+    ));
+  }
+
+  Ok(())
+}
+
 // Why a stage naming no agent cannot run: no candidate of its role stands on the node the job's checkout does.
 fn no_one_standing(role: &str, node: Option<&str>, stage: i64, key: &str) -> String {
   match node {
@@ -4425,23 +4605,6 @@ async fn stage_taken_of(ground: &Ground, id: i64) -> Result<(), String> {
   .await
   .map(|_| ())
   .map_err(|why| why.to_string())
-}
-
-/// The first candidate free to take the run, in name order; the first candidate where every one is busy, which
-/// the seat's line waits on (docs/role-agents.md, 「When an agent is busy」). None where no candidate is left.
-async fn first_free(
-  ground: &Ground,
-  candidates: Vec<agency_server::role_agents::RoleAgent>,
-) -> Result<Option<agency_server::role_agents::RoleAgent>, store::Fault> {
-  if candidates.is_empty() {
-    return Ok(None);
-  }
-
-  let carried = agency_server::agent_capacity::carried(&ground.db, None).await?;
-  let mut candidates = candidates;
-  let free = candidates.iter().find(|agent| carried.takes_more(&agent.name)).cloned();
-
-  Ok(Some(free.unwrap_or_else(|| candidates.remove(0))))
 }
 
 /// What the item `POST /jobs` is handed names its job's agent by (docs/repositories.md, 「An agent an item
