@@ -2115,9 +2115,9 @@ async fn finish<S: Sessions + 'static>(
 }
 
 // A job whose stage was asked to move to another seat while its turn was carried (docs/job-review.md, 「A stage
-// moved to another seat」): the turn's answer to the words that asked it to end, else the job's run log, is the
-// handoff noted on the item, and the job goes on at the same stage. The stage is handed back to be carried on its
-// new seat, a new session opening on the handoff ahead of the words the turn went out with, in the same checkout.
+// moved to another seat」): the turn is cut and what it did is dropped, and the job goes on at the same stage. The
+// stage is handed back to be carried on its new seat, a new session opening on the words the cut turn went out
+// with, which carry the handoff last noted ahead of them, in the same checkout.
 async fn moved_on(
   ground: &Ground,
   id: i64,
@@ -2126,7 +2126,6 @@ async fn moved_on(
   whole: bool,
 ) -> Option<crate::job_review::Handover> {
   let ended = ended.ok().flatten();
-  let handoff = handoff_noted(ground, id, &ended).await;
 
   spent_added(&ground.db, id, ended.and_then(|(_, _, _, spent)| spent)).await;
   hold_job(ground, id, None, false).await;
@@ -2139,8 +2138,10 @@ async fn moved_on(
     let _ = agency_server::queue::cancels::take_back(&ground.db, name).await;
   }
 
+  // The words the cut turn went out with stand as the new seat's words, with no handoff noted afresh from what the
+  // cut turn answered or its log: what it did is dropped.
   let carried = kept_turn_words(&ground.db, id).await.unwrap_or(prompt);
-  let words = crate::job_handoff::ahead(&handoff.text, &carried);
+  let words = carried;
   // A turn that went out on words of its own, which carry the job's prompt, goes on in a new session opened on those
   // words; a turn that continued a session of its stage goes on in a new one on the job's record of that stage.
   let fresh = whole;
@@ -6314,10 +6315,11 @@ async fn cancel_branches(
   Ok(waits)
 }
 
-/// A job's stage moved to another seat while its turn is carried, the turn asked to end the way a stop asks it: the
-/// sentence kept as the job's move mark and its run cancelled, with no wait on the turn's own ending, which hands
-/// the same stage back on the new seat (docs/job-review.md, 「A stage moved to another seat」). Answers whether a
-/// turn was asked; false where nothing carries the job, whose next turn then goes out on the new seat as it is.
+/// A job's stage moved to another seat while its turn is carried: the sentence kept as the job's move mark and its
+/// run cancelled, with no wait on the turn's own ending. What the cut turn did is dropped and the same stage is
+/// handed back on the new seat from the words the turn went out with (docs/job-review.md, 「A stage moved to
+/// another seat」). Answers whether a turn was asked; false where nothing carries the job, whose next turn then goes
+/// out on the new seat as it is.
 pub async fn move_turn(ground: &Ground, stops: &RunStops, id: i64, why: &str) -> Result<bool, Refused> {
   let db = &ground.db;
   let (member, _) = job(db, id).await?;

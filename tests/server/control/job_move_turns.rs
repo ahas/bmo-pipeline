@@ -1,6 +1,6 @@
 //! A job whose stage was moved to another seat while its turn was carried (docs/job-review.md, 「A stage moved to
-//! another seat」): the turn's end hands the same stage back instead of ending the job, its answer to the words that
-//! asked it to end the handoff the new session opens on ahead of the words the turn went out with.
+//! another seat」): the cut turn hands the same stage back instead of ending the job, its answer dropped, and the
+//! new session opens on the words the cut turn went out with.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -85,7 +85,7 @@ async fn kept(scratch: &Scratch) -> (String, Option<String>, Option<String>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_ended_for_a_move_leaves_the_job_running_with_the_handoff_ahead_of_its_words() {
+async fn a_turn_ended_for_a_move_drops_its_answer_and_resumes_on_the_words_it_went_out_with() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let ground = ground_on(&scratch, home.path());
@@ -109,11 +109,8 @@ async fn a_turn_ended_for_a_move_leaves_the_job_running_with_the_handoff_ahead_o
   let words = words.expect("the stage's turn keeps its words for the new seat");
 
   assert_eq!((state.as_str(), outcome), ("running", None), "a move ends no job");
-  assert!(words.contains(HANDOFF) && words.ends_with(CARRIED), "{words}");
-  assert!(
-    words.find(HANDOFF) < words.find(CARRIED),
-    "the handoff stands ahead of the words: {words}"
-  );
+  assert_eq!(words, CARRIED, "the new seat opens on the words the cut turn went out with");
+  assert!(!words.contains(HANDOFF), "the cut turn's answer is dropped: {words}");
   assert_eq!(
     stops::job_move_reason(scratch.db(), 41).await.unwrap(),
     None,

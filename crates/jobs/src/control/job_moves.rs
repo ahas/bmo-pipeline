@@ -210,8 +210,9 @@ async fn moved(
 
   println!("job {id}: its {key} stage moved to {}", describe(&named));
 
-  // The stage under way goes on at its new seat now: the turn carrying it is asked to end with its handoff, and the
-  // same stage is handed back from it (docs/job-review.md, 「A stage moved to another seat」).
+  // The stage under way goes on at its new seat now: the turn carrying it is cut at once, its work dropped, and the
+  // same stage is handed back from the words it went out with (docs/job-review.md, 「A stage moved to another
+  // seat」).
   let under_way = !at_report
     && crate::job_review::stage_key(&pipeline, current, usize::try_from(total).unwrap_or_default())
       == Some(key);

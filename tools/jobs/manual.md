@@ -108,10 +108,10 @@ bmo use agency/move_job --json '{"jobId": <id>, "stage": "implementation", "agen
 
 Answer: `{"jobId", "itemId", "stage", "role", "agent", "model", "previousAgent", "previousModel", "underWay",
 "runningWork"}`. `underWay` says the stage is the one under way. Where it is, and a turn carries it, that turn is
-asked to end with its handoff, as a stop asks it, and `runningWork` is `graceful-resume`: the same stage goes on at
-the new seat in a new session opened on the handoff, in the same checkout and on the same branch, with no new
-investigation. The call answers as the turn is asked and does not wait for it. A stage not yet under way is asked
-on the new seat when it comes.
+cut at once, with what it did dropped, and `runningWork` is `graceful-resume`: the same stage goes on at the new
+seat right away in a new session opened on the words the cut turn went out with, which carry the last saved
+handoff, in the same checkout and on the same branch, with no new investigation. The call answers as the turn is
+cut and does not wait for it. A stage not yet under way is asked on the new seat when it comes.
 
 ## agency/review_job
 

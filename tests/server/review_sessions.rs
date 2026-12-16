@@ -440,11 +440,11 @@ async fn words_said_into_a_job_are_told_by_one_turn_s_end_alone() {
   assert!(told.get("words").is_none(), "the told record carries no words: {told}");
 }
 
-// A stage moved while its handed-over turn is at work goes on in a new session opened on the handoff ahead of the
-// words the turn went out with, once, though the turn itself ended naming a session of its own (docs/job-review.md,
-// 「A stage moved to another seat」).
+// A stage moved while its handed-over turn is at work goes on in a new session opened on the words the cut turn
+// went out with, its answer dropped, once, though the turn itself ended naming a session of its own
+// (docs/job-review.md, 「A stage moved to another seat」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_moved_stage_opens_its_new_session_on_the_handoff_ahead_of_its_words_once() {
+async fn a_moved_stage_opens_its_new_session_on_the_words_its_turn_went_out_with_once() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   crate::support::grounds::standalone(&home.path().join("data"));
@@ -487,14 +487,14 @@ async fn a_moved_stage_opens_its_new_session_on_the_handoff_ahead_of_its_words_o
   let again = &turns[1];
 
   assert_eq!(again.1, None, "the new seat's session resumes none");
-  assert!(again.2.contains(handoff), "the new session opens on the handoff: {}", again.2);
   assert!(
-    again.2.find(handoff) < again.2.find("Stage two: write the handlers."),
-    "the handoff stands ahead of the words: {}",
+    again.2.contains("Stage two: write the handlers."),
+    "the new session opens on its words: {}",
     again.2
   );
   assert_eq!(again.2.matches("Do the work.").count(), 1, "the job's prompt stands once: {}", again.2);
   assert_eq!(again.2.matches("Stage two: write the handlers.").count(), 1, "{}", again.2);
+  assert!(!again.2.contains(handoff), "the cut turn's answer is dropped: {}", again.2);
   assert!(!again.2.contains("could not be resumed"), "{}", again.2);
 }
 
