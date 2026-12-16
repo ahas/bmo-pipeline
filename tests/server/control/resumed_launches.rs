@@ -1,15 +1,12 @@
 //! A stopped job resumed (docs/api.md, 「assignments and jobs」; docs/job-review.md, 「A stopped job resumed」): a
-//! launch with `resume` is refused on a turn holding another person's message, read from the turn the call
-//! came from before anything is written, takes up the item's job that stopped past its first stage or is past its
-//! verification without its close, and runs on the seat the item's labels name for that stage, the job naming the
-//! one it resumed.
+//! launch with `resume` is made by the supervisor named in it whoever or whatever its turn was answering, takes
+//! up the item's job that stopped past its first stage or is past its verification without its close, and runs on
+//! the seat the item's labels name for that stage, the job naming the one it resumed.
 
 use std::sync::Arc;
 
 use agency_server::control::{Front, router};
 use agency_server::now_ms;
-use agency_server::turn_marks;
-use agency_server::turn_marks::Mark;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -18,7 +15,7 @@ use crate::support::rows::{holders, repository, seats_of_no_owner, stage_roles};
 use crate::support::scratch::Scratch;
 
 const TOKEN: &str = "secret";
-// Each test names a holder of its own, since a turn mark stands for the whole process.
+// Each test names a holder of its own, so no two of them read one supervisor's rows.
 const REFUSED: &str = "refused-supervisor";
 const RESUMING: &str = "resuming-supervisor";
 const UNCLOSED: &str = "unclosed-supervisor";
@@ -40,18 +37,6 @@ async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value
 
 fn item() -> Value {
   json!({ "title": "item 51", "goal": "Carry on.", "labels": {} })
-}
-
-fn owner(holder: &str) {
-  turn_marks::carrying(
-    holder,
-    "run-1",
-    Mark {
-      chat_id: -5,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
 }
 
 // A job of item 51 that ended as `state` says, standing at `stage` of a plan of three; no stage is past the last.
@@ -88,7 +73,7 @@ async fn jobs_of_item(scratch: &Scratch) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resume_is_the_owner_s_alone_and_needs_a_job_stopped_past_its_investigation() {
+async fn a_resume_needs_a_job_stopped_past_its_investigation_and_no_turn_of_its_own() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (peers, vars) = crate::support::peers::stand().await;
@@ -133,34 +118,11 @@ async fn a_resume_is_the_owner_s_alone_and_needs_a_job_stopped_past_its_investig
     );
   };
 
-  ended_at(&scratch, REFUSED, 5, "stopped", None, Some(2)).await;
-
-  let (status, refused) = resume(json!({})).await;
-
-  assert_eq!((status, refused["code"].as_str()), (409, Some("no-turn")), "{refused}");
-  nothing_written(1).await;
-
-  turn_marks::carrying(
-    REFUSED,
-    "run-0",
-    Mark {
-      chat_id: -5,
-      privileged: false,
-      answers: Vec::new(),
-    },
-  );
-
-  let (status, refused) = resume(json!({})).await;
-
-  assert_eq!((status, refused["code"].as_str()), (409, Some("not-owner")), "{refused}");
-  nothing_written(1).await;
-
-  owner(REFUSED);
-  turn_marks::ended(REFUSED, "run-0");
-
   // A job that stopped in the investigation is no resume, and a job that ended with an answer after the one that
-  // stopped past it leaves nothing to take up.
-  scratch.run(r#"UPDATE "jobs" SET "review_stage" = 1 WHERE "id" = 5"#, vec![]).await;
+  // stopped past it leaves nothing to take up. The supervisor carries no turn at all: the route reaches its own
+  // judgement of the item's jobs, and a resume with one to take up is made as its own word
+  // (a_resume_takes_the_stopped_stage_s_seat_and_names_the_job_it_resumes).
+  ended_at(&scratch, REFUSED, 5, "stopped", None, Some(1)).await;
 
   let (status, refused) = resume(json!({})).await;
 
@@ -187,11 +149,10 @@ async fn a_resume_is_the_owner_s_alone_and_needs_a_job_stopped_past_its_investig
 
   assert_eq!((status, refused["code"].as_str()), (409, Some("nothing-to-resume")), "{refused}");
   nothing_written(2).await;
-
-  turn_marks::ended(REFUSED, "run-1");
 }
 
-// The job a resume of item 51 writes for `holder`, and the seats it took, once its launch has ended it.
+// The job a resume of item 51 writes for `holder`, and the seats it took, once its launch has ended it. The
+// supervisor carries no turn at all, and the resume is made just the same.
 async fn resumed_by(scratch: &Scratch, holder: &str) -> (Value, Value) {
   let home = tempfile::tempdir().unwrap();
   let (peers, vars) = crate::support::peers::stand().await;
@@ -213,7 +174,6 @@ async fn resumed_by(scratch: &Scratch, holder: &str) -> (Value, Value) {
   }
 
   holders(scratch.db(), &[holder]).await;
-  owner(holder);
 
   let (status, assignment) = call(
     port,
@@ -266,8 +226,6 @@ async fn resumed_by(scratch: &Scratch, holder: &str) -> (Value, Value) {
 
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
   }
-
-  turn_marks::ended(holder, "run-1");
 
   (resumed, taken)
 }

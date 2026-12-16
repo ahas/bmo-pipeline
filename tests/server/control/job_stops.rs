@@ -1,5 +1,5 @@
-//! A job stopped (docs/api.md, 「assignments and jobs」): the supervisor's stop only on a turn that is the owner's,
-//! refused for an agent carrying no turn and for anyone else's turn; a stop cutting the job's turn short and
+//! A job stopped (docs/api.md, 「assignments and jobs」): the supervisor's stop whoever or whatever its turn was
+//! answering, asked by the supervisor the call names; a stop cutting the job's turn short and
 //! answering once that turn has ended, the job stopped with the stop's reason; and the job's checkout
 //! read as held by the job while its turn goes on, and free, taking the next item, once the stop has answered;
 //! and the job's slot given back with its stop, so the next job of its role is let in.
@@ -16,8 +16,6 @@ use agency_server::lines::place::Place;
 use agency_server::now_ms;
 use agency_server::order_run::dispatch;
 use agency_server::places::Ground;
-use agency_server::turn_marks;
-use agency_server::turn_marks::Mark;
 use agency_server::turn_pickup::{InFlight, at_start, keep};
 use harness_providers::Machine;
 use serde_json::{Value, json};
@@ -111,7 +109,7 @@ async fn job_stop(port: u16, body: Value) -> (u16, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_owner_s_turn_stops_a_job_and_the_stop_names_exactly_one_job() {
+async fn a_stop_needs_no_turn_of_its_own_and_names_exactly_one_job() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let port = front(ground(&scratch, home.path())).await;
@@ -120,39 +118,7 @@ async fn only_the_owner_s_turn_stops_a_job_and_the_stop_names_exactly_one_job() 
 
   running(&scratch, "worker-a", 7, 41, None).await;
 
-  // An agent carrying no turn stops nothing.
-  let (status, refused) = job_stop(port, stop("no turn")).await;
-
-  assert_eq!((status, refused["code"].as_str()), (409, Some("no-turn")), "{refused}");
-
-  // A turn not every message of which is the owner's stops nothing either, and the job runs on.
-  turn_marks::carrying(
-    agent,
-    "run-1",
-    Mark {
-      chat_id: -5,
-      privileged: false,
-      answers: Vec::new(),
-    },
-  );
-
-  let (status, refused) = job_stop(port, stop("someone in the room")).await;
-
-  assert_eq!((status, refused["code"].as_str()), (409, Some("not-owner")), "{refused}");
-  assert_eq!(call(port, reqwest::Method::GET, "/jobs/7", None).await.1["state"], "running");
-
-  // The owner's turn stops it; a stop naming no job, or two, and an item with no running job are refused.
-  turn_marks::carrying(
-    agent,
-    "run-2",
-    Mark {
-      chat_id: -5,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
-  turn_marks::ended(agent, "run-1");
-
+  // A stop naming no job, or two, and an item with no running job are refused.
   let (status, refused) = job_stop(port, json!({ "agentName": agent, "reason": "which one" })).await;
 
   assert_eq!((status, refused["code"].as_str()), (400, Some("bad-request")), "{refused}");
@@ -167,6 +133,8 @@ async fn only_the_owner_s_turn_stops_a_job_and_the_stop_names_exactly_one_job() 
 
   assert_eq!((status, refused["code"].as_str()), (404, Some("no-job")), "{refused}");
 
+  // The supervisor carries no turn at all: the stop is made as its own word, the job stopped with the stop's
+  // reason and its assignment released.
   let (status, stopped) = job_stop(port, stop("The owner called it off.")).await;
 
   assert_eq!(status, 200, "{stopped}");
@@ -181,63 +149,19 @@ async fn only_the_owner_s_turn_stops_a_job_and_the_stop_names_exactly_one_job() 
     job_stop(port, json!({ "agentName": agent, "jobId": 7, "reason": "again" })).await;
 
   assert_eq!(status, 409, "a job already stopped is refused: {refused}");
-  turn_marks::ended(agent, "run-2");
-}
 
-// A supervisor's main program and a room's own program carry turns at once, and a stop called from each answers
-// for the turn of the program that called it, the other's starting or ending changing nothing of it
-// (docs/supervisors.md, 「A room with a program of its own」).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stop_answers_for_the_turn_of_the_program_that_called_it() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let port = front(ground(&scratch, home.path())).await;
-  let agent = "two-program-chat-agent";
-  let own = agency_server::supervisor_turn::own_rooms::place_key(agent, "-129");
-  let room_turn = Mark {
-    chat_id: -129,
-    privileged: false,
-    answers: Vec::new(),
-  };
-  let from = |place: Option<&str>| json!({ "agentName": agent, "place": place, "itemId": 41, "reason": "from one program" });
-  let code = |answer: &Value| answer["code"].as_str().map(str::to_owned);
+  // Another supervisor stops its own job, its turn answering a room's messages rather than its owner's word.
+  running(&scratch, "worker-b", 8, 42, None).await;
 
-  running(&scratch, "worker-a", 7, 41, None).await;
+  let (status, stopped) = job_stop(
+    port,
+    json!({ "agentName": "second-stopping-supervisor", "itemId": 42, "reason": "The room asked." }),
+  )
+  .await;
 
-  // The main program carries a room turn of someone else's while the room's own program carries none.
-  turn_marks::carrying(agent, "run-main", room_turn.clone());
-
-  let (main_status, main) = job_stop(port, from(None)).await;
-  let (own_status, by_own) = job_stop(port, from(Some(&own))).await;
-
-  assert_eq!((main_status, code(&main)), (409, Some("not-owner".to_owned())), "{main}");
-  assert_eq!((own_status, code(&by_own)), (409, Some("no-turn".to_owned())), "{by_own}");
-
-  // The room's own program begins and ends a turn of its own; the main turn stands through both.
-  turn_marks::carrying(&own, "run-own", room_turn.clone());
-
-  let (own_status, by_own) = job_stop(port, from(Some(&own))).await;
-
-  assert_eq!((own_status, code(&by_own)), (409, Some("not-owner".to_owned())), "{by_own}");
-
-  turn_marks::ended(&own, "run-own");
-
-  let (main_status, main) = job_stop(port, from(None)).await;
-
-  assert_eq!((main_status, code(&main)), (409, Some("not-owner".to_owned())), "{main}");
-
-  // The main turn ends while the room's own program carries another; the room's stands.
-  turn_marks::carrying(&own, "run-own-2", room_turn);
-  turn_marks::ended(agent, "run-main");
-
-  let (main_status, main) = job_stop(port, from(None)).await;
-  let (own_status, by_own) = job_stop(port, from(Some(&own))).await;
-
-  assert_eq!((main_status, code(&main)), (409, Some("no-turn".to_owned())), "{main}");
-  assert_eq!((own_status, code(&by_own)), (409, Some("not-owner".to_owned())), "{by_own}");
-  assert_eq!(call(port, reqwest::Method::GET, "/jobs/7", None).await.1["state"], "running");
-
-  turn_marks::ended(&own, "run-own-2");
+  assert_eq!(status, 200, "{stopped}");
+  assert_eq!(stopped["report"], "The room asked.", "{stopped}");
+  assert_answers_the_job_schema("stop_job", &stopped);
 }
 
 #[tokio::test(flavor = "multi_thread")]

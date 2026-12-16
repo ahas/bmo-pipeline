@@ -59,8 +59,6 @@ fn let_go(continues: Option<&str>) -> TurnEnd {
 
 pub(super) struct Script {
   agency: String,
-  // The mark every turn-mark read is answered with, in place of agency's own.
-  pub(super) mark: Mutex<Option<Value>>,
   starts: Mutex<Vec<Value>>,
   going: Mutex<Option<(String, String)>>,
   // Session starts wait on it, so a test writes what the first turn finds before that turn goes out.
@@ -91,11 +89,6 @@ async fn through(State(script): State<Arc<Script>>, request: Request) -> Respons
       };
 
       return (status, axum::Json(said)).into_response();
-    }
-    ("GET", ["turn-marks"]) => {
-      if let Some(mark) = script.mark.lock().unwrap().clone() {
-        return axum::Json(mark).into_response();
-      }
     }
     ("GET", ["sessions", session]) => {
       let going = script.going.lock().unwrap().clone();
@@ -175,7 +168,6 @@ impl Scene {
     let (sends, sent) = mpsc::unbounded_channel();
     let script = Arc::new(Script {
       agency: format!("http://127.0.0.1:{}", agency.port),
-      mark: Mutex::default(),
       starts: Mutex::default(),
       going: Mutex::default(),
       open: watch::Sender::new(false),

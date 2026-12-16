@@ -9,8 +9,6 @@ use agency_jobs::node_agents::declaration_name;
 use agency_jobs::pipeline_graph::{Progress, stand};
 use agency_server::control::{Front, router};
 use agency_server::places::Ground;
-use agency_server::turn_marks;
-use agency_server::turn_marks::Mark;
 use policy::job_review::{NodeAgent, Pipeline};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -106,15 +104,6 @@ async fn resumed_on(
   repository(scratch.db(), "helper", &home.join("helper").to_string_lossy(), &[]).await;
   std::fs::create_dir_all(home.join("helper")).unwrap();
   holders(scratch.db(), &[holder]).await;
-  turn_marks::carrying(
-    holder,
-    "run-1",
-    Mark {
-      chat_id: -5,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
 
   let nodes = Progress::from_stage(graph, Some(2), PLAN.len()).unwrap();
 
@@ -175,8 +164,6 @@ async fn resumed_on(
 
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
   }
-
-  turn_marks::ended(holder, "run-1");
 
   (resumed, taken, seats)
 }

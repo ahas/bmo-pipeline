@@ -1,6 +1,6 @@
-//! A running job's stage moved to another seat (docs/api.md, 「assignments and jobs」): the supervisor's move only
-//! on a turn that is the owner's, judged as a launch judges a seat, kept on the job's own record of its stages'
-//! seats and written to the item's labels through the job's lease.
+//! A running job's stage moved to another seat (docs/api.md, 「assignments and jobs」): the supervisor's move
+//! whoever or whatever its turn was answering, judged as a launch judges a seat, kept on the job's own record of
+//! its stages' seats and written to the item's labels through the job's lease.
 
 use std::sync::Arc;
 
@@ -9,8 +9,6 @@ use agency_server::door::execution::cancelled;
 use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::queue::stops::job_move_reason;
-use agency_server::turn_marks;
-use agency_server::turn_marks::Mark;
 use agency_server::turn_pickup::{InFlight, keep};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -120,18 +118,6 @@ fn held_item(id: i64, labels: Value) -> Value {
   })
 }
 
-fn owner(agent: &str) {
-  turn_marks::carrying(
-    agent,
-    "run-1",
-    Mark {
-      chat_id: -5,
-      privileged: true,
-      answers: Vec::new(),
-    },
-  );
-}
-
 async fn stood() -> (Scratch, Peers, u16) {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
@@ -153,8 +139,8 @@ async fn stood() -> (Scratch, Peers, u16) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_owner_s_turn_moves_a_stage_and_a_move_names_one_job_and_one_seat() {
-  let (scratch, _peers, port) = stood().await;
+async fn a_move_needs_no_turn_of_its_own_and_names_one_job_and_one_seat() {
+  let (scratch, peers, port) = stood().await;
   let agent = "moving-chat-agent";
   let ask = |extra: Value| {
     let mut body = json!({ "agentName": agent, "itemId": 41, "agent": "coder-02" });
@@ -163,29 +149,41 @@ async fn only_the_owner_s_turn_moves_a_stage_and_a_move_names_one_job_and_one_se
     body
   };
 
-  running(&scratch, 7, 41, 0, Some(2)).await;
+  running(&scratch, 7, 41, 9, Some(2)).await;
+  {
+    let mut held = peers.lock().unwrap();
 
-  let (status, refused) = job_move(port, ask(json!({}))).await;
+    held.items.insert(41, held_item(41, json!({ "agent-implementation": "coder-01" })));
+    held.leases.insert(9);
+  }
 
-  assert_eq!((status, code(&refused)), (409, Some("no-turn")), "{refused}");
+  // The supervisor carries no turn at all: the stage under way is moved as its own word, and the seat is kept.
+  let (status, moved) = job_move(port, ask(json!({}))).await;
 
-  turn_marks::carrying(
-    agent,
-    "run-0",
-    Mark {
-      chat_id: -5,
-      privileged: false,
-      answers: Vec::new(),
-    },
+  assert_eq!(status, 200, "{moved}");
+  assert_eq!(
+    kept(&scratch, 7).await["stages"]["implementation"],
+    json!({ "agent": "coder-02", "model": null, "role": "coder" }),
+    "{moved}"
   );
 
-  let (status, refused) = job_move(port, ask(json!({}))).await;
+  // Another supervisor moves a stage still to come, its turn answering a room's messages rather than its owner's
+  // word: the move is made just the same.
+  let (status, moved) = job_move(
+    port,
+    json!({
+      "agentName": "second-moving-supervisor", "jobId": 7, "stage": "verification",
+      "model": "deepseek-flash",
+    }),
+  )
+  .await;
 
-  assert_eq!((status, code(&refused)), (409, Some("not-owner")), "{refused}");
-  assert_eq!(kept(&scratch, 7).await, seats(), "a refused move changes nothing");
-
-  owner(agent);
-  turn_marks::ended(agent, "run-0");
+  assert_eq!(status, 200, "{moved}");
+  assert_eq!(
+    kept(&scratch, 7).await["stages"]["verification"],
+    json!({ "agent": null, "model": "deepseek-flash", "role": "verifier" }),
+    "{moved}"
+  );
 
   for (why, body) in [
     ("an agent and a model", ask(json!({ "model": "deepseek-pro" }))),
@@ -203,8 +201,18 @@ async fn only_the_owner_s_turn_moves_a_stage_and_a_move_names_one_job_and_one_se
   let (status, refused) = job_move(port, ask(json!({ "itemId": 99 }))).await;
 
   assert_eq!((status, code(&refused)), (404, Some("no-job")), "{refused}");
-  assert_eq!(kept(&scratch, 7).await, seats());
-  turn_marks::ended(agent, "run-1");
+  assert_eq!(
+    kept(&scratch, 7).await,
+    json!({
+      "place": "todo", "account": null,
+      "stages": {
+        "investigation": { "agent": null, "model": null, "role": "scout" },
+        "implementation": { "agent": "coder-02", "model": null, "role": "coder" },
+        "verification": { "agent": null, "model": "deepseek-flash", "role": "verifier" }
+      }
+    }),
+    "a refused move changes nothing of the seats the two moves made"
+  );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -219,7 +227,6 @@ async fn a_seat_is_judged_as_a_launch_judges_it_and_a_passed_stage_is_not_moved(
   };
 
   running(&scratch, 7, 41, 0, Some(2)).await;
-  owner(agent);
 
   for (why, body, status, expected) in [
     ("an agent of another role", ask(json!({ "agent": "scout-01" })), 422, "wrong-role"),
@@ -253,7 +260,6 @@ async fn a_seat_is_judged_as_a_launch_judges_it_and_a_passed_stage_is_not_moved(
     (409, Some("stage-passed")),
     "a job at its final report: {refused}"
   );
-  turn_marks::ended(agent, "run-1");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -268,7 +274,6 @@ async fn a_move_rewrites_the_stage_s_seat_and_the_item_s_labels_through_the_leas
     held.items.insert(41, held_item(41, json!({ "agent-implementation": "coder-01" })));
     held.leases.insert(9);
   }
-  owner(agent);
 
   // The stage under way, by the default, onto another agent of its role.
   let (status, moved) =
@@ -344,7 +349,6 @@ async fn a_move_rewrites_the_stage_s_seat_and_the_item_s_labels_through_the_leas
     peers.lock().unwrap().items[&41]["labels"],
     json!({ "agent-implementation": "coder-02", "model-verification": "deepseek-flash" })
   );
-  turn_marks::ended(agent, "run-1");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -360,14 +364,12 @@ async fn a_move_the_job_service_refuses_leaves_the_job_as_it_stood() {
     held.leases.insert(9);
     held.failing.insert("/items".to_owned());
   }
-  owner(agent);
 
   let (status, refused) =
     job_move(port, json!({ "agentName": agent, "jobId": 7, "agent": "coder-02" })).await;
 
   assert_eq!((status, code(&refused)), (502, Some("upstream-failed")), "{refused}");
   assert_eq!(kept(&scratch, 7).await, seats());
-  turn_marks::ended(agent, "run-1");
 }
 
 // A turn of job 7 kept in flight under the run `job-7`, as a program carrying it across agency's restart is.
@@ -403,7 +405,6 @@ async fn a_move_of_the_stage_under_way_asks_the_turn_carrying_it_to_end_and_no_o
     held.items.insert(41, held_item(41, json!({ "agent-implementation": "coder-01" })));
     held.leases.insert(9);
   }
-  owner(agent);
 
   // No turn carries the job: the seat is written and nothing is asked to end.
   let (status, moved) =
@@ -449,7 +450,6 @@ async fn a_move_of_the_stage_under_way_asks_the_turn_carrying_it_to_end_and_no_o
     .unwrap();
 
   assert_eq!(row.try_get::<String>("", "state").unwrap(), "running", "a move ends no job");
-  turn_marks::ended(agent, "run-1");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -461,7 +461,6 @@ async fn a_job_whose_kept_stage_seats_cannot_be_read_is_refused_naming_the_colum
   scratch
     .run(r#"UPDATE "jobs" SET "stage_seats" = 'not json' WHERE "id" = 7"#, vec![])
     .await;
-  owner(agent);
 
   let (status, refused) =
     job_move(port, json!({ "agentName": agent, "jobId": 7, "agent": "coder-02" })).await;
@@ -473,5 +472,4 @@ async fn a_job_whose_kept_stage_seats_cannot_be_read_is_refused_naming_the_colum
       .is_some_and(|why| why.contains("job 7") && why.contains("stage_seats")),
     "{refused}"
   );
-  turn_marks::ended(agent, "run-1");
 }

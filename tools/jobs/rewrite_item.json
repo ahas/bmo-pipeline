@@ -64,7 +64,7 @@
           }
         }
       },
-      "description": "The words this instruction was said in, which stand BEHIND the conversation that stood. Leave\nit out: agency adds the messages of the turn you call in, each with who said it and when, as they were said."
+      "description": "The words this instruction was said in, which stand BEHIND the conversation that stood. Leave\nit out: agency adds the messages your run answers, each with who said it and when, as they were said."
     }
   }
 }

@@ -35,7 +35,7 @@ use serde_json::Value;
 // again, so a key the listing demands and the answer lacks fails here as it fails a caller.
 fn assert_answers_the_job_schema(tool: &str, answer: &Value) {
   let client = bmo_agency_client::AgencyClient::new("http://127.0.0.1:1", "secret").unwrap();
-  let listed = agency_server::mcp::AgencyServer::new(client, Some("listing-chat-agent"), None).listed();
+  let listed = agency_server::mcp::AgencyServer::new(client, Some("listing-chat-agent")).listed();
   let listing = listed.iter().find(|listing| listing.name == tool).expect("the tool is listed");
   let schema =
     Value::Object(listing.output_schema.as_ref().expect("the tool has an output schema").as_ref().clone());

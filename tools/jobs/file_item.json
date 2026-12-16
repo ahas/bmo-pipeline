@@ -63,7 +63,7 @@
           }
         }
       },
-      "description": "The words the item was asked in. Leave it out: agency writes the messages of the turn you call in, each with who said it and when, as they were said. Name it only for words standing in no message of that turn."
+      "description": "The words the item was asked in. Leave it out: agency writes the messages your run answers, each with who said it and when, as they were said. Name it only for words standing in no message of those."
     },
     "queueName": {
       "type": "string",
