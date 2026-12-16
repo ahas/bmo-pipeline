@@ -2984,6 +2984,45 @@ async fn a_free_seat_asks_for_a_waiting_stage_before_the_top_item() {
   );
 }
 
+// A stage waiting for a seat is asked about even when no open item names the seat's account: the wait's own
+// account is what its seat takes, so the take need not find it through an open item's account.
+#[tokio::test]
+async fn a_waiting_stage_is_asked_about_when_no_open_item_names_its_account() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+
+  let wait = a_stage_wait(71, 41, "implementation");
+
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  let mut read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  read.accounts.clear();
+
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  let asked = peers.bodies("POST /questions");
+
+  assert_eq!(asked.len(), 1, "the stage wait is asked about with no open item");
+  assert_eq!(asked[0]["askerName"], "coder-a");
+  assert_eq!(asked[0]["itemId"], 41);
+
+  let kept = agency_jobs::queue::stage_waits::read(db, 71, "implementation")
+    .await
+    .unwrap()
+    .expect("the wait stands");
+
+  assert!(kept.question.is_some(), "the wait keeps the question the take put: {kept:?}");
+}
+
 // A seat of another role, another place, another model or another node is asked for no stage wait, and with no item
 // open it asks nothing at all.
 #[tokio::test]
@@ -3014,6 +3053,10 @@ async fn a_seat_of_another_role_place_model_or_node_is_asked_for_no_stage_wait()
   let mut node = right.clone();
   node.home_node = Some("node-b".to_owned());
   assert!(!take::serves_stage(&node, &wait), "another node");
+
+  let mut account = right.clone();
+  account.owner_account = Some(ACCOUNT + 1);
+  assert!(!take::serves_stage(&account, &wait), "another account than the wait's");
 
   let peers = Peers::default();
   let vars = stand(&peers).await;

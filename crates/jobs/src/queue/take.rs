@@ -637,8 +637,20 @@ async fn retold(db: &impl ConnectionTrait, ask: i64, now: i64) -> Result<(), age
 /// runs at once (docs/role-agents.md, 「A seat at rest」, docs/agent-control.md, 「A seat whose engine is full
 /// asks for nothing」 and 「A launch waits for room」).
 pub fn may_ask(standing: &Standing, agent: &RoleAgent) -> bool {
+  seat_ready(standing, agent) && standing.offers(agent)
+}
+
+/// Whether the seat may ask for anything at all, apart from the account whose open item it would be offered for:
+/// the machine has room for a launch, and the seat is switched on, on a road naming a provider and a model,
+/// carrying no run, usable now, of a place, not at rest, not held back by its engine serving all of its runs at
+/// once, and not held off (docs/agent-control.md, 「A seat asks where all of these hold」).
+fn seat_ready(standing: &Standing, agent: &RoleAgent) -> bool {
   standing.machine_held.is_empty()
-    && standing.free_agent(agent)
+    && agent.enabled
+    && agent.provider.is_some()
+    && agent.model.is_some()
+    && !standing.carrying.contains(&agent.name)
+    && !standing.unusable.contains_key(&agent.name)
     && agent.place.is_some()
     && !agent.rest
     && !standing.limited.contains(&agent.name)
@@ -983,7 +995,7 @@ pub async fn pass(
   let promised = crate::control::work::promised_seats(front.ground()).await?;
 
   if Receiver::of(vars).is_some() {
-    for agent in standing.agents.iter().filter(|agent| may_ask(standing, agent)) {
+    for agent in standing.agents.iter().filter(|agent| seat_ready(standing, agent)) {
       if asking.contains(agent.name.as_str()) || promised.contains(&agent.name) {
         continue;
       }
@@ -1019,6 +1031,12 @@ pub async fn pass(
           }
         }
 
+        continue;
+      }
+
+      // An item is asked about only by a seat the item's account offers: open items are what build that
+      // account set, so no open item means no item ask of its own.
+      if !may_ask(standing, agent) {
         continue;
       }
 
