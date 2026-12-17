@@ -317,7 +317,7 @@ async fn a_resumed_job_past_its_bound_ends_stopped_and_its_item_is_released() {
     started_at: began,
   };
 
-  let why = over_bound(&ground, &send, now).await.expect("the send is past its bound");
+  let why = over_bound(&ground, &send, false, now).await.expect("the send is past its bound");
 
   assert!(why.contains("240-minute"), "the reason names the bound: {why}");
   assert_eq!(job_stop_reason(scratch.db(), 41).await.unwrap().as_deref(), Some(why.as_str()));

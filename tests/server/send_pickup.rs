@@ -2131,16 +2131,16 @@ async fn an_adopted_send_no_job_holds_is_cut_at_the_bound_of_an_adopted_send() {
   let bound = policy::resident_run::RESIDENT_RUN.adopted_bound_minutes as i64 * 60_000;
   let mut send = in_flight("voyager-run", "voyager", Some(7), None, None);
 
-  assert_eq!(over_bound(&ground, &send, send.started_at + bound - 1).await, None);
+  assert_eq!(over_bound(&ground, &send, false, send.started_at + bound - 1).await, None);
 
-  let cut = over_bound(&ground, &send, send.started_at + bound).await.expect("cut at the bound");
+  let cut = over_bound(&ground, &send, false, send.started_at + bound).await.expect("cut at the bound");
 
   assert!(cut.contains(&(bound / 60_000).to_string()), "the reason names the bound: {cut}");
 
   // A job's send is held to the job's own bound, which is no shorter here, and marks its job stopped.
   send.job = Some(5);
   running_job(&scratch, 5, now_ms()).await;
-  assert_eq!(over_bound(&ground, &send, send.started_at + bound - 1).await, None);
+  assert_eq!(over_bound(&ground, &send, false, send.started_at + bound - 1).await, None);
 }
 
 #[tokio::test]
