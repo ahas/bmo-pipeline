@@ -53,6 +53,8 @@ struct Arrangement {
   typed: Vec<(String, String)>,
   // A pane whose program ends right after the next picture is read, its pane going with it.
   ends_after_snapshot: Option<String>,
+  // The panes whose program writes each word put into it down in its transcript, as a queued word.
+  transcripts: Vec<(String, PathBuf)>,
 }
 
 impl Arrangement {
@@ -226,6 +228,10 @@ impl Arrangement {
         }
 
         self.prompts.push((pane.clone(), text("text")));
+
+        if let Some((_, transcript)) = self.transcripts.iter().find(|(one, _)| *one == pane) {
+          queued(transcript, &text("text"));
+        }
 
         if self.ends_when_asked {
           self.panes.retain(|one| one.id != pane);
@@ -461,6 +467,12 @@ impl HerdrModel {
     self.held.lock().unwrap().refuses_prompts = true;
   }
 
+  /// Words put into a pane are written down in this transcript from here on, as Claude Code queues a word put in
+  /// while it works.
+  pub fn writes_words_into(&self, pane: &str, transcript: &Path) {
+    self.held.lock().unwrap().transcripts.push((pane.to_owned(), transcript.to_path_buf()));
+  }
+
   /// A pane carrying a run's token.
   pub fn carry(&self, pane: &str, run: &str) {
     self.call("pane.report_metadata", json!({ "pane_id": pane, "tokens": { "run": run } }));
@@ -499,4 +511,17 @@ impl HerdrModel {
   pub fn asked(&self, method: &str) -> usize {
     self.held.lock().unwrap().asked.iter().filter(|asked| *asked == method).count()
   }
+}
+
+// One queued word appended to a Claude Code transcript.
+fn queued(transcript: &Path, words: &str) {
+  use std::io::Write as _;
+
+  let line = json!({
+    "type": "queue-operation", "operation": "enqueue", "content": words,
+    "timestamp": chrono::Utc::now().to_rfc3339(),
+  });
+  let mut file = std::fs::OpenOptions::new().create(true).append(true).open(transcript).unwrap();
+
+  writeln!(file, "{line}").unwrap();
 }

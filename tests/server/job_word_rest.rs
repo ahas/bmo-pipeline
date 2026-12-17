@@ -307,6 +307,7 @@ async fn stood_in(job: i64, status: &str, shape: Shape) -> Resting {
   let began = now_ms() - 60_000;
   let (transcript, payload) = resting_place(&place, &format!("job-{job}"), began, program.id(), &pane);
 
+  herdr.writes_words_into(&pane, &transcript);
   leave(shape, &place, &transcript, &payload, now_ms() - 30_000);
 
   running_job(&scratch, job, &session, began).await;

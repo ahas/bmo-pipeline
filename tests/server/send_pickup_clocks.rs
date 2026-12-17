@@ -591,6 +591,7 @@ async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<S
     writeln!(file, "{}", used("t1", "a-command-no-process-runs", began + 2)).unwrap();
   }
   herdr.agent_status(&pane, "working");
+  herdr.writes_words_into(&pane, &transcript);
 
   let send = InFlight {
     session: "bmo@5".into(),
