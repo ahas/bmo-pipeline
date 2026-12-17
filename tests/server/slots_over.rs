@@ -10,7 +10,7 @@ use agency_server::order::Entry;
 use agency_server::order_run::dispatch::{self, Asked, Request, Wanted};
 use serde_json::{Value, json};
 
-use super::sessions_over::{Ran, run_to_its_end};
+use super::sessions_over::{Prepared, Ran, ended_on, prepared};
 use crate::support::access::{self, TOKEN};
 use crate::support::grounds::{deepseek_balance, seeded};
 use crate::support::rows::repository;
@@ -142,14 +142,14 @@ async fn the_seats_over_the_slot_routes_answer_as_the_line_in_process() {
 }
 
 // The job's slot requests once its end has given them all back.
-async fn given_back(ran: &Ran) -> Vec<Value> {
+async fn given_back(db: &sea_orm::DatabaseConnection, id: i64) -> Vec<Value> {
   for _ in 0..200 {
     let rows = store::all(
-      ran.scratch.db(),
+      db,
       r#"SELECT "source", "role", "agent_wanted", "account", "provider", "model", "effort", "seat_place",
            "seat", "state", "outcome", "ended_by"
          FROM "role_slot_requests" WHERE "owner" = $1 ORDER BY "sequence""#,
-      vec![format!("{}{}", dispatch::JOB_OWNER, ran.id).into()],
+      vec![format!("{}{id}", dispatch::JOB_OWNER).into()],
     )
     .await
     .unwrap();
@@ -175,22 +175,52 @@ async fn given_back(ran: &Ran) -> Vec<Value> {
     tokio::time::sleep(Duration::from_millis(50)).await;
   }
 
-  panic!("the job {} did not give its seat back", ran.id);
+  panic!("the job {id} did not give its seat back");
+}
+
+// The seats are read while the server stands: the job reads as ended before its server has given them back.
+async fn run_until_given_back(road: (&str, &str)) -> (Ran, Vec<Value>) {
+  let Prepared {
+    scratch,
+    home,
+    data,
+    host,
+  } = prepared().await;
+  let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
+  let server = standing::stand_server_with(
+    home.path(),
+    &data,
+    &scratch.address(),
+    TOKEN,
+    &[
+      road,
+      ("BMO_MCP_HOST_SOCKET", &host.to_string_lossy()),
+      ("BMO_MCP_HOST_ISSUER_TOKEN", "issuer"),
+    ],
+  );
+  let (id, end) = ended_on(server.port, &scratch, home.path(), true).await;
+  let seats = given_back(scratch.db(), id).await;
+  let ran = Ran {
+    end,
+    id,
+    said: server.said.clone(),
+    scratch,
+  };
+
+  (ran, seats)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_run_over_the_slot_routes_ends_and_gives_its_seat_back_as_one_run_in_process() {
-  let here = run_to_its_end(("AGENCY_JOB_SLOTS", ""), true).await;
-  let over = run_to_its_end(("AGENCY_JOB_SLOTS", "http"), true).await;
+  let (here, here_seats) = run_until_given_back(("AGENCY_JOB_SLOTS", "")).await;
+  let (over, seats) = run_until_given_back(("AGENCY_JOB_SLOTS", "http")).await;
   let stood = |ran: &Ran| ran.said.iter().any(|line| line.contains("the jobs' seats are reached over"));
 
   assert_eq!((stood(&here), stood(&over)), (false, true));
   assert_eq!(here.end.0, "ended", "{}", here.end.2);
   assert_eq!(over.end, here.end);
 
-  let seats = given_back(&over).await;
-
-  assert_eq!(seats, given_back(&here).await);
+  assert_eq!(seats, here_seats);
 
   let seat = seats.last().unwrap();
 
