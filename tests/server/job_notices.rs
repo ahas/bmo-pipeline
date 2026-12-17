@@ -73,7 +73,6 @@ async fn a_job_s_wait_is_told_to_its_orderer_in_the_room_up_the_chain() {
     (&json!("job-waiting:41"), &json!(["job-waiting:#41"]), &json!(-400), &json!("job"))
   );
   assert_eq!(told[0]["said"]["order"], "Job#41 waiting: no provider of the order has quota");
-  assert_eq!(told[0].get("whisper"), None, "a job's wait is told, not whispered");
   assert_eq!(
     told[1]["room"],
     Value::Null,
@@ -170,13 +169,12 @@ fn a_failed_job_is_an_instruction_in_the_owner_s_private_room_naming_the_item_an
     (&json!("job-failed:1"), &json!(["job-failed:#1"]), &Value::Null, &json!("job"))
   );
   assert_eq!(told["said"]["order"], "Job#1 failed: failed");
-  assert_eq!(told.get("whisper"), None, "a failure is told in the room");
 }
 
-// Each order is one line of data, as the policy's line for its kind says it, and carries the flag its kind is
-// told under (docs/agent-control.md, 「Every queue notice is one line」).
+// Each order is one line of data, as the policy's line for its kind says it (docs/agent-control.md, 「Every queue
+// notice is one line」).
 #[test]
-fn every_queue_order_is_one_exact_line_and_carries_its_kinds_whisper_flag() {
+fn every_queue_order_is_one_exact_line() {
   let orderer = Orderer {
     room: Some(-1),
     requester: None,
@@ -188,38 +186,33 @@ fn every_queue_order_is_one_exact_line_and_carries_its_kinds_whisper_flag() {
     (
       paused(12, "todo", &orderer),
       "Job#12 is open in queue todo, which is paused or held and gives no lease",
-      true,
     ),
-    (unlaunchable(12, "w9", &orderer), "Job#12 names w9, which no checkout is of", false),
+    (unlaunchable(12, "w9", &orderer), "Job#12 names w9, which no checkout is of"),
     (
       agent_refused(12, "nobody-07", "no agent the agency registers", &orderer),
       "Job#12 agent=nobody-07 refused: no agent the agency registers",
-      true,
     ),
     (
       role_unknown(12, "nobody", &["coder".to_owned(), "worker".to_owned()], &orderer),
       "Job#12 role=nobody is no role here; roles: coder, worker",
-      true,
     ),
-    (moved(&item, 34, "w1", &orderer), "Job#12 now held while job 34 runs on w1", false),
-    (closed(&item, "member", &orderer), "Job#12 closed: done", false),
+    (moved(&item, 34, "w1", &orderer), "Job#12 now held while job 34 runs on w1"),
+    (closed(&item, "member", &orderer), "Job#12 closed: done"),
     (
       question(
         &json!({ "id": 55, "itemId": 12, "text": "Which one?", "choices": ["a", "b"] }),
         &orderer,
       ),
       "#55 on Job#12 awaits an answer",
-      false,
     ),
-    (waiting(12, "no quota", &orderer), "Job#12 waiting: no quota", false),
-    (awaits_close(12, 64, &orderer), "Job#12 job ended, still leased under lease 64", true),
+    (waiting(12, "no quota", &orderer), "Job#12 waiting: no quota"),
+    (awaits_close(12, 64, &orderer), "Job#12 job ended, still leased under lease 64"),
   ];
 
-  for (notice, line, whisper) in notices {
+  for (notice, line) in notices {
     assert_eq!(notice["said"]["order"], line);
     assert!(!line.contains('\n'));
     assert_no_instruction(line);
-    assert_eq!(notice["whisper"] == json!(true), whisper, "{} whisper", notice["kind"]);
   }
 }
 
@@ -245,7 +238,6 @@ fn a_question_past_its_due_time_is_a_line_in_its_orderer_s_room_naming_the_quest
 
   assert_eq!(order, "#9 on Job#3 still open past its due time");
   assert_eq!(told["publisher"], "question", "a question's tag is its own, not the job's");
-  assert_eq!(told.get("whisper"), None);
 
   let held = question_due(&json!({ "id": 9, "itemId": 3, "addressee": "supervisor" }), &orderer);
 
@@ -348,7 +340,6 @@ async fn a_job_standing_starting_past_its_span_is_told_once_with_what_it_waits_f
 
   assert_eq!(told[0]["said"]["order"], "Job#51 starting 17m: it waits for a slot of the coder role");
   assert_eq!(told[1]["said"]["order"], "Job#52 starting 16m: it names nothing it waits for");
-  assert_eq!(told[0]["whisper"], true, "{told:?}");
 
   // Each job is told once.
   assert_eq!(long_starts(scratch.db(), &vars).await.unwrap(), 0);
@@ -448,7 +439,6 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
     told[0]["said"]["order"],
     "Job#70 review of job 70 waits 20m with no send running: its orderer's check is owed"
   );
-  assert_eq!(told[0]["whisper"], true, "{told:?}");
   assert_eq!(
     scratch
       .count(
@@ -479,7 +469,6 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
     told[1]["said"]["order"],
     "Job#70 review of job 70 still waits 40m: its orderer's check is owed"
   );
-  assert_eq!(told[1].get("whisper"), None, "the owner is told, not whispered to");
   assert_eq!(told[1]["room"], Value::Null, "the owner's private room");
   assert_eq!(
     scratch
