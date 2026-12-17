@@ -579,7 +579,7 @@ fn meet(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], join: &str
 }
 
 // Takes the `fail` edge of `ran` where it has a loop left: the node failed, a run of the node the edge leads to goes
-// out, and everything behind that one waits again. That run is the same part's where both nodes take sends in one
+// out, and everything behind that one waits again. That run is the same part's where both nodes take turns in one
 // group of repeated nodes, else the last.
 fn back(pipeline: &Pipeline, progress: &mut Progress, slots: &[Slot], ran: Slot) -> Next {
   let taken = progress.nodes[&ran.node.key].loops;

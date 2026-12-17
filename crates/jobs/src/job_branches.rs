@@ -701,7 +701,7 @@ async fn failed(ground: &Ground, id: i64, standing: &Standing, key: &str, words:
   let pipeline = standing.pipeline();
   let count = standing.stages.len();
   let mut back = standing.nodes.clone()?;
-  // Where this branch's failure leads sends on its own count of loops alone, so it is read before the lock and the
+  // Where this branch's failure leads turns on its own count of loops alone, so it is read before the lock and the
   // words of a rejection, which read the item, are made outside it.
   let went = pipeline_graph::branch_ended(&pipeline, &mut back, count, key, Outcome::Fail);
   // The failed branch's stage is the one its report, its ruling and the supervisor's moves are counted to.

@@ -2599,7 +2599,7 @@ async fn interleaved_job(scratch: &Scratch, worker: &str, job: i64, item: i64, s
     .await;
 }
 
-// A plan whose parts take sends with their reviews names, for each stage, the role of the node whose seat its sends
+// A plan whose parts take turns with their reviews names, for each stage, the role of the node whose seat its sends
 // run on and the part its place in the line is, not a part counted from the plan's length
 // (docs/job-review.md, 「Parts」).
 #[tokio::test(flavor = "multi_thread")]

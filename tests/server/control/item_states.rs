@@ -356,7 +356,7 @@ async fn a_waiting_item_answers_its_waiting_reason_from_its_label_or_its_last_en
     held.items.insert(2, peers::item(2, "leased", json!({})));
     // No label and a job that ended any other way: the item went back to the queue for a rerun.
     held.items.insert(3, peers::item(3, "open", json!({})));
-    // No label and no job of it ever ended: a raised item waiting its send in the queue.
+    // No label and no job of it ever ended: a raised item waiting its turn in the queue.
     held.items.insert(4, peers::item(4, "open", json!({})));
   }
 

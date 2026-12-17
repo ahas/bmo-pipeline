@@ -121,7 +121,7 @@ fn an_item_that_was_not_read_says_nothing_but_that_it_was_not_read() {
 }
 
 #[test]
-fn an_unanswered_store_leaves_a_place_that_sends_on_a_job_unread() {
+fn an_unanswered_store_leaves_a_place_that_turns_on_a_job_unread() {
   // Whether a job of the item goes decides each of these: whether anything works on it at all, whether a hold was
   // made while its job winds down, and whether an ended item's report is still going out. None of them is read of
   // the item alone, so the answer says it read nothing rather than the `waiting`, `held` or `done` a job the store
@@ -135,7 +135,7 @@ fn an_unanswered_store_leaves_a_place_that_sends_on_a_job_unread() {
     assert_eq!(
       judged(1, jobs_unread(member), &[])["state"].as_str(),
       Some("unread"),
-      "{name} sends on a job the store did not answer"
+      "{name} turns on a job the store did not answer"
     );
   }
 

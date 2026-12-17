@@ -85,7 +85,6 @@ fn answered(place: &Place, id: &str, text: &str) {
 fn in_flight(
   run: &str,
   agent: &str,
-  _send: i64,
   chat_id: Option<i64>,
   ledger: Option<i64>,
   job: Option<i64>,
@@ -107,7 +106,7 @@ fn in_flight(
 fn a_kept_send_stands_as_its_programs_record_says() {
   let data = tempfile::tempdir().unwrap();
   let place = Place::of(data.path(), "agent-a");
-  let send = in_flight("chat:5:1", "agent-a", 1, Some(5), None, None);
+  let send = in_flight("chat:5:1", "agent-a", Some(5), None, None);
 
   assert_eq!(standing(&place, &send), Standing::Lost, "no record names it");
 
@@ -155,7 +154,7 @@ fn a_kept_send_on_a_node_checkouts_thrown_away_session_is_read_from_its_place() 
 
   let kept = InFlight {
     session: apart.0.clone(),
-    ..in_flight("job-9", checkout, 61, Some(7), None, Some(9))
+    ..in_flight("job-9", checkout, Some(7), None, Some(9))
   };
 
   assert_eq!(
@@ -166,7 +165,7 @@ fn a_kept_send_on_a_node_checkouts_thrown_away_session_is_read_from_its_place() 
 
   let worker = InFlight {
     session: format!("{checkout}@worker"),
-    ..in_flight("job-9", checkout, 61, Some(7), None, Some(9))
+    ..in_flight("job-9", checkout, Some(7), None, Some(9))
   };
 
   assert_eq!(place_name_of(data.path(), &worker), checkout, "a worker's send stands for its agent");
@@ -262,12 +261,12 @@ async fn a_job_whose_send_ended_after_the_restart_ends_with_its_report_and_a_cha
     .try_get::<i64>("", "id")
     .unwrap();
 
-  keep(scratch.db(), &in_flight("job-6", "worker-a", 41, Some(7), None, Some(job_id))).await;
+  keep(scratch.db(), &in_flight("job-6", "worker-a", Some(7), None, Some(job_id))).await;
   keep(
     scratch.db(),
     &InFlight {
       session: "agent-a".into(),
-      ..in_flight("chat:5:1", "agent-a", 42, Some(5), Some(601), None)
+      ..in_flight("chat:5:1", "agent-a", Some(5), Some(601), None)
     },
   )
   .await;
@@ -358,7 +357,7 @@ async fn a_send_that_waited_for_its_node_s_link_ends_failed_at_the_start_saying_
     scratch.db(),
     &InFlight {
       session: "u7".into(),
-      ..in_flight("chat:7:1", "u7", 71, Some(7), None, None)
+      ..in_flight("chat:7:1", "u7", Some(7), None, None)
     },
   )
   .await;
@@ -388,7 +387,7 @@ async fn a_stop_from_the_shell_confirms_a_send_gone_only_once_agency_no_longer_k
 
   assert!(gone("chat:7:2").await, "a send not kept is gone at once");
 
-  keep(db, &in_flight("chat:7:2", "u7", 72, Some(7), None, None)).await;
+  keep(db, &in_flight("chat:7:2", "u7", Some(7), None, None)).await;
 
   let looking = {
     let db = db.clone();
@@ -436,7 +435,7 @@ async fn a_send_still_working_is_waited_on_and_one_no_record_names_ends_failed()
     scratch.db(),
     &InFlight {
       session: "agent-b".into(),
-      ..in_flight("chat:5:3", "agent-b", 43, Some(5), None, None)
+      ..in_flight("chat:5:3", "agent-b", Some(5), None, None)
     },
   )
   .await;
@@ -444,7 +443,7 @@ async fn a_send_still_working_is_waited_on_and_one_no_record_names_ends_failed()
     scratch.db(),
     &InFlight {
       session: "agent-c".into(),
-      ..in_flight("chat:5:4", "agent-c", 44, Some(5), None, None)
+      ..in_flight("chat:5:4", "agent-c", Some(5), None, None)
     },
   )
   .await;
@@ -479,7 +478,7 @@ async fn a_send_whose_program_died_is_closed_and_its_room_freed() {
   let home = tempfile::tempdir().unwrap();
   let ground = ground(&scratch, home.path());
   let place = Place::of(&ground.roots.data, "agent-dead");
-  let send = in_flight("chat:7:1", "agent-dead", 7, Some(7), None, None);
+  let send = in_flight("chat:7:1", "agent-dead", Some(7), None, None);
   let mut ended = ground.events.subscribe::<SessionChanged>();
 
   std::fs::create_dir_all(&place.path).unwrap();
@@ -527,7 +526,7 @@ async fn a_send_this_process_carries_is_left_to_its_own_end_though_its_place_s_r
   let home = tempfile::tempdir().unwrap();
   let ground = ground(&scratch, home.path());
   let place = Place::of(&ground.roots.data, "agent-walking");
-  let send = in_flight("chat:8:1", "agent-walking", 8, Some(8), None, None);
+  let send = in_flight("chat:8:1", "agent-walking", Some(8), None, None);
   let mut ended = ground.events.subscribe::<SessionChanged>();
 
   agency_server::door::place_run::begin_run(
@@ -594,7 +593,7 @@ async fn a_lease_of_a_job_s_send_adopted_at_start_stands_as_seen_and_stays_the_j
     .to_string(),
   )
   .unwrap();
-  keep(scratch.db(), &in_flight("job-31", "worker-a", 51, Some(7), None, Some(31))).await;
+  keep(scratch.db(), &in_flight("job-31", "worker-a", Some(7), None, Some(31))).await;
   started(&worker, "j", "job-31");
 
   assert_eq!(at_start(&ground).await.unwrap(), 1);
@@ -698,7 +697,7 @@ async fn a_job_s_send_on_a_thrown_away_session_is_adopted_from_its_place_and_its
     scratch.db(),
     &InFlight {
       session: "worker-a@run:13".into(),
-      ..in_flight("job-41", "worker-a", 61, Some(7), None, Some(41))
+      ..in_flight("job-41", "worker-a", Some(7), None, Some(41))
     },
   )
   .await;
@@ -771,7 +770,7 @@ async fn a_job_s_send_on_a_thrown_away_session_no_record_names_is_reaped_and_its
     scratch.db(),
     &InFlight {
       session: "worker-a@run:14".into(),
-      ..in_flight("job-42", "worker-a", 62, Some(7), None, Some(42))
+      ..in_flight("job-42", "worker-a", Some(7), None, Some(42))
     },
   )
   .await;
@@ -803,7 +802,7 @@ async fn a_job_s_send_still_in_its_inbox_with_no_program_is_let_go_at_start() {
   let (_, place) = apart_place(&ground, "worker-a@run:15");
   let send = InFlight {
     session: "worker-a@run:15".into(),
-    ..in_flight("job-43", "worker-a", 63, Some(7), None, Some(43))
+    ..in_flight("job-43", "worker-a", Some(7), None, Some(43))
   };
 
   std::fs::create_dir_all(place.path.join("inbox")).unwrap();
@@ -895,7 +894,7 @@ fn a_claude_code_pane_s_send_stands_as_its_place_s_run_and_hooks_say() {
   let place = Place::of(data.path(), "apart-worker-a-run-20");
   let send = InFlight {
     session: "worker-a@run:20".into(),
-    ..in_flight("job-20", "worker-a", 1, None, None, Some(20))
+    ..in_flight("job-20", "worker-a", None, None, Some(20))
   };
   let began = now_ms() - 5_000;
   let transcript = place.path.join("session-s.jsonl");
@@ -941,7 +940,7 @@ fn a_picked_up_send_closed_by_its_stop_ends_on_the_answer_after_its_last_tool_ca
   let began = now_ms() - 5_000;
   let send = InFlight {
     session: "worker-a@run:40".into(),
-    ..in_flight("job-40", "worker-a", 1, None, None, Some(40))
+    ..in_flight("job-40", "worker-a", None, None, Some(40))
   };
   // A place whose send spoke, called a tool and was answered, and whose stop closed its run at `stopped`.
   let stopped_early = |name: &str, stopped: i64| {
@@ -1017,7 +1016,7 @@ fn a_picked_up_send_its_failed_request_ended_ends_on_the_failure_though_only_its
   let began = now_ms() - 5_000;
   let send = InFlight {
     session: "worker-a@run:42".into(),
-    ..in_flight("job-42", "worker-a", 1, None, None, Some(42))
+    ..in_flight("job-42", "worker-a", None, None, Some(42))
   };
   // A place whose send's transcript holds `lines` after its prompt, and whose run the hook of its failed request
   // closed just now.
@@ -1150,7 +1149,7 @@ fn a_picked_up_send_whose_stop_left_its_run_open_is_over_once_its_program_rests_
   };
   let send = InFlight {
     session: "worker-a@run:30".into(),
-    ..in_flight("job-30", "worker-a", 1, None, None, Some(30))
+    ..in_flight("job-30", "worker-a", None, None, Some(30))
   };
 
   let every = std::time::Duration::from_millis(250);
@@ -1227,7 +1226,7 @@ fn a_supervisor_s_send_on_a_node_is_read_from_the_transcript_the_link_brought_ba
   let place = Place::of(data.path(), "a-supervisor");
   let send = InFlight {
     session: "a-supervisor@-5".into(),
-    ..in_flight("chat:-5:1", "a-supervisor", 1, Some(-5), None, None)
+    ..in_flight("chat:-5:1", "a-supervisor", Some(-5), None, None)
   };
   let began = now_ms() - 5_000;
   let config = data.path().join("env").join("a-login");
@@ -1308,7 +1307,7 @@ async fn a_job_s_send_on_a_claude_code_pane_is_adopted_across_the_start_and_ends
     scratch.db(),
     &InFlight {
       session: "worker-a@run:16".into(),
-      ..in_flight("job-43", "worker-a", 63, Some(7), None, Some(43))
+      ..in_flight("job-43", "worker-a", Some(7), None, Some(43))
     },
   )
   .await;
@@ -1402,7 +1401,7 @@ async fn a_role_session_s_send_on_a_claude_code_pane_is_adopted_and_its_end_reac
     scratch.db(),
     &InFlight {
       session: "role-a@run:1".into(),
-      ..in_flight("role:9", "role-a", 71, None, None, None)
+      ..in_flight("role:9", "role-a", None, None, None)
     },
   )
   .await;
@@ -2128,7 +2127,7 @@ async fn an_adopted_send_no_job_holds_is_cut_at_the_bound_of_an_adopted_send() {
   let home = tempfile::tempdir().unwrap();
   let ground = ground(&scratch, home.path());
   let bound = policy::resident_run::RESIDENT_RUN.adopted_bound_minutes as i64 * 60_000;
-  let mut send = in_flight("voyager-run", "voyager", 1, Some(7), None, None);
+  let mut send = in_flight("voyager-run", "voyager", Some(7), None, None);
 
   assert_eq!(over_bound(&ground, &send, send.started_at + bound - 1).await, None);
 
@@ -2190,7 +2189,7 @@ async fn a_send_its_pane_of_its_own_never_took_is_ended_at_start_and_a_job_s_is_
       )
       .await;
 
-    keep(scratch.db(), &in_flight(run, agent, 1, Some(7), None, job)).await;
+    keep(scratch.db(), &in_flight(run, agent, Some(7), None, job)).await;
   }
 
   running_job(&scratch, 7191, began).await;
@@ -2261,7 +2260,7 @@ async fn a_hooks_place_of_a_send_kept_in_flight_outlives_the_sweep_and_ends_with
     agency_server::door::place_run::begin_run(&place.path, run, "a job", now_ms(), Default::default())
       .unwrap();
   }
-  keep(scratch.db(), &in_flight("job-51", "worker-a", 71, None, None, Some(51))).await;
+  keep(scratch.db(), &in_flight("job-51", "worker-a", None, None, Some(51))).await;
 
   assert_eq!(agency_server::apart_places::sweep(&ground).await, 1);
   assert!(
@@ -2325,7 +2324,7 @@ async fn a_job_s_send_read_in_its_hooks_place_has_its_pane_of_its_own_closed_onc
     scratch.db(),
     &InFlight {
       session: "worker-a@run:17".into(),
-      ..in_flight("job-44", "worker-a", 64, None, None, Some(44))
+      ..in_flight("job-44", "worker-a", None, None, Some(44))
     },
   )
   .await;
@@ -2401,7 +2400,7 @@ async fn job_in_a_pane_of_its_own(
     scratch.db(),
     &InFlight {
       session,
-      ..in_flight(&run, "worker-a", 90, None, None, Some(id))
+      ..in_flight(&run, "worker-a", None, None, Some(id))
     },
   )
   .await;
@@ -2743,7 +2742,7 @@ async fn a_job_s_send_a_standing_program_carried_failing_on_its_restarting_road_
     scratch.db(),
     &InFlight {
       session,
-      ..in_flight("job-95", "worker-a", 90, None, None, Some(95))
+      ..in_flight("job-95", "worker-a", None, None, Some(95))
     },
   )
   .await;

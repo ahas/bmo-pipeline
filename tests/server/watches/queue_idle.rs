@@ -330,7 +330,7 @@ fn only_a_reason_someone_outside_must_be_told_to_the_orderer() {
     assert_eq!(said.must_be_mended(), told, "{why}: {}", said.text);
   }
 
-  // An item a free seat could take this minute waits on nothing but its send at asking.
+  // An item a free seat could take this minute waits on nothing but its turn at asking.
   let held = one_coder();
   let idle: Vec<&RoleAgent> = vec![&held.agents[0]];
   let said = why_waiting(&held, &held.open[0], &idle);

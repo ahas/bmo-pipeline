@@ -2450,7 +2450,7 @@ pub async fn retold_now(
   Ok(true)
 }
 
-/// One look at the take on its own clock: the queue read afresh and every seat given its send at asking. Answers
+/// One look at the take on its own clock: the queue read afresh and every seat given its turn at asking. Answers
 /// and the queue's own changes move the take at once, through the job service's events; this is what catches what
 /// none of them reached, a seat that freed when its last job ended above all. Whether it ran is noted for the
 /// standing, so a look that has stood stopped is told and never only a line in the log.
