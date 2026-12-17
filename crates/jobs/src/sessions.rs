@@ -175,7 +175,7 @@ impl Sessions for JobSessions {
 }
 
 /// The sessions of an agency reached by its routes with the control token, as the job pipeline drives them: it
-/// starts a role's session and sends a job's sends, and refuses what the routes would not carry whole.
+/// starts a role's session and carries a job's sends, and refuses what the routes would not carry whole.
 pub struct AgencySessions {
   client: AgencyClient,
   ground: Arc<Ground>,
