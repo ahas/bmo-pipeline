@@ -657,8 +657,8 @@ async fn a_room_s_picked_up_send_is_told_the_cut_as_one_tagged_line() {
   let cut = typed.iter().find(|words| *words != room_line).unwrap();
 
   assert!(
-    cut.starts_with("[session][whisper][time:") && cut.contains("]: call cut: "),
-    "the cut is one whispered session line: {cut}"
+    cut.starts_with("[session][time:") && cut.contains("]: call cut: "),
+    "the cut is one session line: {cut}"
   );
   assert!(!cut.contains('\n'), "{cut}");
   assert!(!cut.contains("<<"), "{cut}");
@@ -693,7 +693,7 @@ fn a_picked_up_send_is_a_chat_s_where_it_is_carried_for_a_room_and_no_job() {
   assert!(room.on_chat() && !job.on_chat() && !role.on_chat());
   assert_eq!(room.clock().in_process_cut, TOOL_CLOCK.chat.in_process_cut);
   assert_eq!(role.clock().in_process_cut, TOOL_CLOCK.call.in_process_cut);
-  assert!(room.wrapped("x").starts_with("[session][whisper][time:") && room.wrapped("x").ends_with("]: x"));
+  assert!(room.wrapped("x").starts_with("[session][time:") && room.wrapped("x").ends_with("]: x"));
   assert_eq!(role.wrapped("x"), "x");
   assert_eq!(job.spoken("job words", "chat words"), "job words");
   assert!(room.spoken("job words", "chat words").ends_with("]: chat words"));
