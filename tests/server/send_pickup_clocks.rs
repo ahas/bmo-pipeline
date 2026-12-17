@@ -535,7 +535,8 @@ async fn a_send_resumed_through_the_pickup_is_cut_and_handed_back() {
 
 // A picked-up send of a room or of a role, its program blocked on a call with no process of its own, carried
 // through the pickup with a herdr of the test's own taking the words put into the pane; answers every prompt
-// put in once the first has, and the words offered to the send from outside as they were typed.
+// put in once the first has, and the words offered to the send from outside as they were typed. The program
+// records those offered words as queued, as a real one does.
 async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<String> {
   use agency_server::door::aside;
   use agency_server::lines::place::Place;
@@ -620,10 +621,20 @@ async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<S
   };
 
   let mut offer = None;
+  let mut queued = false;
 
   for _ in 0..200 {
     if offer.is_none() && aside::listens(run) {
       offer = aside::offer(run, offered);
+    }
+
+    if !queued && herdr.prompts().iter().any(|(_, words)| words == offered) {
+      let line = json!({ "type": "queue-operation", "operation": "enqueue", "content": offered,
+                         "timestamp": stamp(now_ms()) });
+      let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+
+      writeln!(file, "{line}").unwrap();
+      queued = true;
     }
 
     if herdr.prompts().len() >= 2 {

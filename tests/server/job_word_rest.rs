@@ -11,6 +11,7 @@
 //! One watch carries the rest for every provider that takes words: each of them runs a standing program in a
 //! pane and reads its sends off that program's record, and none of them is carried by a watch of its own.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -227,7 +228,26 @@ impl Resting {
     let db = self.scratch.db().clone();
     let kept = job_words::named(&db, job).await.unwrap().unwrap();
 
-    job_words::say(&db, &NoGate, &kept, words, "owner", None).await.unwrap().unwrap()
+    tokio::select! {
+      said = job_words::say(&db, &NoGate, &kept, words, "owner", None) => said.unwrap().unwrap(),
+      never = self.records_as_queued(words) => match never {},
+    }
+  }
+
+  // The program records the words put into it as queued, as a real one does.
+  async fn records_as_queued(&self, words: &str) -> Infallible {
+    loop {
+      if let Some((_, given)) = self.given().into_iter().find(|(_, given)| given.contains(words)) {
+        let line = json!({ "type": "queue-operation", "operation": "enqueue", "content": given,
+                           "timestamp": stamp(now_ms()) });
+
+        transcribe(&self.place.join("session-s.jsonl"), &[line]);
+
+        return std::future::pending().await;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
   }
 
   // Every word still kept for the job, as its next send would carry them.
