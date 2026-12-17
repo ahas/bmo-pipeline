@@ -6,6 +6,7 @@
 //! item left leased is told once for its lease, and not at all where its commit waits for its deployment.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use agency_jobs::job_leases::{Kept, hold_launch, launch_frozen, pass};
@@ -16,8 +17,12 @@ use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::support::git::{at, web_checkout};
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
+
+// The deploy roots these tests name are absolute, so no home is read.
+const HOME: &str = "/nonexistent";
 
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
 
@@ -75,7 +80,7 @@ async fn a_running_job_s_lease_is_renewed_or_taken_again_and_one_another_holds_i
     ("BMO_JOB_TOKEN".to_owned(), "job-token".to_owned()),
   ]
   .into();
-  let kept = pass(scratch.db(), &vars).await.unwrap();
+  let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   assert_eq!(kept[0], (1, Kept::Renewed));
   assert_eq!(kept[1], (2, Kept::Taken(99)));
@@ -106,7 +111,7 @@ async fn a_running_job_s_lease_is_renewed_or_taken_again_and_one_another_holds_i
   );
 
   // A deployment that names no job service keeps nothing.
-  assert_eq!(pass(scratch.db(), &BTreeMap::new()).await.unwrap(), []);
+  assert_eq!(pass(scratch.db(), &BTreeMap::new(), Path::new(HOME)).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -138,7 +143,10 @@ async fn an_ended_job_s_lease_kept_for_its_close_is_renewed_until_the_close_ends
 
   // Lease 7 stands for its item's close and is renewed; lease 8 has ended with its item's close, and its item,
   // open or not, is not leased again.
-  assert_eq!(pass(scratch.db(), &vars).await.unwrap(), [(5, Kept::Renewed), (6, Kept::Closed)]);
+  assert_eq!(
+    pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap(),
+    [(5, Kept::Renewed), (6, Kept::Closed)]
+  );
   assert!(
     !calls.lock().unwrap().iter().any(|(method, ..)| method == "POST"),
     "no lease is taken again"
@@ -152,7 +160,7 @@ async fn an_ended_job_s_lease_kept_for_its_close_is_renewed_until_the_close_ends
       .all(|(.., body)| body["frozen"].is_null()),
     "an ended job's lease holds nothing fixed"
   );
-  assert_eq!(pass(scratch.db(), &vars).await.unwrap(), [(5, Kept::Renewed)]);
+  assert_eq!(pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap(), [(5, Kept::Renewed)]);
 }
 
 #[tokio::test]
@@ -296,11 +304,11 @@ async fn an_item_moved_under_a_running_job_is_told_once_to_its_orderer_and_the_c
     held.leases = [15, 16].into();
   }
 
-  let kept = pass(scratch.db(), &vars).await.unwrap();
+  let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   assert!(kept.iter().take(4).all(|(_, done)| matches!(done, Kept::Left(_))), "{kept:?}");
 
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   let moved: Vec<(Value, Value)> = peers
     .lock()
@@ -333,9 +341,9 @@ async fn an_item_moved_under_a_running_job_is_told_once_to_its_orderer_and_the_c
     .unwrap()
     .items
     .insert(101, item(101, "dropped", json!({ "raisedBy": 100 })));
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   scratch.run(r#"UPDATE "jobs" SET "state" = 'stopped' WHERE "id" = 1"#, vec![]).await;
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   let told_101 = peers
     .lock()
@@ -383,11 +391,11 @@ async fn an_ended_job_s_item_left_leased_is_told_once_for_its_lease() {
       .collect()
   };
 
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   assert!(awaiting(&peers).is_empty(), "the first pass only marks it");
 
-  pass(scratch.db(), &vars).await.unwrap();
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   agency_server::outbox::restarted(scratch.db()).await.unwrap();
   agency_server::outbox::send_due(scratch.db(), &vars).await.unwrap();
   assert_eq!(
@@ -406,7 +414,7 @@ async fn an_ended_job_s_item_left_leased_is_told_once_for_its_lease() {
 
   // The close ends the lease: the mark let go.
   peers.lock().unwrap().leases.remove(&15);
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   assert_eq!(
     agency_server::queue::settings::get(scratch.db(), "job_close_mark:5").await.unwrap(),
     None
@@ -447,11 +455,65 @@ async fn an_ended_job_s_item_whose_commit_waits_for_its_deployment_is_never_told
   }
 
   for _ in 0..3 {
-    pass(scratch.db(), &vars).await.unwrap();
+    pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   }
 
   let held = peers.lock().unwrap();
 
   assert!(held.instructed().is_empty(), "{:?}", held.instructed());
   assert_eq!(held.withdrawn(), ["7"], "the notice told before withdrawn");
+}
+
+#[tokio::test]
+async fn an_ended_job_s_lease_is_given_back_once_the_run_carrying_its_commit_failed() {
+  use crate::support::peers::{item, stand};
+
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+
+  repository(scratch.db(), "web", &at(place.path()), &[]).await;
+  running_and_ended(&scratch).await;
+  scratch.run(r#"DELETE FROM "jobs" WHERE "state" = 'running'"#, vec![]).await;
+
+  {
+    let mut held = peers.lock().unwrap();
+    let waits = json!({
+      "labels": { "wait-reason": "close-wait" },
+      "closeRecord": [{ "repository": "web", "phase": "waiting-batch", "commit": first }],
+    });
+
+    held.items.insert(105, item(105, "leased", waits));
+    held.items.insert(106, item(106, "leased", json!({})));
+    held.leases = [15, 16].into();
+  }
+
+  let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+
+  assert_eq!(kept, [(5, Kept::Renewed), (6, Kept::Renewed)], "no run has failed");
+
+  std::fs::write(
+    root.path().join("deploy-progress.json"),
+    json!({ "unit": "bmo-deploy-3", "commit": second, "refused": false, "ending": { "outcome": "failed" } })
+      .to_string(),
+  )
+  .unwrap();
+
+  let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+
+  assert_eq!(kept, [(5, Kept::Returned), (6, Kept::Renewed)]);
+
+  {
+    let held = peers.lock().unwrap();
+
+    assert_eq!(held.leases, [16].into());
+    assert_eq!(held.items[&105]["labels"]["wait-reason"], "deploy-failed");
+    let told: Vec<Value> = held.instructed().iter().map(|body| body["kind"].clone()).collect();
+
+    assert_eq!(told, [json!("job-awaits-close:106")], "none of the item whose lease went back");
+  }
+
+  assert_eq!(pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap(), [(6, Kept::Renewed)]);
 }

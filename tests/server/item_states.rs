@@ -6,6 +6,8 @@ use agency_jobs::item_states::{CODES, Job, Standing};
 use agency_jobs::job_waits;
 use serde_json::{Value, json};
 
+use crate::support::git::{at, git, web_checkout};
+
 /// An item as the job service answers it, standing at `state`, with `extra` laid over what the read gives.
 fn item(id: i64, state: &str, extra: Value) -> Value {
   let mut member = json!({
@@ -484,6 +486,99 @@ fn where_the_change_stands_comes_before_what_the_job_is_doing() {
     Value::from(90),
     "the close's send is the job's own, and is named beside it"
   );
+}
+
+#[test]
+fn a_commit_whose_run_failed_leaves_its_item_to_its_job_or_the_queue() {
+  let failed = |member: Value| Standing {
+    deploy_failed: true,
+    ..read(member)
+  };
+  let waits = || recorded(1, "open", &[("bmo-agency", "waiting-batch")]);
+  let commits = json!([{ "repository": "bmo-agency", "commit": "bmo-agency-1" }]);
+
+  let row = judged(1, failed(waits()), &[]);
+
+  assert_eq!((row["state"].as_str(), &row["waitingCommits"]), (Some("waiting"), &commits));
+
+  let mut working = failed(waits());
+
+  working.job = Some(job(90, "running", 0, None));
+
+  let row = judged(1, working, &[]);
+
+  assert_eq!((row["state"].as_str(), &row["waitingCommits"]), (Some("working"), &commits));
+
+  // A later run that carries the commit is where the change stands again.
+  let mut again = failed(waits());
+
+  again.deploying = Some("bmo-agency".to_owned());
+  assert_eq!(judged(1, again, &[])["state"], "deploying");
+
+  // A hold until the change goes live stands on while its deployment has failed.
+  let held = item(
+    1,
+    "held",
+    json!({
+      "labels": { "hold-after-deploy": "1" },
+      "closeRecord": record(&[("bmo-agency", "waiting-batch")]),
+    }),
+  );
+
+  assert_eq!(judged(1, failed(held), &[])["state"], "held");
+}
+
+#[tokio::test]
+async fn a_run_that_ended_without_going_live_fails_the_commits_it_carried() {
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+  let checkouts = [("web".to_owned(), place.path().to_path_buf())].into();
+  let home = std::path::Path::new("/nonexistent");
+  let ran = |commit: &str, ending: Value, refused: bool| {
+    let record = json!({ "unit": "bmo-deploy-3", "commit": commit, "refused": refused, "ending": ending });
+
+    std::fs::write(root.path().join("deploy-progress.json"), record.to_string()).unwrap();
+  };
+  let failed = async |repository: &str, commit: &str| {
+    let member = item(
+      1,
+      "open",
+      json!({ "closeRecord": [
+      { "repository": repository, "phase": "waiting-batch", "commit": commit }
+    ] }),
+    );
+
+    item_states::deploy_failed(&checkouts, home, &member).await
+  };
+
+  assert!(!failed("web", &first).await, "no run is told of");
+
+  ran(&first, json!({ "outcome": "failed" }), false);
+  assert!(failed("web", &first).await, "the run was made at the commit");
+  assert!(failed("bmo-web", &first).await, "under the repository's other name");
+  assert!(!failed("web", &second).await, "a run that does not hold the commit");
+  assert!(!failed("drive", &first).await, "a repository with no checkout here");
+
+  git(&["-C", &at(place.path()), "checkout", "-q", "--orphan", "aside"]);
+  git(&["-C", &at(place.path()), "commit", "-q", "--allow-empty", "-m", "aside"]);
+
+  let aside = git(&["-C", &at(place.path()), "rev-parse", "HEAD"]);
+
+  ran(&aside, json!({ "outcome": "failed" }), false);
+  assert!(!failed("web", &first).await, "an unrelated commit's run");
+
+  ran(&second, json!({ "outcome": "rolled-back" }), false);
+  assert!(failed("web", &first).await, "the run was made at a descendant of the commit");
+
+  for (ending, refused, why) in [
+    (json!({ "outcome": "live" }), false, "a run that went live"),
+    (json!({ "outcome": "failed" }), true, "a refused run"),
+    (Value::Null, false, "a run with no ending yet"),
+  ] {
+    ran(&second, ending, refused);
+    assert!(!failed("web", &first).await, "{why}");
+  }
 }
 
 #[test]

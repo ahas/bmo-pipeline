@@ -15,7 +15,7 @@ use agency_server::queue::settings;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
 
-use crate::support::git::{at, git};
+use crate::support::git::{at, git, web_checkout};
 use crate::support::peers::{item, stand};
 use crate::support::scratch::Scratch;
 
@@ -229,23 +229,6 @@ async fn a_deploy_the_testbed_refuses_is_asked_again_at_the_next_flush_and_holds
   );
 }
 
-/// A checkout of `web` holding two commits, its testbed declaration naming `root` as its deploy root.
-fn checkout(path: &Path, root: &Path) -> (String, String) {
-  git(&["init", "-q", "-b", "main", &at(path)]);
-  git(&["-C", &at(path), "commit", "-q", "--allow-empty", "-m", "the first"]);
-
-  let first = git(&["-C", &at(path), "rev-parse", "HEAD"]);
-
-  git(&["-C", &at(path), "commit", "-q", "--allow-empty", "-m", "the second"]);
-  std::fs::write(
-    path.join("testbed.toml"),
-    format!("name = \"web\"\n\n[deploy]\nroot = \"{}\"\n", at(root)),
-  )
-  .unwrap();
-
-  (first, git(&["-C", &at(path), "rev-parse", "HEAD"]))
-}
-
 #[tokio::test]
 async fn a_live_commit_waits_no_more_and_a_main_its_last_run_failed_at_waits_for_its_mend() {
   let scratch = Scratch::new().await;
@@ -253,7 +236,7 @@ async fn a_live_commit_waits_no_more_and_a_main_its_last_run_failed_at_waits_for
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
-  let (first, second) = checkout(place.path(), root.path());
+  let (first, second) = web_checkout(place.path(), root.path());
   let checkouts: BTreeMap<String, PathBuf> = [("web".to_owned(), place.path().to_path_buf())].into();
   let mut deployments = StandIn {
     mains: [(place.path().to_path_buf(), second.clone())].into(),
@@ -314,7 +297,7 @@ async fn an_ended_item_whose_commit_went_live_is_taken_back_and_no_deployment_is
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
-  let (first, second) = checkout(place.path(), root.path());
+  let (first, second) = web_checkout(place.path(), root.path());
   let checkouts: BTreeMap<String, PathBuf> = [("web".to_owned(), place.path().to_path_buf())].into();
   let deployments = StandIn {
     mains: [(place.path().to_path_buf(), second.clone())].into(),
@@ -350,7 +333,7 @@ async fn an_ended_item_whose_commit_is_not_live_keeps_its_record_and_starts_no_d
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
-  let (first, second) = checkout(place.path(), root.path());
+  let (first, second) = web_checkout(place.path(), root.path());
   let checkouts: BTreeMap<String, PathBuf> = [("web".to_owned(), place.path().to_path_buf())].into();
   let deployments = StandIn {
     mains: [(place.path().to_path_buf(), second.clone())].into(),
@@ -469,7 +452,7 @@ async fn a_commit_still_waiting_past_the_stale_minutes_is_told_once_with_why_it_
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
-  let (first, second) = checkout(place.path(), root.path());
+  let (first, second) = web_checkout(place.path(), root.path());
   let checkouts: BTreeMap<String, PathBuf> = [("web".to_owned(), place.path().to_path_buf())].into();
   let deployments = StandIn {
     mains: [(place.path().to_path_buf(), second.clone())].into(),

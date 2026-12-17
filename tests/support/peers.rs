@@ -728,6 +728,14 @@ fn respond(
         (StatusCode::GONE, axum::Json(json!({ "code": "gone" }))).into_response()
       }
     }
+    ("DELETE", path) if path.starts_with("/leases/") => {
+      let id: i64 = path.trim_start_matches("/leases/").parse().unwrap_or_default();
+
+      match held.leases.remove(&id) {
+        true => StatusCode::NO_CONTENT.into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+      }
+    }
     ("POST", "/leases") => match held.next_lease {
       Some(lease) => (StatusCode::CREATED, axum::Json(json!({ "id": lease }))).into_response(),
       None => (StatusCode::CONFLICT, axum::Json(json!({ "code": "conflict" }))).into_response(),

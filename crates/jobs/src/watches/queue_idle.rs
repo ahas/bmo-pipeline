@@ -8,6 +8,7 @@
 //! of these (「An item's notices switched off」).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use policy::fill_marks;
@@ -18,8 +19,10 @@ use serde_json::{Value, json};
 use store::all;
 
 use crate::agency;
+use crate::item_states::deploy_failed;
 use crate::job_notices;
 use agency_server::Refusal;
+use agency_server::deployed::local_checkouts;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::peers::gate::Gate;
@@ -1258,7 +1261,14 @@ pub fn merged_awaiting_deploy(item: &Value) -> bool {
   crate::watches::closes::of(item).iter().any(crate::watches::closes::Close::awaits)
 }
 
-pub async fn open_items(service: &JobService) -> Result<Vec<Open>, String> {
+/// The job service's open items as a queue offers them. One whose commit waits for its deployment is left out
+/// until a run that carried it has ended without going live, which makes it work a checkout takes again. Deploy
+/// records are read under `home`.
+pub async fn open_items(
+  service: &JobService,
+  db: &DatabaseConnection,
+  home: &Path,
+) -> Result<Vec<Open>, String> {
   let queues = service.read("/queues", &[]).await?;
   let taking: Vec<&str> = queues["items"]
     .as_array()
@@ -1270,15 +1280,22 @@ pub async fn open_items(service: &JobService) -> Result<Vec<Open>, String> {
     .filter_map(|queue| queue["name"].as_str())
     .collect();
 
-  Ok(
-    service
-      .every_page("/items", &[("state", "open")])
-      .await?
-      .iter()
-      .filter(|item| !merged_awaiting_deploy(item) && !notices_off(item))
-      .filter_map(|item| open_of(item, !taking.contains(&item["queueName"].as_str().unwrap_or_default())))
-      .collect(),
-  )
+  let items = service.every_page("/items", &[("state", "open")]).await?;
+  let checkouts = match items.iter().any(merged_awaiting_deploy) {
+    true => local_checkouts(db).await,
+    false => BTreeMap::new(),
+  };
+  let mut open = vec![];
+
+  for item in items.iter().filter(|item| !notices_off(item)) {
+    if merged_awaiting_deploy(item) && !deploy_failed(&checkouts, home, item).await {
+      continue;
+    }
+
+    open.extend(open_of(item, !taking.contains(&item["queueName"].as_str().unwrap_or_default())));
+  }
+
+  Ok(open)
 }
 
 /// An item of the job service as the queue reads it; none for a member carrying no number. Whether its queue
@@ -1642,7 +1659,7 @@ pub async fn pass(
 
   let now = agency_server::now_ms();
 
-  let open = match open_items(&service).await {
+  let open = match open_items(&service, db, &front.ground().roots.home).await {
     Ok(open) => open,
     Err(why) => return not_looked(db, vars, front, &why, now).await,
   };
@@ -1777,6 +1794,7 @@ pub async fn agents_changed(
   db: &DatabaseConnection,
   nodes: &dyn agency_server::peers::node::NodeService,
   vars: &BTreeMap<String, String>,
+  home: &Path,
 ) {
   let Some(service) = JobService::of(vars) else { return };
 
@@ -1784,7 +1802,7 @@ pub async fn agents_changed(
     eprintln!("queue: the label values were not published: {why}");
   }
 
-  let standing = match open_items(&service).await {
+  let standing = match open_items(&service, db, home).await {
     Ok(open) => held(db, nodes, open).await.map_err(|why| why.detail),
     Err(why) => Err(why),
   };

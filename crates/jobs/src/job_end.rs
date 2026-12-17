@@ -22,14 +22,19 @@ use agency_server::places::Ground;
 
 /// The label a waiting item keeps its waiting reason under: the reason kept at the moment a job's end was
 /// delivered, or a hold taken off, so an item back in the queue is never left without one (docs/api.md,
-/// 「item states」). Agency writes the two codes below at a job's end, and the console writes `hold-released`
-/// under the same label when it takes an item off its hold; the reading of where items stand answers the
-/// label's words as they stand and never rewrites them.
+/// 「item states」). Agency writes `close-wait` or `job-stopped` at a job's end and `deploy-failed` as a failed
+/// deployment's item goes back to the queue, and the console writes `hold-released` under the same label when it
+/// takes an item off its hold; the reading of where items stand answers the label's words as they stand and never
+/// rewrites them.
 pub const WAIT_REASON_LABEL: &str = "wait-reason";
 
 /// The reason a job that ended keeps for its item: the item is not closed, and no job of it ends that either,
 /// for its close does.
 pub const REASON_CLOSE_WAIT: &str = "close-wait";
+
+/// The reason the lease pass keeps as it gives back an ended job's lease: the run that carried the item's commit
+/// ended without going live.
+pub const REASON_DEPLOY_FAILED: &str = "deploy-failed";
 
 /// The reason a job that ended any other way keeps for its item: it went back to the queue where it was, for a
 /// rerun.

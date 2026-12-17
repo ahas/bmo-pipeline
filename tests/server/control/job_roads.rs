@@ -966,7 +966,9 @@ async fn a_job_whose_registered_road_answers_503_holds_and_goes_out_again_on_it(
     let held = job_column(&scratch, "held_for").await.unwrap_or_default();
 
     // The item's lease is renewed while the job holds, as the pass does on its clock.
-    let renewed = agency_jobs::job_leases::pass(scratch.db(), &vars).await.unwrap();
+    let renewed = agency_jobs::job_leases::pass(scratch.db(), &vars, std::path::Path::new("/nonexistent"))
+      .await
+      .unwrap();
 
     assert_eq!(renewed, vec![(7, agency_jobs::job_leases::Kept::Renewed)]);
     assert!(

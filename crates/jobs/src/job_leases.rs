@@ -6,11 +6,14 @@
 //! close has it renewed the same way until the service holds it no more — the close moved the item to done, or
 //! the lease was given back — and is never leased again; an item still leased at the pass after the one that
 //! first found its job ended is told once for that lease to its orderer, unless its commit waits for its
-//! repository's batch deployment (docs/agent-control.md, 「An item's change is told to its orderer」). A running
-//! job's lease holds fixed what its launch read of the item, and an ended job's holds nothing fixed
-//! (docs/repositories.md, 「An agent an item names」). A deployment that names no job service keeps nothing.
+//! repository's batch deployment (docs/agent-control.md, 「An item's change is told to its orderer」). Where the
+//! run that carried that commit ended without going live, the lease is given back, so a free seat asks for the
+//! item again. A running job's lease holds fixed what its launch read of the item, and an ended job's holds
+//! nothing fixed (docs/repositories.md, 「An agent an item names」). A deployment that names no job service keeps
+//! nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use policy::job_leases::JOB_LEASES;
 use policy::job_review::Pipeline;
@@ -19,9 +22,12 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use store::{all, run};
 
+use crate::item_states::deploy_failed;
+use crate::job_end::{REASON_DEPLOY_FAILED, WAIT_REASON_LABEL};
 use crate::job_notices;
 use crate::watches::queue_idle::merged_awaiting_deploy;
 use agency_server::Refusal;
+use agency_server::deployed::local_checkouts;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::queue::orderer::{JobService, Orderer};
@@ -140,16 +146,20 @@ pub enum Kept {
   Taken(i64),
   /// An ended job's lease the service holds no more: the item's close ended it, or it was given back.
   Closed,
+  /// An ended job's lease given back, the run that carried its item's commit having ended without going live.
+  Returned,
   /// Neither: the item is another holder's or no longer open, or the job service could not be asked; why.
   Left(String),
 }
 
 /// One pass over the running jobs, each one's lease renewed or taken again, and the ended jobs whose lease
-/// stands for the item's close, each one's renewed or let go once the service holds it no more. Answers each
-/// job with what was done; nothing where the deployment names no job service.
+/// stands for the item's close, each one's renewed, given back where its commit's run failed, or let go once the
+/// service holds it no more. Deploy records are read under `home`. Answers each job with what was done; nothing
+/// where the deployment names no job service.
 pub async fn pass(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
+  home: &Path,
 ) -> Result<Vec<(i64, Kept)>, Refusal> {
   let Some(jobs) = JobService::of(vars) else {
     return Ok(vec![]);
@@ -173,6 +183,7 @@ pub async fn pass(
   let mut running = BTreeSet::new();
   let mut ended = BTreeSet::new();
   let mut unclosed = BTreeSet::new();
+  let mut checkouts = None;
 
   for row in rows {
     let (Ok(id), Ok(item), Ok(lease), Ok(holder), Ok(worker), Ok(state)) = (
@@ -192,27 +203,51 @@ pub async fn pass(
     }
 
     if state == "ended" {
-      // An ended job runs on nothing its item's next launch could change.
-      let done = match service.renew(lease, &Value::Null).await {
-        Ok(true) => {
-          tells.unclosed(id, item, lease).await;
-          Kept::Renewed
+      let done = if tells.deploy_failed(item, &mut checkouts, home).await {
+        match service.give_back(lease).await {
+          Ok(()) => {
+            run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
+            println!(
+              "job {id}: the deployment of item #{item}'s commit failed, its lease {lease} given back"
+            );
+
+            // Written once the lease has ended, which holds nothing of the item any more.
+            let reason = [(WAIT_REASON_LABEL, Some(REASON_DEPLOY_FAILED))];
+
+            if let Err(why) = jobs.merge_labels(&[item], &reason).await {
+              eprintln!("job {id}: its item #{item} was not told why it waits: {why}");
+            }
+
+            Kept::Returned
+          }
+          Err(why) => {
+            eprintln!("job {id}: the lease {lease} on item #{item} was not given back: {why}");
+            Kept::Left(why)
+          }
         }
-        Ok(false) => {
-          run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
-          println!("job {id}: the lease {lease} on item #{item} has ended with the item's close");
-          Kept::Closed
-        }
-        Err(why) => {
-          eprintln!(
-            "job {id}: the lease {lease} on item #{item}, kept for its close, was not renewed: {why}"
-          );
-          Kept::Left(why)
+      } else {
+        // An ended job runs on nothing its item's next launch could change.
+        match service.renew(lease, &Value::Null).await {
+          Ok(true) => {
+            tells.unclosed(id, item, lease).await;
+            Kept::Renewed
+          }
+          Ok(false) => {
+            run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
+            println!("job {id}: the lease {lease} on item #{item} has ended with the item's close");
+            Kept::Closed
+          }
+          Err(why) => {
+            eprintln!(
+              "job {id}: the lease {lease} on item #{item}, kept for its close, was not renewed: {why}"
+            );
+            Kept::Left(why)
+          }
         }
       };
 
       // A lease that ended lets its close mark go with this pass; one not read keeps its item owed as it stood.
-      if done != Kept::Closed {
+      if !matches!(done, Kept::Closed | Kept::Returned) {
         ended.insert(id);
         unclosed.insert(item);
       }
@@ -304,6 +339,21 @@ impl Service<'_> {
     match answer.status() {
       status if status.is_success() => Ok(true),
       StatusCode::GONE | StatusCode::NOT_FOUND => Ok(false),
+      status => Err(format!("the job service answered {status}")),
+    }
+  }
+
+  // The lease given back, so its item is open again; one already gone is no failure.
+  async fn give_back(&self, lease: i64) -> Result<(), String> {
+    let answer = self
+      .jobs
+      .send(self.jobs.request(reqwest::Method::DELETE, &format!("/leases/{lease}")))
+      .await
+      .map_err(|why| why.to_string())?;
+
+    match answer.status() {
+      status if status.is_success() => Ok(()),
+      StatusCode::GONE | StatusCode::NOT_FOUND => Ok(()),
       status => Err(format!("the job service answered {status}")),
     }
   }
@@ -423,6 +473,33 @@ impl Tells<'_> {
         println!("job {job}: its item moved to {state} under it, owed to its orderer");
       }
       Err(why) => eprintln!("job {job}: its item's move was not owed: {why}"),
+    }
+  }
+
+  // Whether the item still stands leased behind a deployment that failed. The checkouts are read once a pass, at
+  // the first item whose commit waits; an item that cannot be read keeps its lease.
+  async fn deploy_failed(
+    &self,
+    item: i64,
+    checkouts: &mut Option<BTreeMap<String, PathBuf>>,
+    home: &Path,
+  ) -> bool {
+    let read = match self.service.item(item).await {
+      Ok(Some(read)) if read["state"] == "leased" && merged_awaiting_deploy(&read) => read,
+      Ok(_) => return false,
+      Err(why) => {
+        eprintln!("jobs' leases: item #{item} was not read for its deployment: {why}");
+        return false;
+      }
+    };
+
+    if checkouts.is_none() {
+      *checkouts = Some(local_checkouts(self.db).await);
+    }
+
+    match checkouts {
+      Some(checkouts) => deploy_failed(checkouts, home, &read).await,
+      None => false,
     }
   }
 

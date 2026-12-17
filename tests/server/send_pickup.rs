@@ -1670,7 +1670,9 @@ async fn every_pass(ground: &Ground) {
   reap_dead(ground).await;
   reap_stale(ground).await.unwrap();
   agency_server::run_sweep::pass(ground, &agency_jobs::Pipeline).await.unwrap();
-  agency_jobs::job_leases::pass(&ground.db, ground.vars()).await.unwrap();
+  agency_jobs::job_leases::pass(&ground.db, ground.vars(), &ground.roots.home)
+    .await
+    .unwrap();
   dispatch::reclaim_bound(&ground.db, &ground.events, &running).await.unwrap();
 }
 

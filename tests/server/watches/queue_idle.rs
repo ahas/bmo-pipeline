@@ -1222,7 +1222,9 @@ async fn an_item_naming_an_agent_or_a_role_no_launch_takes_is_told_once_and_at_o
   scratch
     .run(r#"UPDATE "role_agents" SET "enabled" = 0 WHERE "name" = $1"#, vec![names(1).into()])
     .await;
-  agents_changed(db, &agency_server::peers::node::NoNodeService, &vars).await;
+  let home = std::path::Path::new("/nonexistent");
+
+  agents_changed(db, &agency_server::peers::node::NoNodeService, &vars, home).await;
 
   assert_eq!(refused(&peers)[2], ("item-agent-refused:144".to_owned(), json!(-1440)));
 }
@@ -1427,4 +1429,49 @@ fn a_seat_holding_a_resting_job_keeps_its_reason_with_that_job_and_never_reads_i
     "{}",
     reason.reason
   );
+}
+
+#[tokio::test]
+async fn an_open_item_waiting_to_go_live_is_offered_only_once_the_run_carrying_its_commit_failed() {
+  use agency_jobs::watches::queue_idle::open_items;
+  use agency_server::queue::orderer::JobService;
+
+  use crate::support::git::{at, web_checkout};
+  use crate::support::peers::{item, stand};
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+  let service = JobService::of(&vars).unwrap();
+  let home = std::path::Path::new("/nonexistent");
+  let offered = async || -> Vec<i64> {
+    open_items(&service, db, home).await.unwrap().iter().map(|open| open.id).collect()
+  };
+
+  repository(db, "web", &at(place.path()), &[]).await;
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    for (id, commit) in [(150, &first), (151, &second)] {
+      let waits =
+        json!({ "closeRecord": [{ "repository": "web", "phase": "waiting-batch", "commit": commit }] });
+
+      held.items.insert(id, item(id, "open", waits));
+    }
+  }
+
+  assert!(offered().await.is_empty(), "both wait for their deployment");
+
+  // The run was made at the first commit, so it carried that one alone.
+  std::fs::write(
+    root.path().join("deploy-progress.json"),
+    json!({ "unit": "bmo-deploy-3", "commit": first, "refused": false, "ending": { "outcome": "failed" } })
+      .to_string(),
+  )
+  .unwrap();
+  assert_eq!(offered().await, [150]);
 }

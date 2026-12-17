@@ -47,7 +47,7 @@ pub async fn take_up(ground: &Arc<Ground>, front: &Front) {
 
   // A running job keeps its item's lease, whatever the harness that took it does; the same pass runs on its own
   // clock.
-  if let Err(why) = job_leases::pass(&ground.db, ground.vars()).await {
+  if let Err(why) = job_leases::pass(&ground.db, ground.vars(), &ground.roots.home).await {
     eprintln!("agency: the running jobs' leases: {}", why.detail);
   }
 }
@@ -80,7 +80,10 @@ pub fn keep(ground: &Arc<Ground>, front: &Arc<Front>) {
   let minute = beat(QUEUE_IDLE.check_seconds);
 
   on!("running jobs' leases", leases, leases, [ground], {
-    job_leases::pass(&ground.db, ground.vars()).await.map(drop).map_err(|why| why.detail)
+    job_leases::pass(&ground.db, ground.vars(), &ground.roots.home)
+      .await
+      .map(drop)
+      .map_err(|why| why.detail)
   });
 
   // A review waiting on its close send, or on a stage that works on the live system, is read again at the resting

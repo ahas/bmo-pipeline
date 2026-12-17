@@ -23,3 +23,20 @@ pub fn git(args: &[&str]) -> String {
 pub fn at(path: &Path) -> String {
   path.to_string_lossy().into_owned()
 }
+
+/// A checkout of `web` holding two commits, its testbed declaration naming `root` as its deploy root.
+pub fn web_checkout(path: &Path, root: &Path) -> (String, String) {
+  git(&["init", "-q", "-b", "main", &at(path)]);
+  git(&["-C", &at(path), "commit", "-q", "--allow-empty", "-m", "the first"]);
+
+  let first = git(&["-C", &at(path), "rev-parse", "HEAD"]);
+
+  git(&["-C", &at(path), "commit", "-q", "--allow-empty", "-m", "the second"]);
+  std::fs::write(
+    path.join("testbed.toml"),
+    format!("name = \"web\"\n\n[deploy]\nroot = \"{}\"\n", at(root)),
+  )
+  .unwrap();
+
+  (first, git(&["-C", &at(path), "rev-parse", "HEAD"]))
+}

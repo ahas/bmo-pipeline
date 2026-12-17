@@ -252,7 +252,10 @@ async fn an_ended_job_keeps_its_lease_through_the_close_and_its_item_never_passe
   }
 
   // The lease pass keeps renewing it while the requester has not closed the item.
-  assert_eq!(pass(scratch.db(), &vars).await.unwrap(), [(906369, Kept::Renewed)]);
+  assert_eq!(
+    pass(scratch.db(), &vars, std::path::Path::new("/nonexistent")).await.unwrap(),
+    [(906369, Kept::Renewed)]
+  );
 
   // The requester's close: the item moved to done on the lease that stands, which ends the lease.
   let closed = reqwest::Client::new()
@@ -265,8 +268,11 @@ async fn an_ended_job_keeps_its_lease_through_the_close_and_its_item_never_passe
   assert_eq!(closed.status(), StatusCode::OK, "the close found its item still leased");
 
   // The next pass finds the lease ended with the close, lets it go and takes no new one.
-  assert_eq!(pass(scratch.db(), &vars).await.unwrap(), [(906369, Kept::Closed)]);
-  assert_eq!(pass(scratch.db(), &vars).await.unwrap(), []);
+  assert_eq!(
+    pass(scratch.db(), &vars, std::path::Path::new("/nonexistent")).await.unwrap(),
+    [(906369, Kept::Closed)]
+  );
+  assert_eq!(pass(scratch.db(), &vars, std::path::Path::new("/nonexistent")).await.unwrap(), []);
 
   let heard = heard.lock().unwrap();
 
@@ -472,7 +478,12 @@ async fn a_test_ground_reaches_no_peer_even_one_it_names() {
   .into();
 
   delivered_with(scratch.db(), &vars, &NoBrain, &member(Some("The work is done."), None)).await;
-  assert!(agency_jobs::job_leases::pass(scratch.db(), &vars).await.unwrap().is_empty());
+  assert!(
+    agency_jobs::job_leases::pass(scratch.db(), &vars, std::path::Path::new("/nonexistent"))
+      .await
+      .unwrap()
+      .is_empty()
+  );
   let house = tempfile::TempDir::new().unwrap();
   let own = crate::support::grounds::front_on(scratch.db(), house.path());
 

@@ -189,6 +189,8 @@ pub struct Standing {
   pub jobs_read: bool,
   /// The repository whose deployment run carries one of the item's waiting commits, where one is under way.
   pub deploying: Option<String>,
+  /// Whether a run that carried one of the item's waiting commits ended without going live.
+  pub deploy_failed: bool,
   /// What the item waits on, read of its two labels and of the things the one it named each are: null where it
   /// waits on nothing.
   pub wait: Value,
@@ -212,6 +214,7 @@ impl Default for Standing {
       job: None,
       jobs_read: true,
       deploying: None,
+      deploy_failed: false,
       wait: Value::Null,
       wait_reason: None,
       waiting: None,
@@ -347,9 +350,13 @@ fn judge(
     };
   }
 
+  // A failed run the commit still waits behind, no later run carrying it.
+  let failed = standing.deploying.is_none() && standing.deploy_failed;
+
   // A hold made only until the item's own change goes live says no place of its own: that hold ends with the
-  // deployment, and where the change stands is the true word (docs/api.md, 「item states」).
-  if state == "held" && !held_until_live(member, &closes::of(member)) {
+  // deployment, and where the change stands is the true word (docs/api.md, 「item states」). A deployment that
+  // failed ends no hold.
+  if state == "held" && (failed || !held_until_live(member, &closes::of(member))) {
     // A hold made while a job of the item still goes is `stopping`, and one made with nothing going is `held`.
     if !standing.jobs_read {
       return (row(item, UNREAD), None);
@@ -391,7 +398,9 @@ fn judge(
     return (closing, None);
   }
 
-  if let Some(close) = record.iter().find(|close| close.waiting().is_some()) {
+  if let Some(close) = record.iter().find(|close| close.waiting().is_some())
+    && !failed
+  {
     let code = match &standing.deploying {
       Some(_) => DEPLOYING,
       None => AWAITING_DEPLOY,
@@ -409,7 +418,12 @@ fn judge(
     return (row(item, UNREAD), None);
   }
 
-  (job_of(item, standing), None)
+  let mut answer = job_of(item, standing);
+
+  // A commit whose run failed is still not live.
+  answer["waitingCommits"] = json!(waiting_of(member, &record));
+
+  (answer, None)
 }
 
 /// The job of the item under way, and the queue's waiting where none is: a job held back before a send goes out
@@ -514,12 +528,50 @@ pub async fn carried(
   repository: &str,
   commit: &str,
 ) -> bool {
+  last_run_holds(checkouts, home, repository, commit, |run| matches!(run, Judgement::Running)).await
+}
+
+/// Whether the last deployment run of `repository` ended without going live and carried `commit`, read as
+/// `carried` reads it. A run refused, one with no ending yet and whatever cannot be read all say no.
+pub async fn failed(
+  checkouts: &BTreeMap<String, PathBuf>,
+  home: &Path,
+  repository: &str,
+  commit: &str,
+) -> bool {
+  last_run_holds(checkouts, home, repository, commit, |run| matches!(run, Judgement::Failed(_))).await
+}
+
+/// Whether a run that carried one of `item`'s waiting commits ended without going live.
+pub async fn deploy_failed(checkouts: &BTreeMap<String, PathBuf>, home: &Path, item: &Value) -> bool {
+  for close in closes::of(item) {
+    let Some(commit) = close.waiting() else { continue };
+    let Some(repository) = repository_of(&close, item) else { continue };
+    let repository = closes::canonical_repository(checkouts, &repository);
+
+    if failed(checkouts, home, &repository, commit).await {
+      return true;
+    }
+  }
+
+  false
+}
+
+/// Whether the run `repository`'s progress record tells of is judged as `judgement` asks and was made at `commit`
+/// or a commit holding it.
+async fn last_run_holds(
+  checkouts: &BTreeMap<String, PathBuf>,
+  home: &Path,
+  repository: &str,
+  commit: &str,
+  judgement: fn(&Judgement) -> bool,
+) -> bool {
   let Some(checkout) = checkouts.get(repository) else { return false };
   let Some(record) = deploy_root(checkout, home).and_then(|root| read_json(&root.join(PROGRESS))) else {
     return false;
   };
 
-  if !matches!(judged(&record, repository, false), Judgement::Running) {
+  if !judgement(&judged(&record, repository, false)) {
     return false;
   }
 
@@ -649,6 +701,10 @@ async fn standing(
     }
     None => None,
   };
+  let deploy_failed = match member {
+    Some(member) => deploy_failed(page.checkouts, &ground.roots.home, member).await,
+    None => false,
+  };
   let wait = match member {
     Some(member) => wait_of(&ground.db, page, item, member).await,
     None => Value::Null,
@@ -668,6 +724,7 @@ async fn standing(
     job: job.cloned(),
     jobs_read,
     deploying,
+    deploy_failed,
     wait,
     wait_reason,
     waiting,

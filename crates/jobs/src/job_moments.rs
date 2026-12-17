@@ -58,8 +58,9 @@ pub fn wire(ground: &Arc<Ground>) {
 
     async move {
       if let Some(ground) = kept.upgrade() {
-        crate::watches::queue_idle::agents_changed(&ground.db, ground.peers.node.as_ref(), ground.vars())
-          .await;
+        let (node, home) = (ground.peers.node.as_ref(), &ground.roots.home);
+
+        crate::watches::queue_idle::agents_changed(&ground.db, node, ground.vars(), home).await;
       }
     }
   });
