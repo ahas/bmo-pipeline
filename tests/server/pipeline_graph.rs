@@ -638,7 +638,7 @@ fn a_node_naming_its_agent_wrongly_is_refused() {
   }
 }
 
-// The investigation, the implementation and a review of each part taking sends, and the verification: the review
+// The investigation, the implementation and a review of each part taking turns, and the verification: the review
 // goes back to the implementation twice at most, and the verification three times.
 pub(super) fn interleaved() -> Pipeline {
   let mut pipeline = dev().clone();
@@ -671,7 +671,7 @@ fn running(progress: &Progress) -> Vec<(&str, State, usize)> {
 }
 
 #[test]
-fn nodes_that_repeat_in_send_are_laid_out_and_worded_part_by_part() {
+fn nodes_that_repeat_in_turn_are_laid_out_and_worded_part_by_part() {
   let graph = interleaved();
 
   assert_eq!(check(&graph), Ok(()));

@@ -343,7 +343,7 @@ fn a_job_whose_send_goes_out_and_whose_row_names_nothing_waits_on_nothing() {
 }
 
 #[test]
-fn a_send_released_from_the_machine_send_tells_no_wait_of_its_commands() {
+fn a_send_released_from_resting_tells_no_wait_of_its_commands() {
   let run = "job-waits-released";
 
   agency_server::run_waits::read_calls(

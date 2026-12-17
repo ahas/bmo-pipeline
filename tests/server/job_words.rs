@@ -1,8 +1,8 @@
-//! Words for a running job (docs/agent-control.md, 「Words for a running job」): a job's session id, its current
-//! one or an earlier send's, addresses the job while it runs and is refused as ended only once it has ended; a
-//! word said while a send of the job works goes into that send; and a note added to the job's item is kept for
-//! its next send, carried there, and never lost to a send that did not carry it; and a server gives its sessions
-//! numbers past every one the store names, so an id never names two sessions across restarts.
+//! Words for a running job (docs/agent-control.md, 「Words for a running job」): a job's words, said by its id,
+//! are kept while it runs and refused as ended only once it has ended; a word said while a send of the job works
+//! goes into that send; and a note added to the job's item is kept for its next send, carried there, and never
+//! lost to a send that did not carry it; and a server gives its sessions numbers past every one the store names,
+//! so an id never names two sessions across restarts.
 
 use std::future::Future;
 use std::time::Duration;
@@ -81,7 +81,7 @@ async fn a_jobs_words_are_kept_while_it_runs_and_refused_only_once_it_has_ended(
 
   std::fs::create_dir_all(&data).unwrap();
 
-  // Under review between stages: its last send's session is gone, and an earlier stage's session was another.
+  // Under review between stages: its last send's session is gone, with an earlier stage's session recorded.
   job(&scratch, 61, 7, "reviewing", "worker@run:9", Some(0)).await;
   // Running, its send in a session this server never held, as after agency's restart.
   job(&scratch, 66, 11, "running", "worker@run:3", Some(0)).await;
@@ -95,14 +95,14 @@ async fn a_jobs_words_are_kept_while_it_runs_and_refused_only_once_it_has_ended(
   let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
   let port = server.port;
 
-  for path in ["/jobs/61/words", "/jobs/61/words", "/jobs/61/words"] {
-    let (status, said) = post(port, token, path, json!({ "words": "more" })).await;
+  for words in ["more", "and more", "still more"] {
+    let (status, said) = post(port, token, "/jobs/61/words", json!({ "words": words })).await;
 
-    assert_eq!(status, 201, "{path}: {said}");
+    assert_eq!(status, 201, "{words}: {said}");
     assert_eq!(
       (said["said"].clone(), said["jobId"].clone()),
       (json!("kept"), json!(61)),
-      "{path}: {said}"
+      "{words}: {said}"
     );
   }
 
@@ -133,14 +133,12 @@ async fn a_jobs_words_are_kept_while_it_runs_and_refused_only_once_it_has_ended(
 
   assert_eq!(kept.behind("stage 2").matches("more").count(), 4, "{kept:?}");
 
-  // Once the job has ended, its sessions refuse words as ended.
+  // Once the job has ended, its words are refused as ended.
   scratch.run(r#"UPDATE "jobs" SET "state" = 'ended' WHERE "id" = 61"#, vec![]).await;
 
-  for path in ["/jobs/61/words"] {
-    let (status, said) = post(port, token, path, json!({ "words": "more" })).await;
+  let (status, said) = post(port, token, "/jobs/61/words", json!({ "words": "more" })).await;
 
-    assert_eq!((status, said["code"].clone()), (410, json!("run-ended")), "{path}: {said}");
-  }
+  assert_eq!((status, said["code"].clone()), (410, json!("run-ended")), "{said}");
 }
 
 #[tokio::test]

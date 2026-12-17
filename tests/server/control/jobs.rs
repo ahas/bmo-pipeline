@@ -1526,7 +1526,7 @@ async fn a_launch_held_by_a_seat_acts_for_the_seat_s_owner_and_takes_it() {
 
 // The queue's standing, the idle agent's notice and the launch read an agent's room by one rule from the same
 // rows (docs/role-agents.md, 「When an agent is busy」): with no job on it, and with its only job on another
-// checkout standing in the machine's send, all three find it free and the launch goes; with a job at work on
+// checkout standing resting, all three find it free and the launch goes; with a job at work on
 // another checkout it carries the one run an agent carries at once, and all three find it busy, the refusal
 // naming the rule and its limit.
 #[tokio::test(flavor = "multi_thread")]
