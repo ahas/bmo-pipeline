@@ -1,12 +1,12 @@
 //! A send in flight across agency's own restart, picked up again (docs/sessions.md, 「A restart hands the
 //! session over」): a job whose send ended in its program's record after the process that sent it went away
-//! ends with its report rather than stopped, a chat send's end reaches its caller under its own id with its
+//! ends with its report rather than stopped, a chat send's end reaches its caller under its own run with its
 //! run closed, a send its program is still working on is waited on, and one no record names ends failed; a
 //! job's send adopted at start stands as seen, its slot kept while it goes and given back as it ends; a job's
 //! send on a thrown-away session is read from that session's place, which the sweep at start keeps while the
 //! send goes on and which is ended with the send, while a job's send no record names is reaped as before; a
 //! send on a Claude Code pane, which keeps no record of agency's, is read from the place's run, the hooks'
-//! calls and the session's transcript, a job's and a role session's alike; and a job's send sent on
+//! calls and the session's transcript, a job's and a role session's alike; and a job's send put on
 //! a thrown-away session is kept in flight while it goes, whatever run the worker's own place holds, so the
 //! start after its process went away adopts the job from the row its launch wrote; a job's send in a pane
 //! of its own, which no place stands for, keeps its row through every periodic pass while its round goes

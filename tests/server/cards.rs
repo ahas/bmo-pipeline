@@ -928,7 +928,7 @@ async fn held_for(scratch: &Scratch, id: i64) -> Option<String> {
 }
 
 // A send waiting for its card carries the wait as its typed state — what it waits for, the card service, the
-// reason as it changes and the moment it began — on its read and in `send.changed`, its job held with the
+// reason as it changes and the moment it began — on its read and in `session.changed`, its job held with the
 // wait's sentence meanwhile, and the grant clears all three (docs/api.md, 「sessions」).
 #[tokio::test]
 async fn a_send_s_card_wait_is_its_state_and_its_job_s_hold_until_the_grant_clears_it() {
