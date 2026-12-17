@@ -3,7 +3,7 @@
 testbed = 0
 name = "bmo-pipeline"
 # The pipeline is built from agency's crates, so a major change of agency runs this suite as well.
-upstreams = ["agency"]
+upstreams = ["bmo-agency"]
 
 [test]
 languages = ["cargo"]
