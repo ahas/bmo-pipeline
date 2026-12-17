@@ -2174,6 +2174,91 @@ pub async fn forget_said(db: &DatabaseConnection, id: i64) -> Result<(), Refusal
   agency_server::queue::settings::forget(db, &own).await
 }
 
+/// The settings row the heads a job's words named stand under, one per repository, until the close that is handed
+/// them or the job's end (agency's docs/job-review.md, 「The close's send」).
+pub(crate) fn work_heads_key(job: i64) -> String {
+  format!("job_heads:{job}")
+}
+
+async fn work_heads(db: &DatabaseConnection, job: i64) -> BTreeMap<String, String> {
+  match agency_server::queue::settings::get(db, &work_heads_key(job)).await {
+    Ok(kept) => kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
+    Err(why) => {
+      eprintln!("job {job}: the heads its words named were not read: {}", why.detail);
+
+      BTreeMap::new()
+    }
+  }
+}
+
+async fn set_work_heads(
+  db: &DatabaseConnection,
+  job: i64,
+  kept: &BTreeMap<String, String>,
+) -> Result<(), Refused> {
+  let kept = serde_json::to_string(kept).map_err(Refused::failed)?;
+
+  agency_server::queue::settings::set(db, &work_heads_key(job), &kept)
+    .await
+    .map_err(|why| Refused::failed(why.detail))
+}
+
+// The heads a word names kept beside the earlier ones, so a checkout that later leaves a commit behind still owes it.
+async fn keep_work_heads(
+  db: &DatabaseConnection,
+  job: i64,
+  assignment: i64,
+  heads: &BTreeMap<String, String>,
+) -> Result<(), Refused> {
+  let mut kept = work_heads(db, job).await;
+
+  for (repository, checkout) in held_checkouts(db, job, assignment).await {
+    let Some(head) = heads.get(&repository) else { continue };
+
+    if let Some(before) = kept.get(&repository)
+      && !takes_place(&checkout, head, before).await
+    {
+      continue;
+    }
+
+    kept.insert(repository, head.clone());
+  }
+
+  set_work_heads(db, job, &kept).await
+}
+
+// A head with no commit of its own never takes the place of a kept one main lacks; one that rewrote it does.
+async fn takes_place(checkout: &std::path::Path, head: &str, before: &str) -> bool {
+  use crate::watches::deploy_flush::Deployments as _;
+
+  if agency_server::deployed::held_by(checkout, before, head).await == Some(true) {
+    return true;
+  }
+
+  let Ok(main) = deploy_flush::Testbed.main_commit(checkout).await else { return false };
+
+  main_holds(checkout, before, &main).await == Some(true)
+    || main_holds(checkout, head, &main).await == Some(false)
+}
+
+// The close rebases what it is handed, so a kept head the checkout carries into it is let go: main then holds it
+// under another name, and it would be owed a second time.
+async fn let_carried_heads_go(db: &DatabaseConnection, job: i64, assignment: i64) -> Result<(), Refused> {
+  let mut kept = work_heads(db, job).await;
+
+  for (repository, checkout) in held_checkouts(db, job, assignment).await {
+    let (Some(commit), Ok(head)) = (kept.get(&repository), read_head(&checkout).await) else {
+      continue;
+    };
+
+    if agency_server::deployed::held_by(&checkout, commit, &head).await == Some(true) {
+      kept.remove(&repository);
+    }
+  }
+
+  set_work_heads(db, job, &kept).await
+}
+
 // A job's word that the step its send works is done, as `bmo job done` said it: where each checkout the job holds
 // stood, and the checks owed once the change is live.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2288,6 +2373,7 @@ pub async fn say_done(
   }
 
   let heads = held_heads(&ground.db, id, &standing).await;
+  keep_work_heads(&ground.db, id, standing.assignment, &heads).await?;
   let said = SaidDone {
     heads: heads.clone(),
     live_checks,
@@ -3460,6 +3546,8 @@ async fn close_sent<S: agent_session::Sessions + 'static>(
     return Ok(true);
   }
 
+  let_carried_heads_go(&ground.db, id, standing.assignment).await?;
+
   let listed = owed
     .iter()
     .map(|close| {
@@ -3724,27 +3812,35 @@ pub async fn pass_unheld_checks(ground: Arc<Ground>, sessions: Option<Arc<JobSes
 }
 
 // Where the job's change still stands outside the main branch of the repository it belongs to: each checkout it
-// holds whose head that main does not hold, by the name its close writes its record under. A git reading that
-// cannot be made holds no work back: the close is not owed, and a close the worker asks for is answered by the
-// job service's own refusal.
+// holds whose head that main does not hold, by the name its close writes its record under. A commit a word named
+// that main lacks and the head has left is owed in the head's place, the checkout fast-forwarded to it where it can
+// be. A git reading that cannot be made holds no work back: the close is not owed, and a close the worker asks for
+// is answered by the job service's own refusal.
 async fn unmerged(db: &DatabaseConnection, job: i64, assignment: i64) -> Vec<closes::Close> {
   use crate::watches::deploy_flush::Deployments as _;
 
+  let kept = work_heads(db, job).await;
   let mut owed = Vec::new();
 
   for (repository, checkout) in held_checkouts(db, job, assignment).await {
-    let Ok(head) = read_head(&checkout).await else { continue };
+    let Ok(mut head) = read_head(&checkout).await else { continue };
     let Ok(main) = deploy_flush::Testbed.main_commit(&checkout).await else { continue };
 
-    let mut held = agency_server::deployed::held_by(&checkout, &head, &main).await;
+    if let Some(left) = kept.get(&repository)
+      && agency_server::deployed::held_by(&checkout, left, &head).await == Some(false)
+      && main_holds(&checkout, left, &main).await == Some(false)
+    {
+      match brought_forward(&checkout, left).await {
+        Ok(()) => println!("job {job}: {repository} had left {left}, and was fast-forwarded to it"),
+        Err(why) => eprintln!(
+          "job {job}: {repository} stands at {head} without {left}, which its main lacks and is still owed: {why}"
+        ),
+      }
 
-    // A main another merge moved on may not stand in the checkout yet, so it is fetched before the head is owed.
-    if held.is_none() {
-      deploy_flush::fetch_main(&checkout).await;
-      held = agency_server::deployed::held_by(&checkout, &head, &main).await;
+      head.clone_from(left);
     }
 
-    if held == Some(true) {
+    if main_holds(&checkout, &head, &main).await == Some(true) {
       continue;
     }
 
@@ -3756,6 +3852,40 @@ async fn unmerged(db: &DatabaseConnection, job: i64, assignment: i64) -> Vec<clo
   }
 
   owed
+}
+
+// Whether the remote's main, standing at `main`, holds `commit`; none where git cannot tell. A main another merge
+// moved on may not stand in the checkout yet, so it is fetched before the commit counts as outside it.
+async fn main_holds(checkout: &std::path::Path, commit: &str, main: &str) -> Option<bool> {
+  let held = agency_server::deployed::held_by(checkout, commit, main).await;
+
+  if held.is_some() {
+    return held;
+  }
+
+  deploy_flush::fetch_main(checkout).await;
+  agency_server::deployed::held_by(checkout, commit, main).await
+}
+
+// The checkout fast-forwarded to `commit`, where it holds no file outside a commit and its head stands behind it.
+async fn brought_forward(checkout: &std::path::Path, commit: &str) -> Result<(), String> {
+  if !open_files(checkout).await?.is_empty() {
+    return Err("it holds files outside a commit".to_owned());
+  }
+
+  let output = tokio::process::Command::new("git")
+    .args(["merge", "--ff-only", "--quiet", commit])
+    .current_dir(checkout)
+    .stdin(std::process::Stdio::null())
+    .output()
+    .await
+    .map_err(|why| format!("git did not run: {why}"))?;
+
+  if !output.status.success() {
+    return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+  }
+
+  Ok(())
 }
 
 // The checkouts the job holds, each with the repository name its close writes under: the name its testbed
