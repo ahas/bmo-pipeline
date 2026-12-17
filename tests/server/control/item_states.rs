@@ -152,6 +152,37 @@ async fn one_read_joins_the_item_and_its_job() {
   assert_eq!(rows[4]["state"], "unread");
 }
 
+// A close record written before the repository took its `bmo-` name is answered under the declared name its
+// checkout gives, so a console chip names one repository however its entry was written (docs/api.md,
+// 「item states」).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_close_record_is_answered_under_the_declared_name() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  repository(scratch.db(), "bmo-agency", "/checkouts/bmo-agency", &[]).await;
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(2, held_item(2, "leased", &[("agency", "waiting-batch")]));
+  }
+
+  let answer = item_states::read(&ground, &[2]).await;
+  let rows = answer["items"].as_array().expect("the item is answered");
+
+  assert_eq!(rows[0]["state"], "awaiting-deploy", "no run of the checkout carries the commit");
+  assert_eq!(
+    rows[0]["repository"], "bmo-agency",
+    "the entry written under the old name is answered as the checkout names the repository"
+  );
+  assert_eq!(
+    rows[0]["waitingCommits"],
+    json!([{ "repository": "bmo-agency", "commit": "2-agency" }]),
+    "the waiting commit is named under the declared name too"
+  );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_carried_by_another_is_answered_once_its_carrier_has_ended() {
   let scratch = Scratch::new().await;

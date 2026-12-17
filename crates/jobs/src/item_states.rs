@@ -545,6 +545,12 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
   );
   let carried = carried_items(service.as_ref(), &held).await;
   let checkouts = local_checkouts(&ground.db).await;
+  // A record written under the name before a repository took its `bmo-` one is judged under the name its
+  // checkout gives, so the rows name and the deployment lookups reach one repository under one name.
+  let held: BTreeMap<i64, Value> = held
+    .into_iter()
+    .map(|(id, item)| (id, closes::canonical_item(&item, &checkouts)))
+    .collect();
   let jobs_read = under_way.is_some();
   let jobs = under_way.unwrap_or_default();
   let named = named_items(service.as_ref(), &held).await;

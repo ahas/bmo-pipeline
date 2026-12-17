@@ -6,6 +6,9 @@
 //! deployment puts a commit live, the entry that waited is taken back here, and where a job ends, the permission
 //! it did not use.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use serde_json::{Value, json};
 
 use agency_server::queue::orderer::JobService;
@@ -71,13 +74,61 @@ pub fn of(item: &Value) -> Vec<Close> {
     .collect()
 }
 
-/// The entry of `closes` that `repository`'s close is: the entry naming it, or — where the record names no
-/// repository at all — its one unnamed entry, which is a close of a change in one repository that named none.
+/// What a repository's name may begin with and be named without.
+const NAME_PREFIX: &str = "bmo-";
+
+/// Whether two repository names are one repository: the same once their ends are trimmed and a leading `bmo-`
+/// is taken off each. A record written before a repository took its `bmo-` name and one written after name the
+/// same repository.
+pub fn same_name(declared: &str, asked: &str) -> bool {
+  bare(declared) == bare(asked)
+}
+
+// A name with its ends trimmed and a leading `bmo-` taken off.
+fn bare(name: &str) -> String {
+  let name = name.trim();
+  name.strip_prefix(NAME_PREFIX).unwrap_or(name).to_owned()
+}
+
+/// The name `checkouts` holds for the repository `name` names, where one of its keys is that repository;
+/// `name` as it stands where none is, so a repository with no checkout here keeps the name its record gave.
+pub fn canonical_repository(checkouts: &BTreeMap<String, PathBuf>, name: &str) -> String {
+  checkouts
+    .keys()
+    .find(|held| same_name(held, name))
+    .cloned()
+    .unwrap_or_else(|| name.to_owned())
+}
+
+/// The item with every named entry of its record of closes answering for the repository `checkouts` name it: a
+/// record written under the name before the `bmo-` prefix reads as one written under the declared name, so every
+/// reader reaches one repository under one name. An item carrying no record is answered as it stands.
+pub fn canonical_item(item: &Value, checkouts: &BTreeMap<String, PathBuf>) -> Value {
+  let mut item = item.clone();
+
+  if let Some(entries) = item["closeRecord"].as_array_mut() {
+    for entry in entries {
+      if let Some(repository) = entry["repository"].as_str() {
+        let named = canonical_repository(checkouts, repository);
+
+        if named != repository {
+          entry["repository"] = Value::String(named);
+        }
+      }
+    }
+  }
+
+  item
+}
+
+/// The entry of `closes` that `repository`'s close is: the entry naming it, under either of its two names, or —
+/// where the record names no repository at all — its one unnamed entry, which is a close of a change in one
+/// repository that named none.
 pub fn entry<'a>(closes: &'a [Close], repository: &str) -> Option<&'a Close> {
   let named = closes.iter().any(|close| close.repository.is_some());
 
   closes.iter().find(|close| match &close.repository {
-    Some(held) => held == repository,
+    Some(held) => same_name(held, repository),
     None => !named,
   })
 }

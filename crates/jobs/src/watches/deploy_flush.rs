@@ -139,8 +139,11 @@ async fn waiting(items: Vec<Value>, checkouts: &BTreeMap<String, PathBuf>, home:
     for close in closes::of(&item) {
       let Some(commit) = close.waiting() else { continue };
       let Some(repository) = repository_of(&close, &item) else { continue };
+      // The checkout is looked up and the waits are bundled under the name the machine holds the repository
+      // by; the entry is taken back under the name the record itself kept, so the move reaches that entry.
+      let named = closes::canonical_repository(checkouts, &repository);
 
-      if let Some(checkout) = checkouts.get(&repository)
+      if let Some(checkout) = checkouts.get(&named)
         && live(checkout, commit, home).await == Some(true)
       {
         lived_of.push(close.repository.clone());
@@ -154,7 +157,7 @@ async fn waiting(items: Vec<Value>, checkouts: &BTreeMap<String, PathBuf>, home:
       }
 
       waited = true;
-      let waits = waiting.entry(repository).or_default();
+      let waits = waiting.entry(named).or_default();
 
       if !waits.iter().any(|wait| wait.item["id"] == item["id"] && wait.commit == commit) {
         waits.push(Wait {

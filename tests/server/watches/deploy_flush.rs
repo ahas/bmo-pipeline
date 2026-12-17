@@ -767,3 +767,67 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
     "the repository behind it is reached once the failed one is live"
   );
 }
+
+// A close record written under the name before the repository took its `bmo-` one is flushed in the checkout
+// held under the declared name: the waiting commit is offered there, the entry whose commit stands live is
+// taken back under the name the record itself kept, and a commit waiting too long is told under the declared
+// name.
+#[tokio::test]
+async fn a_record_written_under_the_old_name_is_flushed_and_told_under_the_declared_one() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = named_checkout(place.path(), root.path(), "bmo-web");
+  let checkouts: BTreeMap<String, PathBuf> = [("bmo-web".to_owned(), place.path().to_path_buf())].into();
+  let deployments = StandIn {
+    mains: [(place.path().to_path_buf(), second.clone())].into(),
+    ..StandIn::default()
+  };
+  let home = Path::new("/nonexistent");
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
+  settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(81, waiting(81, "web", &first));
+    held.items.insert(82, waiting(82, "web", "aaaa1111"));
+  }
+
+  flush(db, &vars, &checkouts, home, T0 + interval(), minutes(), &deployments)
+    .await
+    .unwrap();
+
+  assert_eq!(
+    deployments.started(),
+    [(
+      place.path().to_path_buf(),
+      second.clone(),
+      "Hourly flush of the deploy queue, carrying Job#82".to_owned()
+    )],
+    "the checkout is reached under the declared name, and the live entry holds nothing back"
+  );
+
+  let stood = peers.lock().unwrap().items[&81]["closeRecord"].clone();
+
+  assert_eq!(stood, json!([]), "the entry written under the old name is taken back: {stood}");
+
+  // The commit that is not live keeps waiting: told once its bound has passed, and told under the declared
+  // name the checkout gives.
+  let mut at = T0 + interval();
+
+  while at < T0 + interval() + JOB_NOTICES.deploy_stale_minutes * MINUTE {
+    at += interval();
+    flush(db, &vars, &checkouts, home, at, minutes(), &deployments).await.unwrap();
+  }
+
+  let told = told_of(&peers, "deploy-stale:bmo-web");
+
+  assert_eq!(told.len(), 1, "{told:#?}");
+  assert_eq!(told[0]["events"], json!(["deploy-stale:#82"]));
+  assert!(order(&told[0]).contains("bmo-web"), "{}", order(&told[0]));
+  assert!(told_of(&peers, "deploy-stale:web").is_empty(), "the old name tells nothing");
+}

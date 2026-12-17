@@ -128,12 +128,24 @@ fn a_progress_record_is_judged_by_its_outcome_and_a_journal_line_by_its_event() 
 
   assert_eq!(cut.outcome, JOB_NOTICES.deploy_cut_off);
 
+  let Judgement::Failed(renamed) =
+    judged(&record("u", "abc", json!({ "outcome": "failed" })), "bmo-web", true)
+  else {
+    panic!("a run that ended failed is judged failed");
+  };
+
+  assert_eq!(
+    renamed.repository, "bmo-web",
+    "the failure names the repository as the root gives it, not as its record wrote"
+  );
+
   let line = r#"event: deploy-failed {"repository":"web","commit":"abc","detail":{"commit":"abc","stage":"restart","reason":"no answer","rolled_back":true,"journal":"j"}}"#;
   let (name, payload) = event_line(line).unwrap();
   let told = from_event(&payload, "u", "fallback");
 
   assert_eq!(name, "deploy-failed");
   assert_eq!((told.outcome.as_str(), told.stage.as_deref()), ("rolled-back", Some("restart")));
+  assert_eq!(told.repository, "fallback", "and a journal-told failure names it the same way");
   assert_eq!(event_line("deploying abc: a subject"), None);
 }
 
@@ -226,6 +238,56 @@ async fn a_failed_deployment_is_told_once_to_each_room_of_the_items_it_carries()
   );
   assert!(!said.contains("#73"), "an item of another repository: {said}");
   assert!(!said.contains("#75"), "an item waiting on another repository alone: {said}");
+}
+
+// A run whose progress record still names the repository by its old name is told under the name the root's
+// declaration gives, and carries the items whose close entries stand under that old name.
+#[tokio::test]
+async fn a_root_under_its_declared_name_carries_the_items_whose_closes_stand_under_the_old_one() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let (handed, head) = checkout(place.path());
+  let roots = [Root {
+    path: place.path().to_path_buf(),
+    checkout: place.path().to_path_buf(),
+    repository: "bmo-web".to_owned(),
+  }];
+  let units = StandIn::default();
+
+  peers.lock().unwrap().items.insert(
+    71,
+    item(
+      71,
+      "leased",
+      json!({
+        "scope": "-700",
+        "closeRecord": [{ "repository": "web", "phase": "waiting-batch", "commit": handed }],
+      }),
+    ),
+  );
+
+  settings::set(db, STATE_KEY, "{}").await.unwrap();
+  write(
+    place.path(),
+    &record("bmo-deploy-4", &head, json!({ "outcome": "failed", "why": "the gate failed" })),
+  );
+  watched(db, &vars, &NoBrain, &roots, &units).await.unwrap();
+
+  let told = told_as(&peers, "deploy-failed:");
+
+  assert_eq!(told.len(), 1, "{told:#?}");
+  assert_eq!(
+    told[0]["events"],
+    json!(["deploy-failed:#71"]),
+    "the entry written under the old name is carried by the declared root"
+  );
+  assert_eq!(
+    order(&told[0]),
+    format!("bmo-web {} failed at check: the gate failed; carries Job#71", &head[..12]),
+    "the failure is told under the declared name, not the one the record wrote"
+  );
 }
 
 // The instructions told so far whose kind opens on `kind`.

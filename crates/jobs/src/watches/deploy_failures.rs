@@ -150,11 +150,12 @@ fn text(value: &Value) -> Option<String> {
 /// What a progress record says of its run, `gone` whether its unit has ended where no outcome is written yet: a run
 /// refused broke nothing, whatever its outcome; one that ended `live` went live; one that ended `failed`,
 /// `rolled-back` or `stopped` failed, in the last stage it entered; and one whose unit ended with no outcome
-/// written was cut off.
+/// written was cut off. A failure names the repository as `repository` gives it — the root's declared name —
+/// whatever name the record itself wrote.
 pub fn judged(record: &Value, repository: &str, gone: bool) -> Judgement {
   let ending = &record["ending"];
   let failure = |outcome: String, reason: Option<String>| Failure {
-    repository: text(&record["repository"]).unwrap_or_else(|| repository.to_owned()),
+    repository: repository.to_owned(),
     commit: text(&record["commit"]).unwrap_or_default(),
     unit: text(&record["unit"]).unwrap_or_default(),
     outcome,
@@ -185,12 +186,13 @@ pub fn judged(record: &Value, repository: &str, gone: bool) -> Judgement {
   Judgement::Failed(failure(outcome, text(&ending["why"])))
 }
 
-/// The failure a `deploy-failed` event's payload tells, for a run whose record was written over.
+/// The failure a `deploy-failed` event's payload tells, for a run whose record was written over. It names the
+/// repository as `repository` gives it — the root's declared name — whatever name the payload wrote.
 pub fn from_event(payload: &Value, unit: &str, repository: &str) -> Failure {
   let detail = &payload["detail"];
 
   Failure {
-    repository: text(&payload["repository"]).unwrap_or_else(|| repository.to_owned()),
+    repository: repository.to_owned(),
     commit: text(&detail["commit"]).or_else(|| text(&payload["commit"])).unwrap_or_default(),
     unit: unit.to_owned(),
     outcome: if detail["rolled_back"] == true { "rolled-back" } else { "failed" }.to_owned(),
@@ -328,7 +330,8 @@ async fn tell(
 }
 
 /// A run's start or its end live owed to the orderers of the items it carries, one instruction a room, the owner's
-/// private room where it carries none or the job service does not answer; `live` says which. A run ended live whose
+/// private room where it carries none or the job service does not answer; `live` says which. The repository is told
+/// as the root's declaration names it, whatever name the record wrote. A run ended live whose
 /// record names the live commit as `containedIn` is told as having laid nothing down. A run whose record names no
 /// commit tells nothing.
 async fn tell_moved(
@@ -346,7 +349,7 @@ async fn tell_moved(
     return Ok(());
   }
 
-  let repository = text(&record["repository"]).unwrap_or_else(|| root.repository.clone());
+  let repository = root.repository.clone();
   let service = JobService::of(vars);
   let mut rooms = carried_by_room(service.as_ref(), &repository, &root.checkout, &commit, unit).await;
 

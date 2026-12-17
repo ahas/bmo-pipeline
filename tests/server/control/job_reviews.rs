@@ -5120,6 +5120,55 @@ async fn a_review_opening_takes_back_the_permission_an_earlier_job_left() {
   );
 }
 
+// A permission the review writes under the repository's declared name moves the entry the item's record kept
+// under the old name in place: one repository stands as one entry, whichever name wrote it
+// (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_under_the_declared_name_keeps_the_old_entry_as_one() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(
+    128,
+    item(
+      128,
+      "leased",
+      json!({
+        "roomId": -5,
+        "closeRecord": [{ "repository": "worker-cn", "phase": "waiting-batch", "commit": "oldcommit" }],
+      }),
+    ),
+  );
+  running_at(&scratch, "worker-cn", 88, 128, &fixed_plan(), 3).await;
+  seated(&scratch, 88).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-cn", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  // The checkout declares the repository under its `bmo-` name; the record still holds the name before it.
+  std::fs::write(std::path::Path::new(&base).join("testbed.toml"), "name = \"bmo-worker-cn\"\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "testbed.toml"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "declare the repository"]);
+  commit_ahead(&base, home.path(), "worker-cn", "work/128");
+
+  let head = crate::support::git::git(&["-C", &at, "rev-parse", "HEAD"]);
+
+  sends_held(&scratch, 88, "worker-cn").await;
+  said_done(&ground, 88, &[]).await;
+  agency_jobs::job_review::reported(&ground, 88, "The change passes every check.", None, true).await;
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  let held = peers.lock().unwrap();
+  let record = &held.items[&128]["closeRecord"];
+
+  assert_eq!(
+    record,
+    &json!([{ "repository": "bmo-worker-cn", "phase": "open", "commit": head }]),
+    "the permission under the declared name moves the old entry in place, not beside it: {record}"
+  );
+}
+
 // The verifier's fail is the stage's ruling too: the implementation is handed the work again with the verifier's
 // grounds (docs/job-review.md, 「Stages」).
 #[tokio::test(flavor = "multi_thread")]

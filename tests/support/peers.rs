@@ -507,9 +507,15 @@ fn respond(
 
       for moved in body["closes"].as_array().cloned().unwrap_or_default() {
         let repository = moved["repository"].clone();
-        let holds = entries
-          .iter()
-          .position(|entry| entry.get("repository").cloned().unwrap_or(Value::Null) == repository);
+        // The job service reads an entry's and a move's repository as one repository under either of its two
+        // names, with a leading `bmo-` or without it; two that name none are the record's one unnamed entry.
+        let holds = entries.iter().position(|entry| {
+          match (entry.get("repository").and_then(Value::as_str), repository.as_str()) {
+            (Some(held), Some(asked)) => agency_jobs::watches::closes::same_name(held, asked),
+            (None, None) => true,
+            _ => false,
+          }
+        });
 
         match moved["phase"].as_str() {
           None => {
