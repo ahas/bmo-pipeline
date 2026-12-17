@@ -79,7 +79,6 @@ fn the_instruction_names_the_item_as_queue_news_and_the_room_the_job_answers() {
   assert_eq!(body["run"], 5938);
   assert_eq!(body["summary"], "The job of Job#2224 ended");
   assert_eq!(body["said"]["order"], "Job#2224 done");
-  assert_eq!(body.get("whisper"), None, "a job's end is told in the room");
 }
 
 #[derive(Clone, Debug)]

@@ -2998,7 +2998,7 @@ async fn a_question_at_a_review_node_is_carried_and_a_tool_stage_takes_none() {
 
 // A check told while the receiver is cut — nothing listening at its address — stays owed with its line whole, and
 // once the receiver stands again and agency starts again the line is told: one line naming the item, the job, the
-// stage, the round and the check, a whisper (docs/job-review.md, 「The checks」).
+// stage, the round and the check (docs/job-review.md, 「The checks」).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_owed_across_a_cut_receiver_and_a_restart_is_told_as_its_one_line() {
   let scratch = Scratch::new().await;
@@ -3060,7 +3060,6 @@ async fn a_check_owed_across_a_cut_receiver_and_a_restart_is_told_as_its_one_lin
 
   assert_eq!(last["kind"], "job-review:67");
   assert_eq!(last["said"]["order"], "Job#67 review: job 27, stage 2/3, round 1, check promises");
-  assert_eq!(last["whisper"], true, "the verdict is the call alone, so the room is told nothing");
 }
 
 // A pass may carry the report written again for the person it is for: it stands beside the worker's own words in

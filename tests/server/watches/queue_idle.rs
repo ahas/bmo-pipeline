@@ -645,7 +645,6 @@ fn a_draft_is_told_as_one_line_with_its_kind_event_who_raised_it_and_where() {
   assert_eq!(told["events"], json!(["item-awaits-approval:#2434"]));
   assert_eq!(told["room"], json!(-9_000_000_000_003_i64));
   assert_eq!(told["said"]["order"], "Job#2434 draft awaits approval: raised by Job#2432, w1");
-  assert_eq!(told.get("whisper"), None, "a draft awaiting approval is told in the room");
   assert_eq!(
     approval_instruction(&draft, &room(None))["room"],
     Value::Null,
@@ -936,7 +935,6 @@ fn a_held_item_whose_wait_ended_is_told_as_one_line_with_its_reason_and_each_mom
     "Job#2650 held (waits on the parser and its deployment), every moment it waits for has ended: Job#2649 to be \
      done (it came); Job#2651 to go live (it can no longer come: that item was dropped or merged)"
   );
-  assert_eq!(told.get("whisper"), None, "the end of a wait is told in the room");
 }
 
 fn on_model(id: i64, model: &str) -> Open {

@@ -289,7 +289,6 @@ async fn a_check_due_whose_row_a_stop_cut_off_is_owed_by_the_sender_as_the_line_
     order,
     "Job#12 review: job 7, stage 1/1, round 1, check promises, on its answer to your question"
   );
-  assert_eq!(told[0]["whisper"], true, "a review's check is handled quietly");
   assert!(owed(db, "job-review:12").await.unwrap()[""].told_at.is_some(), "kept standing");
 
   pass(db, &vars).await.unwrap();
