@@ -11,16 +11,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agency_jobs::control::work::{handed_over, launched};
-use agency_jobs::job_handoff::{Handoff, Source, ahead, answered, from_log};
+use agency_jobs::job_handoff::{Handoff, Source, ahead, answered, from_log, of_answer};
 use agency_jobs::job_review::ReviewSend;
 use agency_server::control::{Front, router};
 use agency_server::door::execution::cancelled;
 use agency_server::job_listener::Resumed;
 use agency_server::lines::place::Place;
 use agency_server::now_ms;
+use agency_server::run_groups::{KeptShell, keep as keep_shells};
 use agency_server::run_log::lines::Line;
 use agency_server::run_log::{RunLog, Target};
 use agency_server::run_pickup::{InFlight, at_start, keep};
+use agent_host::identity::ProcessIdentity;
 use agent_session::Scope;
 use policy::job_handoff::JOB_HANDOFF;
 use serde_json::{Value, json};
@@ -264,6 +266,82 @@ async fn a_section_the_job_s_record_holds_nothing_for_is_left_out() {
     "{text}"
   );
   assert!(!text.contains("### Its last report"), "{text}");
+}
+
+fn kept_shell(job: i64, task: &str, command: &str, process: ProcessIdentity) -> KeptShell {
+  KeptShell {
+    job,
+    run: format!("job-{job}"),
+    task: task.to_owned(),
+    command: command.to_owned(),
+    description: None,
+    backgrounded_at: 500,
+    kept_at: 800,
+    processes: vec![process],
+    output: format!("/scratch/tasks/{task}.output"),
+    log: Some(format!("/scratch/logs/{task}.log")),
+    cwd: "/scratch".into(),
+    group: None,
+  }
+}
+
+#[tokio::test]
+async fn a_handoff_names_the_shells_its_job_left_running_and_no_other() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = seeded_with(scratch.db(), home.path(), &Default::default()).await;
+  let base = checkout_ahead(home.path(), "helper");
+  let running = ProcessIdentity::of(std::process::id() as i32).unwrap();
+  let ended = ProcessIdentity {
+    birth: "0".into(),
+    ..running.clone()
+  };
+
+  job_row(&scratch, 7, "helper", &base, &[], 1).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "report" = 'The build was started.' WHERE "id" = 7"#, vec![])
+    .await;
+  keep_shells(
+    &ground.roots.data,
+    "job-7",
+    &[
+      kept_shell(7, "building", "cargo build --release", running.clone()),
+      kept_shell(7, "finished", "cargo fetch", ended),
+    ],
+  )
+  .unwrap();
+  keep_shells(&ground.roots.data, "job-8", &[kept_shell(8, "other", "make other", running.clone())])
+    .unwrap();
+
+  let text = from_log(&ground, 7, &JOB_HANDOFF.why.stopped_idle).await.text;
+  let named = format!(
+    "- `cargo build --release` is still running, as process {}; its output goes to \
+     /scratch/tasks/building.output and its log to /scratch/logs/building.log.",
+    running.pid
+  );
+
+  assert!(text.contains(&named), "{text}");
+  assert!(!text.contains("cargo fetch") && !text.contains("make other"), "{text}");
+
+  let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} stands in {text}"));
+
+  assert!(
+    at("### What it left in its checkouts") < at("### Still running from this job")
+      && at("### Still running from this job") < at("### Its last report"),
+    "{text}"
+  );
+
+  let why = &JOB_HANDOFF.why.no_answer;
+  let written = of_answer(&ground, 7, Some("The build is under way."), why).await;
+  let section = &text[at("### Still running from this job")..at("\n\n### Its last report")];
+
+  assert_eq!(
+    written,
+    Handoff {
+      text: format!("The build is under way.\n\n{section}"),
+      source: Source::Session,
+    }
+  );
 }
 
 // A session that did nothing: its log holds only the road's note, which the handoff does not echo back.

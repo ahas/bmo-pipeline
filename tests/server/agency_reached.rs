@@ -14,7 +14,9 @@ use agency_server::door::aside;
 use agency_server::door::resident::AsideOutcome;
 use agency_server::events::Named;
 use agency_server::places::Ground;
+use agency_server::run_groups::{KeptShell, keep};
 use agency_server::run_waits::{self, HOLDING_COMMAND, HOLDING_WORK, RestRun};
+use agent_host::identity::ProcessIdentity;
 use agent_session::{FaultKind, SessionId};
 use axum::extract::{Path, RawQuery};
 use axum::http::{StatusCode, header};
@@ -135,6 +137,47 @@ async fn the_run_waits_read_over_the_routes_as_this_process_reads_them() {
 
   run_waits::released(resting);
   run_waits::released(in_command);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kept_shells_read_over_the_routes_as_this_process_reads_them() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, client) = served(&scratch, home.path()).await;
+  let running = ProcessIdentity::of(std::process::id() as i32).unwrap();
+  let ended = ProcessIdentity {
+    birth: "0".into(),
+    ..running.clone()
+  };
+  let shell = |task: &str, kept_at: i64, process: ProcessIdentity| KeptShell {
+    job: 12,
+    run: "job-12".into(),
+    task: task.into(),
+    command: "make all".into(),
+    description: Some("the build".into()),
+    backgrounded_at: 500,
+    kept_at,
+    processes: vec![process],
+    output: format!("/scratch/tasks/{task}.output"),
+    log: Some("/scratch/build.log".into()),
+    cwd: "/scratch".into(),
+    group: None,
+  };
+
+  keep(
+    &ground.roots.data,
+    "job-12",
+    &[shell("later", 900, ended), shell("earlier", 800, running)],
+  )
+  .unwrap();
+
+  let over = agency::kept_over(&client).await.expect("agency answers its kept shells");
+
+  assert_eq!(over, agency::kept_here(&ground));
+  assert_eq!(
+    over.iter().map(|run| (run.task.as_str(), run.running)).collect::<Vec<_>>(),
+    [("earlier", true), ("later", false)]
+  );
 }
 
 fn published(events: &agency_server::events::Bus, kind: &'static str, id: i64) {

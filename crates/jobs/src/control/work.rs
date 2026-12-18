@@ -2188,10 +2188,7 @@ async fn handoff_noted(ground: &Ground, id: i64, ended: &Option<Ended>) -> crate
   let answer = ended.as_ref().and_then(|(state, outcome, report, _)| {
     (state == "ended" && outcome.is_none()).then_some(report.as_deref()).flatten()
   });
-  let handoff = match crate::job_handoff::answered(answer) {
-    Some(handoff) => handoff,
-    None => crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.no_answer).await,
-  };
+  let handoff = crate::job_handoff::of_answer(ground, id, answer, &JOB_HANDOFF.why.no_answer).await;
 
   job_handoff_noted(ground, id, &handoff).await;
 
@@ -5933,10 +5930,7 @@ pub(crate) async fn asked_handoff<S: Sessions>(
       if end.reply.as_ref().and_then(|reply| reply.session_id.as_deref())
         == Some(left.session.as_str()) =>
     {
-      match crate::job_handoff::answered(end.answer.as_deref()) {
-        Some(handoff) => handoff,
-        None => crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.no_answer).await,
-      }
+      crate::job_handoff::of_answer(ground, id, end.answer.as_deref(), &JOB_HANDOFF.why.no_answer).await
     }
     Ok(_) => crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.record_gone).await,
     Err(fault) => {

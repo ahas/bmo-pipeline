@@ -12,6 +12,7 @@ doctest = false
 
 [dependencies]
 agency-server = { path = "../../../agency/crates/server" }
+agent-host = { path = "../../../agency/crates/agent-host" }
 agent-session = { path = "../../../agency/crates/agent-session" }
 axum.workspace = true
 base64.workspace = true

@@ -56,10 +56,25 @@ pub fn answered(answer: Option<&str>) -> Option<Handoff> {
   })
 }
 
+/// The handoff a session's answer gives, followed by the shells its job left running; `from_log`'s for `why` where
+/// it gives none.
+pub async fn of_answer(ground: &Ground, job: i64, answer: Option<&str>, why: &str) -> Handoff {
+  let Some(mut handoff) = answered(answer) else {
+    return from_log(ground, job, why).await;
+  };
+
+  if let Some(kept) = kept(ground, job).await {
+    handoff.text.push_str("\n\n");
+    handoff.text.push_str(&kept);
+  }
+
+  handoff
+}
+
 /// The handoff of a session that could not be asked, `why`, composed from the job's own record: where its review
-/// stood, what it waited on, what its checkouts hold outside main, its last report and, last, a few of the
-/// session's own text lines. A part the record holds nothing of is left out (docs/sessions.md, 「The handoff a
-/// job's session leaves」).
+/// stood, what it waited on, what its checkouts hold outside main, what it left running, its last report and,
+/// last, a few of the session's own text lines. A part the record holds nothing of is left out
+/// (docs/sessions.md, 「The handoff a job's session leaves」).
 pub async fn from_log(ground: &Ground, job: i64, why: &str) -> Handoff {
   let log = &JOB_HANDOFF.log;
   let record = Record::read(&ground.db, job).await;
@@ -67,6 +82,7 @@ pub async fn from_log(ground: &Ground, job: i64, why: &str) -> Handoff {
     stood(&record),
     waited(ground, job).await,
     left(ground, job, &record).await,
+    kept(ground, job).await,
     reported(&record),
     said(&ground.db, job).await,
   ]
@@ -425,6 +441,33 @@ async fn outside(checkout: &Path) -> Option<Outside> {
     commits,
     files,
   })
+}
+
+// The shells the job left running past its end that still run, for the next job to wait on.
+async fn kept(ground: &Ground, job: i64) -> Option<String> {
+  let log = &JOB_HANDOFF.log;
+  let lines: Vec<String> = crate::agency::kept_told(ground)
+    .await
+    .into_iter()
+    .filter(|run| run.job == job && run.running)
+    .filter_map(|run| {
+      let pid = run.pid?.to_string();
+      let logged = run.log.map_or_else(String::new, |path| fill_marks(&log.kept_log, &[("log", &path)]));
+
+      Some(fill_marks(
+        &log.kept_run,
+        &[
+          ("command", &cut(&run.command, log.kept_command_chars)),
+          ("pid", &pid),
+          ("output", &run.output),
+          ("log", &logged),
+        ],
+      ))
+    })
+    .take(log.kept_runs)
+    .collect();
+
+  (!lines.is_empty()).then(|| fill_marks(&log.kept, &[("runs", &lines.join("\n"))]))
 }
 
 fn reported(record: &Record) -> Option<String> {

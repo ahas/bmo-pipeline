@@ -7,6 +7,7 @@ name = "agency-jobs"
 version = "0.0.0"
 dependencies = [
  "agency-server",
+ "agent-host",
  "agent-session",
  "axum",
  "base64 0.22.1",

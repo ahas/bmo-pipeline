@@ -1,6 +1,6 @@
 //! What the pipeline reads or asks of agency's process: the cancel of a run, words offered to a working send,
-//! the supply a job's send was chosen and what each run waits on. In agency's own process each is read
-//! there; a pipeline standing apart reaches the agency it stands beside over its routes
+//! the supply a job's send was chosen, what each run waits on and the shells jobs left running. In agency's own
+//! process each is read there; a pipeline standing apart reaches the agency it stands beside over its routes
 //! (docs/api.md, 「executions」, 「asides」, 「supply choices」, 「run waits」 and 「tool calls」).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,12 +11,14 @@ use agency_server::door::aside;
 use agency_server::door::resident::AsideOutcome;
 use agency_server::places::Ground;
 use agency_server::queue::stops::Stops;
+use agency_server::run_groups::{KeptShell, kept_records};
 use agency_server::run_waits::{HOLDING_COMMAND, HOLDING_WORK};
 use agency_server::supply::Chosen;
+use agent_host::identity::ProcessIdentity;
 use axum::http::StatusCode;
 use bmo_agency_client::{
-  AgencyClient, AsideAsk, AsideSaid, ClientFailure, ExecutionChange, RunWait, SupplyChoice, ToolCallAsk,
-  ToolCalled,
+  AgencyClient, AsideAsk, AsideSaid, ClientFailure, ExecutionChange, KeptRun, ListKeptRunsQuery, RunWait,
+  SupplyChoice, ToolCallAsk, ToolCalled,
 };
 use policy::fill_marks;
 use policy::job_review::{JOB_REVIEW, NodeTool};
@@ -204,6 +206,56 @@ pub async fn waits_told() -> RunWaits {
 
     RunWaits::default()
   })
+}
+
+/// The shells jobs left running past their ends, the longest kept first; a reading that failed is said and tells
+/// none.
+pub async fn kept_told(ground: &Ground) -> Vec<KeptRun> {
+  match apart() {
+    Some(agency) => kept_over(agency).await.unwrap_or_else(|why| {
+      eprintln!("agency: {why}");
+
+      Vec::new()
+    }),
+    None => kept_here(ground),
+  }
+}
+
+/// `kept_told` of the agency given.
+pub async fn kept_over(agency: &AgencyClient) -> Result<Vec<KeptRun>, String> {
+  agency
+    .list_kept_runs(&ListKeptRunsQuery::default())
+    .await
+    .map(|list| list.items)
+    .map_err(|why| format!("the kept shells were not read: {why}"))
+}
+
+/// The kept shells as the records under this process's data root say them now.
+pub fn kept_here(ground: &Ground) -> Vec<KeptRun> {
+  let mut items: Vec<KeptRun> = kept_records(&ground.roots.data)
+    .into_iter()
+    .flat_map(|(_, shells)| shells)
+    .map(kept_run)
+    .collect();
+
+  items.sort_by(|a, b| (a.kept_at, &a.run, &a.task).cmp(&(b.kept_at, &b.run, &b.task)));
+  items
+}
+
+fn kept_run(shell: KeptShell) -> KeptRun {
+  KeptRun {
+    pid: shell.processes.first().map(|process| process.pid),
+    running: shell.processes.iter().any(ProcessIdentity::alive),
+    run: shell.run,
+    job: shell.job,
+    task: shell.task,
+    command: shell.command,
+    description: shell.description,
+    backgrounded_at: shell.backgrounded_at,
+    kept_at: shell.kept_at,
+    output: shell.output,
+    log: shell.log,
+  }
 }
 
 /// Who a tool node's call is made for: the job's run, as the agent that ordered it and the role it holds, in the
