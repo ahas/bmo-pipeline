@@ -3874,6 +3874,7 @@ async fn an_answer_saying_the_work_cannot_pass_goes_to_the_orderer() {
     None,
     Vec::new(),
     Vec::new(),
+    Vec::new(),
     Some("The package it needs is not installed.".to_owned()),
   )
   .await
@@ -4111,6 +4112,7 @@ async fn the_close_s_send_says_it_merged_and_names_no_check() {
     49,
     None,
     vec!["Read the live column.".to_owned()],
+    Vec::new(),
     Vec::new(),
     None,
   )
@@ -4475,6 +4477,7 @@ async fn said_done_in(ground: &Arc<Ground>, job: i64, live_checks: &[&str], part
     None,
     live_checks.iter().map(|check| (*check).to_owned()).collect(),
     parts.iter().map(|part| (*part).to_owned()).collect(),
+    Vec::new(),
     None,
   )
   .await
@@ -4731,9 +4734,10 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
   running(&scratch, "worker-o", 64, 104, &["Cut the guard", "Verify the guard"]).await;
   checkout_of(&scratch, home.path(), "worker-o", false, true).await;
 
-  let refused = agency_jobs::job_review::say_done(&ground, 64, None, Vec::new(), Vec::new(), None)
-    .await
-    .expect_err("work left outside a commit is not said to be done");
+  let refused =
+    agency_jobs::job_review::say_done(&ground, 64, None, Vec::new(), Vec::new(), Vec::new(), None)
+      .await
+      .expect_err("work left outside a commit is not said to be done");
 
   assert_eq!(refused.code.as_deref(), Some("uncommitted"), "{}", refused.error);
   assert!(
@@ -6424,6 +6428,170 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
   assert_eq!(kinds, vec!["report", "plan"], "{entries:?}");
 }
 
+const KEPT_SESSION: &str = r#"{"provider":"claude-code","model":"claude-sonnet-5","session":"left-1"}"#;
+
+// A job of `plan` standing at `stage`, holding the session its last send left, a finding and a prompt of its own.
+async fn parted_at(scratch: &Scratch, worker: &str, job: i64, item: i64, stage: i64) {
+  running_at(scratch, worker, job, item, &part_plan(), stage).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_session" = $2, "review_finding" = 'The finding is the guard.',
+           "prompt" = '# The job prompt line', "review_parts" = '["Mend the guard","Mend its test"]'
+         WHERE "id" = $1"#,
+      vec![job.into(), KEPT_SESSION.into()],
+    )
+    .await;
+}
+
+async fn kept_session(scratch: &Scratch, job: i64) -> Option<String> {
+  store::one(scratch.db(), r#"SELECT "review_session" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get::<Option<String>>("", "review_session")
+    .unwrap()
+}
+
+// A part that ran on to the part directly after it goes on in the session its send left, on the words of its head
+// and its step alone: neither the job's prompt nor the investigation's report is sent again. The investigation's
+// run-on to the first part, and the last part's run-on to the verification, open a session of their own
+// (docs/job-review.md, 「Parts」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_stage_does() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  for number in [141, 142, 143] {
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(number, item(number, "leased", json!({ "roomId": -5 })));
+  }
+
+  parted_at(&scratch, "worker-ps1", 141, 141, 2).await;
+  said_done(&ground, 141, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 141, "Part one is done.", None, true)
+    .await
+    .expect("the first part ran on to the second");
+
+  assert!(!handed.fresh, "the second part goes on in a session");
+  assert_eq!(handed.session.as_ref().map(|session| session.session.as_str()), Some("left-1"));
+  assert!(handed.words.contains("stage 3 of 4"), "{}", handed.words);
+  assert!(handed.words.contains("Mend its test"), "{}", handed.words);
+  assert!(!handed.words.contains("The job prompt line"), "{}", handed.words);
+  assert!(!handed.words.contains("The finding is the guard."), "{}", handed.words);
+  assert!(!handed.words.contains("Part one is done."), "{}", handed.words);
+  assert!(kept_session(&scratch, 141).await.is_some(), "the session stays on the job");
+
+  // The investigation runs on to the first part in a session of its own.
+  running_at(&scratch, "worker-ps2", 142, 142, &fixed_plan(), 1).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_session" = $2 WHERE "id" = $1"#,
+      vec![142.into(), KEPT_SESSION.into()],
+    )
+    .await;
+  said_done_in(&ground, 142, &[], &["Mend the guard", "Mend its test"]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 142, "The work divides in two.", None, true)
+    .await
+    .expect("the investigation ran on");
+
+  assert!((handed.fresh, handed.session.is_none()) == (true, true));
+  assert_eq!(kept_session(&scratch, 142).await, None);
+
+  // The last part runs on to the verification in a session of its own.
+  parted_at(&scratch, "worker-ps3", 143, 143, 3).await;
+  said_done(&ground, 143, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 143, "Part two is done.", None, true)
+    .await
+    .expect("the last part ran on to the verification");
+
+  assert!((handed.fresh, handed.session.is_none()) == (true, true));
+  assert_eq!(kept_session(&scratch, 143).await, None);
+}
+
+// The orderer's pass of a part whose send did not say its step is done goes on in the part's session too, and a
+// restart before that send went out carries it on the session the job keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_the_orderer_passes_on_keeps_its_session_and_a_restart_sends_it_on_that_session() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = ground(&scratch, home.path());
+  let port = front(ground.clone()).await;
+  let agent = "parting-chat-agent";
+
+  parted_at(&scratch, "worker-ps4", 144, 144, 2).await;
+  agency_jobs::job_review::reported(&ground, 144, "Part one is done.", None, true).await;
+
+  let (status, member) = review(port, agent, 144, "pass", None).await;
+
+  assert_eq!((status, &member["review"]["stage"]), (200, &json!(3)), "{member}");
+
+  let kept = owed_send(&scratch, 144).await[1].as_str().unwrap_or_default().to_owned();
+
+  assert!(kept.contains("Mend its test"), "{kept}");
+  assert!(!kept.contains("The finding is the guard."), "{kept}");
+  assert!(!kept.contains("The job prompt line"), "{kept}");
+  assert!(kept_session(&scratch, 144).await.is_some());
+
+  // A restart carries the words the row kept on the session the row kept, never a fresh one.
+  assert!(kept_session(&scratch, 144).await.unwrap().contains("left-1"));
+
+  until_state(port, 144, "stopped").await;
+}
+
+// What the investigation named for the parts stands on the job and goes on to a job resumed at a later stage.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_job_takes_up_the_repositories_of_the_parts_of_the_job_it_resumes() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  parted_at(&scratch, "worker-ps5", 145, 145, 3).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'stopped', "review_part_repositories" = '["area","other"]'
+         WHERE "id" = 145"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent", "resumed_from")
+         VALUES (146, 145, 0, 'harness', 146, 'worker-ps5', 'starting', $1, '# Mend the guard', 'worker-01',
+                 145)"#,
+      vec![now_ms().into()],
+    )
+    .await;
+
+  agency_jobs::job_review::opened(&ground, 146)
+    .await
+    .expect("the review opens on the second part");
+
+  let row = store::one(
+    scratch.db(),
+    r#"SELECT "review_stage" AS "s", "review_part_repositories" AS "r", "review_parts" AS "p"
+       FROM "jobs" WHERE "id" = 146"#,
+    vec![],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  assert_eq!(row.try_get::<Option<i64>>("", "s").unwrap(), Some(3));
+  assert_eq!(row.try_get::<Option<String>>("", "r").unwrap().as_deref(), Some(r#"["area","other"]"#));
+  assert_eq!(
+    row.try_get::<Option<String>>("", "p").unwrap().as_deref(),
+    Some(r#"["Mend the guard","Mend its test"]"#)
+  );
+}
+
 // The verification checks the whole work once, so its fail sends back the last part's implementation, not the
 // plan's first one (docs/job-review.md, 「Parts」).
 #[tokio::test(flavor = "multi_thread")]
@@ -6722,6 +6890,7 @@ async fn a_verification_that_finds_the_work_cannot_pass_hands_it_to_the_orderer_
     None,
     Vec::new(),
     Vec::new(),
+    Vec::new(),
     Some("The nodes answer images:false, so the live check cannot pass whatever the code does.".to_owned()),
   )
   .await
@@ -6773,6 +6942,7 @@ async fn only_the_verification_says_the_work_cannot_pass() {
     &ground,
     98,
     None,
+    Vec::new(),
     Vec::new(),
     Vec::new(),
     Some("The nodes cannot read pictures.".to_owned()),
@@ -7036,9 +7206,10 @@ async fn a_job_whose_kept_live_checks_cannot_be_read_is_refused_naming_the_colum
     .run(r#"UPDATE "jobs" SET "review_live_checks" = 'not json' WHERE "id" = 101"#, vec![])
     .await;
 
-  let refused = agency_jobs::job_review::say_done(&ground, 101, None, Vec::new(), Vec::new(), None)
-    .await
-    .expect_err("a job whose live checks cannot be read is refused");
+  let refused =
+    agency_jobs::job_review::say_done(&ground, 101, None, Vec::new(), Vec::new(), Vec::new(), None)
+      .await
+      .expect_err("a job whose live checks cannot be read is refused");
 
   assert!(
     refused.error.contains("job 101") && refused.error.contains("review_live_checks"),
@@ -7110,6 +7281,24 @@ async fn the_route_keeps_the_parts_only_from_an_investigation_and_refuses_what_i
       400,
       "bad-request",
     ),
+    (
+      json!({ "runName": "job-95", "parts": ["Mend the guard", "Mend its test"],
+              "partRepositories": ["worker-pt6"] }),
+      400,
+      "bad-request",
+    ),
+    (
+      json!({ "runName": "job-95", "parts": ["Mend the guard", "Mend its test"],
+              "partRepositories": ["worker-pt6", " "] }),
+      400,
+      "bad-request",
+    ),
+    (
+      json!({ "runName": "job-95", "parts": ["Mend the guard", "Mend its test"],
+              "partRepositories": ["worker-pt6", "no-such-repository"] }),
+      400,
+      "bad-request",
+    ),
   ] {
     let (said, answered) = call(port, reqwest::Method::POST, "/work-done", Some(body.clone())).await;
 
@@ -7126,6 +7315,46 @@ async fn the_route_keeps_the_parts_only_from_an_investigation_and_refuses_what_i
 
   assert_eq!(said, 201, "{answered}");
   assert_eq!(answered["parts"], json!(["Mend the guard", "Mend its test"]), "{answered}");
+
+  let kept = store::one(
+    scratch.db(),
+    r#"SELECT "review_part_repositories" AS "r" FROM "jobs" WHERE "id" = 95"#,
+    vec![],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  assert_eq!(
+    kept.try_get::<Option<String>>("", "r").unwrap(),
+    None,
+    "parts alone keep no repositories"
+  );
+
+  let (said, answered) = call(
+    port,
+    reqwest::Method::POST,
+    "/work-done",
+    Some(json!({ "runName": "job-95", "parts": ["Mend the guard", "Mend its test"],
+                 "partRepositories": ["worker-pt6", "worker-pt6"] })),
+  )
+  .await;
+
+  assert_eq!(said, 201, "{answered}");
+
+  let kept = store::one(
+    scratch.db(),
+    r#"SELECT "review_part_repositories" AS "r" FROM "jobs" WHERE "id" = 95"#,
+    vec![],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  assert_eq!(
+    kept.try_get::<Option<String>>("", "r").unwrap().as_deref(),
+    Some(r#"["worker-pt6","worker-pt6"]"#)
+  );
 
   scratch.run(r#"UPDATE "jobs" SET "review_stage" = 2 WHERE "id" = 95"#, vec![]).await;
 

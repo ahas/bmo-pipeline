@@ -4916,8 +4916,9 @@ fn no_one_standing(role: &str, node: Option<&str>, stage: i64, key: &str) -> Str
 /// The seat the stage under way runs on, kept on the job under its own number as its send goes out, so a read of
 /// the job answers each stage with the seat it ran on rather than with the last seat the job took
 /// (docs/job-review.md, 「Stages」). The row already holds that seat: `stage_seat` wrote it, or the launch wrote
-/// the first stage's. A job standing at no stage — its final report — keeps nothing new.
-async fn stage_taken_of(ground: &Ground, id: i64) -> Result<(), String> {
+/// the first stage's. A job standing at no stage — its final report — keeps nothing new. Answers whether the stage
+/// had taken no seat before, which is so for the first send of the stage.
+async fn stage_taken_of(ground: &Ground, id: i64) -> Result<bool, String> {
   let Some(row) = one(
     &ground.db,
     r#"SELECT "review_stage", "stage_taken", "role", "item_agent", "item_provider", "item_model"
@@ -4927,10 +4928,10 @@ async fn stage_taken_of(ground: &Ground, id: i64) -> Result<(), String> {
   .await
   .map_err(|why| why.to_string())?
   else {
-    return Ok(());
+    return Ok(false);
   };
   let Some(stage) = row.try_get::<Option<i64>>("", "review_stage").map_err(|why| why.to_string())? else {
-    return Ok(());
+    return Ok(false);
   };
   let kept: Option<String> = row.try_get("", "stage_taken").map_err(|why| why.to_string())?;
   let mut taken: crate::job_review::TakenSeats = match kept.as_deref() {
@@ -4939,15 +4940,17 @@ async fn stage_taken_of(ground: &Ground, id: i64) -> Result<(), String> {
     None => crate::job_review::TakenSeats::default(),
   };
 
-  taken.insert(
-    stage,
-    crate::job_review::TakenSeat {
-      role: row.try_get("", "role").map_err(|why| why.to_string())?,
-      agent: row.try_get("", "item_agent").map_err(|why| why.to_string())?,
-      provider: row.try_get("", "item_provider").map_err(|why| why.to_string())?,
-      model: row.try_get("", "item_model").map_err(|why| why.to_string())?,
-    },
-  );
+  let first = taken
+    .insert(
+      stage,
+      crate::job_review::TakenSeat {
+        role: row.try_get("", "role").map_err(|why| why.to_string())?,
+        agent: row.try_get("", "item_agent").map_err(|why| why.to_string())?,
+        provider: row.try_get("", "item_provider").map_err(|why| why.to_string())?,
+        model: row.try_get("", "item_model").map_err(|why| why.to_string())?,
+      },
+    )
+    .is_none();
 
   let text = serde_json::to_string(&taken).map_err(|why| why.to_string())?;
 
@@ -4957,8 +4960,57 @@ async fn stage_taken_of(ground: &Ground, id: i64) -> Result<(), String> {
     vec![text.into(), id.into()],
   )
   .await
-  .map(|_| ())
+  .map(|_| first)
   .map_err(|why| why.to_string())
+}
+
+/// How the part the stage under way works stands to the part directly before it (docs/job-review.md, 「Parts」):
+/// `moves` where the two work different repositories or ran on different seats, so the session of the part before
+/// is not the one to go on in. None where the stage is no part after another with only reviews and tools between.
+struct Parted {
+  moves: bool,
+}
+
+async fn parted(ground: &Ground, id: i64) -> Result<Option<Parted>, String> {
+  let standing = crate::job_review::standing(&ground.db, id).await.map_err(|why| why.error)?;
+  let Some(stage) = standing.stage else { return Ok(None) };
+  let count = standing.stages.len();
+  let pipeline = standing.pipeline();
+  let Some((before, true)) = pipeline_graph::part_before(&pipeline, stage, count) else {
+    return Ok(None);
+  };
+  let repository = |stage: i64| {
+    let part = pipeline_graph::slot_at(&pipeline, stage, count)?.part;
+
+    standing.part_repositories.get(part.checked_sub(1)?)
+  };
+  let elsewhere = matches!((repository(before), repository(stage)), (Some(was), Some(is)) if was != is);
+  let kept = one(&ground.db, r#"SELECT "stage_taken" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map_err(|why| why.to_string())?
+    .and_then(|row| row.try_get::<Option<String>>("", "stage_taken").ok().flatten());
+  let taken: crate::job_review::TakenSeats =
+    agency_server::job_facts::kept(kept, "stage_taken").map_err(|why| format!("job {id}: {why}"))?;
+  let apart = matches!(
+    (taken.get(&before), taken.get(&stage)),
+    (Some(was), Some(is)) if was.role != is.role || was.agent != is.agent
+  );
+
+  Ok(Some(Parted {
+    moves: elsewhere || apart,
+  }))
+}
+
+// The handoff the job's run log composes, noted on the item and put ahead of the words of a part that opens a
+// session where the part before left none to ask.
+async fn log_handoff_ahead(ground: &Ground, id: i64, member: &Value, words: &str) -> String {
+  let handoff = crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.no_session).await;
+
+  if let Some(item) = member["itemId"].as_i64() {
+    crate::job_handoff::noted(ground, id, item, &handoff).await;
+  }
+
+  crate::job_handoff::ahead(&handoff.text, words)
 }
 
 /// What the item `POST /jobs` is handed names its job's agent by (docs/repositories.md, 「An agent an item
@@ -5294,6 +5346,9 @@ struct OnSession<'a, S: Sessions> {
   walked: Vec<String>,
   // The supply the next send goes out on, as `supply_of_send` chose it, told to agency once the seat is given.
   chosen: Option<agency_server::supply::Chosen>,
+  // Whether the session the send continues is not gone on in: the send opens a new one on the handoff that session
+  // writes when asked.
+  leaves: bool,
   // The branch of the job's fork the send works, none for a send of the job's own line.
   branch: Option<&'a Branch>,
 }
@@ -5786,7 +5841,7 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     let resume = self
       .resume
       .as_ref()
-      .filter(|resumed| resumed.on(taken, effort))
+      .filter(|resumed| !self.leaves && resumed.on(taken, effort))
       .map(|resumed| resumed.session.clone());
 
     if let (Some(left), None) = (&self.resume, &resume) {
@@ -6257,6 +6312,8 @@ pub async fn launched<S: Sessions + Send + Sync>(
 
   // A send of the review runs on the seat of the stage it works; the stage's agent and road are settled before
   // the send is carried (docs/repositories.md, 「An agent an item names」).
+  let mut first_of_stage = false;
+
   if send.is_some() {
     if !stage_seat(ground, id).await? {
       return Ok(None);
@@ -6265,7 +6322,7 @@ pub async fn launched<S: Sessions + Send + Sync>(
     // What the stage settled on is kept under its own number before its send goes out, so the read the send's
     // words are made from answers this stage with this seat. A record that cannot be read or written ends the
     // stage's send as an error naming the job.
-    stage_taken_of(ground, id).await?;
+    first_of_stage = stage_taken_of(ground, id).await?;
   }
 
   let (member, prompt) = job(&ground.db, id).await.map_err(|why| why.error)?;
@@ -6305,6 +6362,11 @@ pub async fn launched<S: Sessions + Send + Sync>(
   // on, whatever the instruction says; a job working for nobody stands as it was. The first prompt closes
   // with what the review opens with; a send the review asks for goes out with its own words instead.
   let whole = send.as_ref().is_none_or(|send| send.fresh);
+  let send_of_review = send.is_some();
+  // Whether the send's session is left where it stands: the first send of a part that works another repository
+  // than the part before, or runs on another seat, opens a new session on the handoff the part before leaves
+  // (docs/job-review.md, 「Parts」).
+  let mut leaves = false;
   let (prompt, resume, carried) = match send {
     // A first send launched again after agency's restart goes out with the words it kept, its reference and its
     // review's opening already in them.
@@ -6337,17 +6399,34 @@ pub async fn launched<S: Sessions + Send + Sync>(
         false => send.words,
       };
 
+      let part = match send_of_review {
+        true => parted(ground, id).await?,
+        false => None,
+      };
+
       // A stage handed over opens a fresh session on its words alone: they already carry the job's prompt, the
       // stage's content and its step, so neither the session of the stage before nor the review's record is
       // added (docs/job-review.md, 「The sends the review asks for」). Every other send continues its stage's
-      // session, and opens on the record where that session cannot be resumed.
+      // session, and opens on the record where that session cannot be resumed. A part after another that opens
+      // a session with none of the part before to ask is given the handoff its run log composes.
       if send.fresh {
+        let words = match &part {
+          Some(_) => log_handoff_ahead(ground, id, &member, &words).await,
+          None => words,
+        };
         // The first stage's words open the job's own prompt, which carries its checkout's bundle from the launch.
         let carried = (member["review"]["stage"].as_i64() != Some(1)).then(|| words.clone());
 
         (words, None, carried)
       } else {
-        let carried = crate::job_review::carried(ground, &member, &prompt, &words).await;
+        let carried = crate::job_review::carried(ground, &member, &prompt, &words).await?;
+
+        leaves = first_of_stage && send.resume.is_some() && part.as_ref().is_some_and(|part| part.moves);
+
+        let carried = match (&send.resume, &part) {
+          (None, Some(_)) => log_handoff_ahead(ground, id, &member, &carried).await,
+          _ => carried,
+        };
 
         (words, send.resume, Some(carried))
       }
@@ -6375,6 +6454,7 @@ pub async fn launched<S: Sessions + Send + Sync>(
     carried,
     walked: Vec::new(),
     chosen: None,
+    leaves,
     branch: None,
   };
 
@@ -6442,11 +6522,13 @@ pub(crate) async fn called_tool(
     run: &run,
   };
   let report = match crate::agency::call_tool(ground, &caller, tool).await {
-    Ok(report) => match crate::job_review::say_done(ground, id, branch, Vec::new(), Vec::new(), None).await
-    {
-      Ok(_) => report,
-      Err(refused) => refused.error,
-    },
+    Ok(report) => {
+      match crate::job_review::say_done(ground, id, branch, Vec::new(), Vec::new(), Vec::new(), None).await
+      {
+        Ok(_) => report,
+        Err(refused) => refused.error,
+      }
+    }
     Err(report) => report,
   };
 
@@ -6487,6 +6569,7 @@ pub(crate) async fn launched_branch<S: Sessions + Send + Sync>(
     carried: Some(words.to_owned()),
     walked: Vec::new(),
     chosen: None,
+    leaves: false,
     branch: Some(branch),
   };
 

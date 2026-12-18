@@ -105,6 +105,9 @@ pub(crate) struct Standing {
   /// The parts the investigation divided the work into, each in its own implementation and verification
   /// (docs/job-review.md, 「Parts」). Fewer than two is the work as one line.
   pub(crate) parts: Vec<String>,
+  /// The repository each part works in, in the order of `parts`; empty where the investigation named none, which
+  /// takes every part for the same target (docs/job-review.md, 「Parts」).
+  pub(crate) part_repositories: Vec<String>,
   /// The investigation's report, handed to every part's implementation after the stage that named the parts.
   pub(crate) finding: Option<String>,
   /// What was found where a stage that was to run on came short, told with the check its report owes.
@@ -149,7 +152,7 @@ pub fn pipeline_kept(review_nodes: Option<String>) -> Result<Arc<Pipeline>, Stri
 const STANDING: &str = r#"SELECT "item_id", "worker_name", "state", "review_stages", "review_stage",
   "review_nodes", "review_round", "review_check", "rejections", "review_question", "review_parked",
   "review_words", "review_session", "review_step", "review_waits", "assignment_id", "prompt", "review_parts",
-  "review_finding", "resumed_from", "review_live_checks"
+  "review_part_repositories", "review_finding", "resumed_from", "review_live_checks"
   FROM "jobs" WHERE "id" = $1"#;
 
 pub(crate) async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standing, Refused> {
@@ -166,6 +169,8 @@ pub(crate) async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standin
     })
     .transpose()?;
   let parts = kept(text("review_parts"), "review_parts").map_err(fail)?;
+  let part_repositories =
+    kept(text("review_part_repositories"), "review_part_repositories").map_err(fail)?;
   let live_checks = kept(text("review_live_checks"), "review_live_checks").map_err(fail)?;
   let nodes = text("review_nodes")
     .map(|text| {
@@ -192,6 +197,7 @@ pub(crate) async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standin
     assignment: row.try_get::<Option<i64>>("", "assignment_id")?.unwrap_or_default(),
     prompt: text("prompt"),
     parts,
+    part_repositories,
     finding: text("review_finding"),
     found: Vec::new(),
     resumed_from: row.try_get("", "resumed_from")?,
@@ -1025,9 +1031,14 @@ async fn ran_out(
   };
   // The next stage opens a new session on the job's prompt, its content and its step, never on the session of the
   // stage that ran on: an implementation is given the investigation's report and its part's step, and a
-  // verification the report of the implementation it checks and the change's diff
-  // (docs/job-review.md, 「The sends the review asks for」).
-  let sent = stage_words(ground, &moved, next, content).await;
+  // verification the report of the implementation it checks and the change's diff. A part directly after another
+  // goes on in that part's session, on its head and step alone (docs/job-review.md, 「The sends the review asks
+  // for」, 「Parts」).
+  let continues = continuing(&moved, next, stages.len());
+  let sent = match continues {
+    Some(_) => continued_words(ground, &moved, next).await,
+    None => stage_words(ground, &moved, next, content).await,
+  };
   // The word that runs the stage on is the latest word of that stage's checks owed once the change is live;
   // what the other stages named stands as it was.
   let kept = checks.map(|checks| {
@@ -1061,10 +1072,11 @@ async fn ran_out(
     &format!(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = 1, "review_waits" = NULL,
            "review_step" = 'work', "review_check" = NULL, "review_words" = NULL, "review_told" = NULL,
-           "owed_words" = $3, "report" = $5, "state" = 'running', "review_session" = NULL,
+           "owed_words" = $3, "report" = $5, "state" = 'running'{forgotten},
            "review_finding" = $11, "review_nodes" = $12{live}, {SPENT_ADDED}
          WHERE "id" = $6 AND "state" IN ('starting', 'running')"#,
-      live = if kept.is_some() { r#", "review_live_checks" = $13"# } else { "" }
+      live = if kept.is_some() { r#", "review_live_checks" = $13"# } else { "" },
+      forgotten = if continues.is_some() { "" } else { r#", "review_session" = NULL"# },
     ),
     params,
   )
@@ -1104,8 +1116,8 @@ async fn ran_out(
 
   RanOut::Handed(Handover {
     words: sent,
-    session: None,
-    fresh: true,
+    fresh: continues.is_none(),
+    session: continues,
     branches: false,
   })
 }
@@ -1582,16 +1594,17 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
   };
   let kept_before = stopped.as_ref().and_then(|stopped| stopped.nodes.as_ref());
   let pipeline = pipeline_graph::of(kept_before.or(standing.nodes.as_ref()));
-  let (stages, seed, parts, finding, live_checks, looped) = match stopped {
+  let (stages, seed, parts, part_repositories, finding, live_checks, looped) = match stopped {
     Some(stopped) => (
       stopped.stages,
       stopped.stage,
       stopped.parts,
+      stopped.part_repositories,
       stopped.finding,
       stopped.live_checks,
       stopped.nodes,
     ),
-    None => (fixed_plan(&pipeline).steps, 1, None, None, None, None),
+    None => (fixed_plan(&pipeline).steps, 1, None, None, None, None, None),
   };
 
   // A new job runs its pipeline's first node, and a resumed one the node at the stage it goes on from.
@@ -1606,7 +1619,8 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
     &ground.db,
     r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $4, "review_round" = 1, "review_step" = $2,
          "review_parts" = COALESCE($5, "review_parts"), "review_finding" = COALESCE($6, "review_finding"),
-         "review_live_checks" = COALESCE($7, "review_live_checks"), "review_nodes" = $8
+         "review_live_checks" = COALESCE($7, "review_live_checks"), "review_nodes" = $8,
+         "review_part_repositories" = COALESCE($9, "review_part_repositories")
        WHERE "id" = $3"#,
     vec![
       serde_json::to_string(&stages).unwrap_or_default().into(),
@@ -1617,6 +1631,7 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
       finding.clone().into(),
       live_checks.into(),
       nodes.as_ref().map(written_nodes).into(),
+      part_repositories.clone().into(),
     ],
   )
   .await
@@ -1633,6 +1648,10 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
       .as_deref()
       .and_then(|text| serde_json::from_str(text).ok())
       .unwrap_or(standing.parts),
+    part_repositories: part_repositories
+      .as_deref()
+      .and_then(|text| serde_json::from_str(text).ok())
+      .unwrap_or(standing.part_repositories),
     finding: finding.or(standing.finding),
     ..standing
   };
@@ -1669,6 +1688,7 @@ struct Stopped {
   stages: Vec<String>,
   stage: i64,
   parts: Option<String>,
+  part_repositories: Option<String>,
   finding: Option<String>,
   live_checks: Option<String>,
   nodes: Option<Progress>,
@@ -1682,8 +1702,8 @@ async fn stopped_review(db: &DatabaseConnection, id: i64) -> Result<Option<Stopp
   };
   let Some(row) = one(
     db,
-    r#"SELECT "review_stages", "review_stage", "review_parts", "review_finding", "review_live_checks",
-         "review_nodes"
+    r#"SELECT "review_stages", "review_stage", "review_parts", "review_part_repositories", "review_finding",
+         "review_live_checks", "review_nodes"
        FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
@@ -1713,6 +1733,7 @@ async fn stopped_review(db: &DatabaseConnection, id: i64) -> Result<Option<Stopp
     stages,
     stage,
     parts: text("review_parts")?,
+    part_repositories: text("review_part_repositories")?,
     finding: text("review_finding")?,
     live_checks: text("review_live_checks")?,
     nodes,
@@ -1886,6 +1907,16 @@ async fn first_stage_content(vars: &BTreeMap<String, String>, item: i64) -> Resu
 // stands, the content that stage is given of the stage before it, and the step it works
 // (docs/job-review.md, 「The sends the review asks for」).
 pub(crate) async fn stage_words(ground: &Ground, standing: &Standing, stage: i64, content: &str) -> String {
+  let said = stage_said(ground, standing, stage, content).await;
+
+  match standing.prompt.as_deref().map(str::trim).filter(|base| !base.is_empty()) {
+    Some(base) => format!("{base}\n\n{said}"),
+    None => said,
+  }
+}
+
+// The head, the content and the step of a stage handed over, with no prompt of the job before them.
+async fn stage_said(ground: &Ground, standing: &Standing, stage: i64, content: &str) -> String {
   let head = head(ground.vars(), standing.item, Some(stage), &standing.stages).await;
   let step = fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]);
   let step = asked_on(&standing.pipeline(), stage, standing.stages.len(), step);
@@ -1893,11 +1924,24 @@ pub(crate) async fn stage_words(ground: &Ground, standing: &Standing, stage: i64
     true => step,
     false => format!("{content}\n\n{step}"),
   };
-  let said = under(head, body);
 
-  match standing.prompt.as_deref().map(str::trim).filter(|base| !base.is_empty()) {
-    Some(base) => format!("{base}\n\n{said}"),
-    None => said,
+  under(head, body)
+}
+
+/// The words of a part that goes on in the session of the part directly before it: the head, the step and what the
+/// step is asked to say, with neither the job's prompt nor the investigation's report, which that session holds
+/// already (docs/job-review.md, 「Parts」).
+pub(crate) async fn continued_words(ground: &Ground, standing: &Standing, stage: i64) -> String {
+  stage_said(ground, standing, stage, "").await
+}
+
+/// The session the part at `stage` of a plan of `count` stages goes on in: the session the job's last send left,
+/// where the part before it stands directly before it, with only reviews and tools between, and the job holds one
+/// (docs/job-review.md, 「Parts」). None for any other stage, which opens a new session.
+pub(crate) fn continuing(standing: &Standing, stage: i64, count: usize) -> Option<Resumed> {
+  match pipeline_graph::part_before(&standing.pipeline(), stage, count) {
+    Some((_, true)) => standing.session.clone(),
+    _ => None,
   }
 }
 
@@ -2154,8 +2198,10 @@ pub async fn keep_resumption(db: &DatabaseConnection, id: i64, written: &Resumed
 /// The prompt a send of the review goes out with where the job's session cannot be continued: the job's own
 /// prompt, the stage's review so far read from the job service, and the send's words. Entries of the stages before
 /// are left out, so a stage is given nothing of the work before it but what its own send carries
-/// (docs/job-review.md, 「The sends the review asks for」).
-pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str) -> String {
+/// (docs/job-review.md, 「The sends the review asks for」). An implementation is given the investigation's report
+/// too, since the words of a send that continues a session do not repeat it. An error where the job's row cannot be
+/// read.
+pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str) -> Result<String, String> {
   let id = member["id"].as_i64().unwrap_or_default();
   let item = member["itemId"].as_i64().unwrap_or_default();
   let stage = member["review"]["stage"].as_i64();
@@ -2189,10 +2235,20 @@ pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str)
     None => String::new(),
   };
 
-  format!(
-    "{}\n\n{words}",
+  let standing = standing(&ground.db, id).await.map_err(|why| why.error)?;
+  let implementing = standing.stage.is_some_and(|stage| {
+    stage_key(&standing.pipeline(), stage, standing.stages.len()) == Some("implementation")
+  });
+  let plan = match (implementing, standing.finding.as_deref().filter(|finding| !finding.trim().is_empty()))
+  {
+    (true, Some(finding)) => fill_marks(&JOB_REVIEW.stage_report, &[("report", finding)]),
+    _ => String::new(),
+  };
+
+  Ok(format!(
+    "{}{plan}\n\n{words}",
     fill_marks(&JOB_REVIEW.carried, &[("prompt", prompt), ("record", &record)])
-  )
+  ))
 }
 
 // The orderer of the job's item, as every notice of the job finds it.
@@ -2401,6 +2457,7 @@ pub async fn say_done(
   node: Option<&str>,
   live_checks: Vec<String>,
   parts: Vec<String>,
+  part_repositories: Vec<String>,
   blocked: Option<String>,
 ) -> Result<BTreeMap<String, String>, Refused> {
   let standing = standing(&ground.db, id).await?;
@@ -2464,11 +2521,15 @@ pub async fn say_done(
   // (docs/job-review.md, 「Parts」). A word said again without them keeps the ones it named before.
   if !parts.is_empty() {
     let kept = serde_json::to_string(&parts).map_err(Refused::failed)?;
+    let repositories = (!part_repositories.is_empty())
+      .then(|| serde_json::to_string(&part_repositories))
+      .transpose()
+      .map_err(Refused::failed)?;
 
     run(
       &ground.db,
-      r#"UPDATE "jobs" SET "review_parts" = $1 WHERE "id" = $2"#,
-      vec![kept.into(), id.into()],
+      r#"UPDATE "jobs" SET "review_parts" = $1, "review_part_repositories" = $2 WHERE "id" = $3"#,
+      vec![kept.into(), repositories.into(), id.into()],
     )
     .await
     .map_err(|why| Refused::failed(why.detail))?;
@@ -3456,13 +3517,20 @@ async fn passed(
       standing.round = 1;
       standing.waits = None;
       let report = standing.words.clone().unwrap_or_default();
-      let content =
-        job_branches::content_on(&ground, id, &mut standing, stage, next, plan.steps.len(), &report)
-          .await
-          .map_err(Refused::failed)?;
-      let words = stage_words(&ground, &standing, next, &content).await;
+      let continues = continuing(&standing, next, plan.steps.len()).is_some();
+      let words = match continues {
+        true => continued_words(&ground, &standing, next).await,
+        false => {
+          let content =
+            job_branches::content_on(&ground, id, &mut standing, stage, next, plan.steps.len(), &report)
+              .await
+              .map_err(Refused::failed)?;
 
-      carried_on_new(ground.clone(), sessions, id, &standing, words).await?;
+          stage_words(&ground, &standing, next, &content).await
+        }
+      };
+
+      carried_stage(ground.clone(), sessions, id, &standing, words, continues).await?;
       parts_entry(ground.vars(), id, &standing, stage).await;
 
       Ok(standing)
@@ -4153,6 +4221,19 @@ pub(crate) async fn carried_on_new<S: agent_session::Sessions + 'static>(
   standing: &Standing,
   words: String,
 ) -> Result<(), Refused> {
+  carried_stage(ground, sessions, id, standing, words, false).await
+}
+
+// A stage handed over carried as a send of its own. Where `continues` is set, the part goes on in the session its
+// row keeps, which `words` do not repeat the job's prompt for; else a new session opens on `words`.
+pub(crate) async fn carried_stage<S: agent_session::Sessions + 'static>(
+  ground: Arc<Ground>,
+  sessions: Option<Arc<S>>,
+  id: i64,
+  standing: &Standing,
+  words: String,
+  continues: bool,
+) -> Result<(), Refused> {
   // A send going out has said nothing yet of its work being done: a word a send left whose end was never heard goes.
   if let Err(why) = forget_said(&ground.db, id).await {
     eprintln!("job {id}: a word that its work is done was not let go: {}", why.detail);
@@ -4160,11 +4241,14 @@ pub(crate) async fn carried_on_new<S: agent_session::Sessions + 'static>(
 
   run(
     &ground.db,
-    r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3, "rejections" = $4,
+    &format!(
+      r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3, "rejections" = $4,
          "review_waits" = $5, "review_step" = $6, "review_check" = NULL, "review_words" = NULL,
-         "review_told" = NULL, "owed_words" = $7, "review_session" = NULL, "review_finding" = $9,
+         "review_told" = NULL, "owed_words" = $7{forgotten}, "review_finding" = $9,
          "review_nodes" = $10
        WHERE "id" = $8"#,
+      forgotten = if continues { "" } else { r#", "review_session" = NULL"# },
+    ),
     vec![
       serde_json::to_string(&standing.stages).unwrap_or_default().into(),
       standing.stage.into(),
@@ -4180,7 +4264,7 @@ pub(crate) async fn carried_on_new<S: agent_session::Sessions + 'static>(
   )
   .await?;
 
-  carry(ground, sessions, id, standing, words, true).await;
+  carry(ground, sessions, id, standing, words, !continues).await;
 
   Ok(())
 }

@@ -208,6 +208,30 @@ pub fn slot_at(pipeline: &Pipeline, stage: i64, count: usize) -> Option<Slot<'_>
   layout(pipeline, count.max(1)).get(at).copied()
 }
 
+/// The stage of the part before the one stage `stage` of a plan of `count` stages works: the stage of the same
+/// repeated work node one run earlier, and whether it is the part directly before, that is, whether only nodes that
+/// run no session of their own, a review or a tool, stand between the two. None where the stage is no run of a
+/// repeated work node after its first.
+pub fn part_before(pipeline: &Pipeline, stage: i64, count: usize) -> Option<(i64, bool)> {
+  let slots = layout(pipeline, count.max(1));
+  let at = usize::try_from(stage).ok()?.checked_sub(1)?;
+  let here = *slots.get(at)?;
+
+  if here.node.kind != NodeKind::Work || here.node.repeat.is_none() || here.part < 2 {
+    return None;
+  }
+
+  let earlier = slots[..at]
+    .iter()
+    .rposition(|slot| slot.node.key == here.node.key && slot.part == here.part - 1)?;
+  let between = &slots[earlier + 1..at];
+
+  Some((
+    number(earlier),
+    between.iter().all(|slot| matches!(slot.node.kind, NodeKind::Review | NodeKind::Tool)),
+  ))
+}
+
 /// The node whose seat stage `stage` of a plan of `count` stages runs its sends on; none where no node does.
 pub fn seat_node_at(pipeline: &Pipeline, stage: i64, count: usize) -> Option<&Node> {
   seat_node(pipeline, &node_at(pipeline, stage, count)?.key)

@@ -2,7 +2,7 @@
 
 use agency_jobs::pipeline_graph::{
   Next, Outcome, Progress, State, branch_ended, check, default, fork_stage, install, join_ready, layout,
-  named, next, node_at, runnable, seat_node, send_back_most, steps,
+  named, next, node_at, part_before, runnable, seat_node, send_back_most, steps,
 };
 use policy::job_review::{
   Condition, Edge, JOB_REVIEW, Node, NodeAgent, NodeKind, NodeTool, Pipeline, Repeat,
@@ -668,6 +668,29 @@ fn running(progress: &Progress) -> Vec<(&str, State, usize)> {
     .filter(|(_, at)| at.state == State::Running)
     .map(|(key, at)| (key.as_str(), at.state, at.part))
     .collect()
+}
+
+#[test]
+fn the_part_before_is_found_with_whether_it_stands_directly_before() {
+  let before = |pipeline: &Pipeline, count| {
+    (1..=i64::try_from(count).unwrap())
+      .map(|stage| part_before(pipeline, stage, count))
+      .collect::<Vec<_>>()
+  };
+
+  // The default plan of two parts: the investigation, both implementations, the verification.
+  assert_eq!(before(dev(), 4), [None, None, Some((2, true)), None]);
+  assert_eq!(before(dev(), 5), [None, None, Some((2, true)), Some((3, true)), None]);
+  assert_eq!(before(dev(), 1), [None]);
+
+  // A review between two parts runs no session of its own, so the part before stays directly before.
+  assert_eq!(before(&interleaved(), 6), [None, None, None, Some((2, true)), None, None]);
+
+  // A check between them runs one, so the part before is not directly before.
+  let mut checked = interleaved();
+
+  at(&mut checked, PART_REVIEW).kind = NodeKind::Check;
+  assert_eq!(before(&checked, 6), [None, None, None, Some((2, false)), None, None]);
 }
 
 #[test]

@@ -212,6 +212,27 @@ impl Route for SayDone {
       }
     }
 
+    let part_repositories =
+      ask.part_repositories.iter().map(|name| name.trim().to_owned()).collect::<Vec<String>>();
+
+    if !part_repositories.is_empty() && part_repositories.len() != parts.len() {
+      return Err(bad(format!(
+        "an investigation names a repository for none of its parts or for each of them: {} parts, {} repositories",
+        parts.len(),
+        part_repositories.len()
+      )));
+    }
+
+    if part_repositories.iter().any(String::is_empty) {
+      return Err(bad("a repository of a part says which repository it is".to_owned()));
+    }
+
+    for name in &part_repositories {
+      if agency_server::repositories::named(&call.ground().db, name).await?.is_none() {
+        return Err(bad(format!("a part names the repository {name}, which agency does not know")));
+      }
+    }
+
     let blocked = ask.blocked.as_deref().map(str::trim).map(str::to_owned);
 
     if blocked.as_deref().is_some_and(str::is_empty) {
@@ -245,6 +266,7 @@ impl Route for SayDone {
       job.node.as_deref(),
       live_checks.clone(),
       parts.clone(),
+      part_repositories.clone(),
       blocked.clone(),
     )
     .await?;

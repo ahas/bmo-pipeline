@@ -998,6 +998,259 @@ async fn a_review_step_whose_prefix_moved_mid_job_asks_its_session_for_the_hando
   assert_eq!(kept["prefix"], "the prefix every command stands under now");
 }
 
+// A job at the second part of its work: four stages, the second part's implementation the one under way, the
+// parts naming `repositories`, and the seat the first part took named `earlier`, with the second part's own stage
+// holding a seat already where `reworked` says its first send went out.
+async fn parted_job(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  id: i64,
+  repositories: &[&str],
+  earlier: &str,
+  reworked: bool,
+) {
+  job_on(scratch, home, id, id * 10, "# item\n\nDo the work.").await;
+
+  let mut taken = json!({ "2": { "role": "worker", "agent": earlier, "provider": null, "model": null } });
+
+  if reworked {
+    taken["3"] = json!({ "role": "worker", "agent": "worker-01", "provider": null, "model": null });
+  }
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'reviewing', "review_stages" = $2, "review_stage" = 3,
+           "review_parts" = '["Part one","Part two"]', "review_part_repositories" = $3,
+           "review_finding" = 'The investigation found the guard in area.rs.', "stage_taken" = $4
+         WHERE "id" = $1"#,
+      vec![
+        id.into(),
+        json!(["Investigate", "Part one", "Part two", "Verify"]).to_string().into(),
+        (!repositories.is_empty()).then(|| json!(repositories).to_string()).into(),
+        taken.to_string().into(),
+      ],
+    )
+    .await;
+}
+
+// The session the job's first part left, on the road the job's next send takes.
+async fn left_on_the_road(ground: &agency_server::places::Ground, session: &str) -> Resumed {
+  let road = agency_server::road::for_job(
+    ground,
+    Some("worker"),
+    Some("helper"),
+    None,
+    &[],
+    Some("harness"),
+    agency_server::control::claude_accounts::Carrying::Own(crate::support::grounds::SEED_OWNER),
+    &agency_server::role_agents::Taker::of_account(None),
+  )
+  .await
+  .unwrap();
+  let (taken, _) = road.going().expect("a road");
+
+  Resumed {
+    account: None,
+    provider: taken.provider.clone(),
+    model: taken.model.clone(),
+    session: session.to_owned(),
+    effort: None,
+    prefix: None,
+  }
+}
+
+// What the second part's send did, given the parts' repositories, the seat the first part took, whether the part
+// had sent already, and the session it was handed: the sends the backend saw and the notes the item holds.
+async fn second_part_sent(
+  id: i64,
+  repositories: &[&str],
+  earlier: &str,
+  reworked: bool,
+) -> (Vec<(String, Option<String>, String)>, Vec<Value>) {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = seeded_with(scratch.db(), home.path(), &vars).await;
+  let handoff = "Done: part one. Left: part two.";
+
+  parted_job(&scratch, home.path(), id, repositories, earlier, reworked).await;
+
+  let left = left_on_the_road(&ground, "left-1").await;
+  let sessions = StandIn::answering(&[(handoff, "left-1"), ("Part two is done.", "next-1")]);
+
+  launched(
+    &ground,
+    Some(sessions.clone()),
+    id,
+    Some(ReviewSend {
+      words: "Do part two now.".to_owned(),
+      resume: Some(left),
+      fresh: false,
+    }),
+  )
+  .await
+  .unwrap()
+  .expect("the send's end");
+
+  let notes = peers.lock().unwrap().notes.get(&(id * 10)).cloned().unwrap_or_default();
+
+  (sessions.sends(), notes)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_the_same_repository_goes_on_in_the_session_before_it_and_asks_no_handoff() {
+  let (sends, notes) = second_part_sent(21, &["area", "area"], "worker-01", false).await;
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
+  assert_eq!(sends[0].2, "Do part two now.");
+  assert!(notes.is_empty(), "{notes:?}");
+
+  // Parts that name no repository are taken for the same target.
+  let (sends, _) = second_part_sent(22, &[], "worker-01", false).await;
+
+  assert_eq!((sends.len(), sends[0].1.as_deref()), (1, Some("left-1")), "{sends:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_another_repository_opens_a_new_session_on_the_handoff_the_session_before_it_wrote() {
+  let (sends, notes) = second_part_sent(23, &["area", "other"], "worker-01", false).await;
+
+  assert_eq!(sends.len(), 2, "{sends:?}");
+  assert_eq!(
+    (sends[0].1.as_deref(), sends[0].2.as_str()),
+    (Some("left-1"), JOB_HANDOFF.instruction.as_str())
+  );
+  assert_eq!(sends[1].1, None, "the part opens a session of its own");
+  assert!(sends[1].2.contains("Done: part one. Left: part two."), "{}", sends[1].2);
+  assert!(
+    sends[1].2.contains("The investigation found the guard in area.rs."),
+    "the new session is given the plan the words of a continued session leave out: {}",
+    sends[1].2
+  );
+  assert!(sends[1].2.contains("Do part two now."), "{}", sends[1].2);
+  assert_eq!(notes.len(), 1, "{notes:?}");
+  assert_eq!(notes[0]["labels"]["source"], "session");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_on_another_seat_opens_a_new_session_on_the_handoff_though_its_repository_is_the_same() {
+  let (sends, notes) = second_part_sent(24, &["area", "area"], "worker-02", false).await;
+
+  assert_eq!(sends.len(), 2, "{sends:?}");
+  assert_eq!(sends[1].1, None);
+  assert_eq!(notes.len(), 1, "{notes:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_inside_a_part_goes_on_in_its_session_and_asks_no_handoff_again() {
+  let (sends, notes) = second_part_sent(25, &["area", "other"], "worker-02", true).await;
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
+  assert!(notes.is_empty(), "{notes:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_with_no_session_before_it_opens_on_the_handoff_the_run_log_composes_and_notes_it() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = seeded_with(scratch.db(), home.path(), &vars).await;
+  let mut log = RunLog::new(Target {
+    agent: "helper".to_owned(),
+    kind: agency_server::run_log::AgentKind::Unnamed,
+    run: "job-26".to_owned(),
+    chat_id: None,
+    job_id: Some(26),
+  });
+
+  log.write(scratch.db(), said("text", "Part one: the parser reads the new field.")).await;
+  parted_job(&scratch, home.path(), 26, &["area", "area"], "worker-01", false).await;
+
+  let sessions = StandIn::answering(&[("Part two is done.", "fresh-2")]);
+
+  launched(
+    &ground,
+    Some(sessions.clone()),
+    26,
+    Some(ReviewSend {
+      words: "# item 260\n\nDo part two now.".to_owned(),
+      resume: None,
+      fresh: true,
+    }),
+  )
+  .await
+  .unwrap()
+  .expect("the send's end");
+
+  let sends = sessions.sends();
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(sends[0].1, None);
+  assert!(
+    sends[0].2.starts_with("# item 260\n\n## The last session's handoff\n"),
+    "{}",
+    sends[0].2
+  );
+  assert!(sends[0].2.contains("Part one: the parser reads the new field."), "{}", sends[0].2);
+  assert!(sends[0].2.contains("Do part two now."), "{}", sends[0].2);
+
+  let notes = peers.lock().unwrap().notes.get(&260).cloned().unwrap_or_default();
+
+  assert_eq!(notes.len(), 1, "{notes:?}");
+  assert_eq!(notes[0]["labels"]["source"], "log");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_part_whose_model_changed_opens_on_the_handoff_the_plan_and_its_own_words() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = seeded_with(scratch.db(), home.path(), &vars).await;
+  let handoff = "Done: part one. Left: part two.";
+
+  parted_job(&scratch, home.path(), 27, &["area", "area"], "worker-01", false).await;
+
+  let left = Resumed {
+    account: None,
+    provider: "claude-code".to_owned(),
+    model: "claude-sonnet-5".to_owned(),
+    session: "left-1".to_owned(),
+    effort: None,
+    prefix: None,
+  };
+  let sessions = StandIn::answering(&[(handoff, "left-1"), ("Part two is done.", "next-1")]);
+
+  launched(
+    &ground,
+    Some(sessions.clone()),
+    27,
+    Some(ReviewSend {
+      words: "Do part two now.".to_owned(),
+      resume: Some(left),
+      fresh: false,
+    }),
+  )
+  .await
+  .unwrap()
+  .expect("the send's end");
+
+  let sends = sessions.sends();
+
+  assert_eq!(sends.len(), 2, "{sends:?}");
+  assert_eq!(sends[1].1, None);
+
+  let first = |needle: &str| sends[1].2.find(needle).unwrap_or_else(|| panic!("{needle}: {}", sends[1].2));
+
+  assert!(first(handoff) < first("The investigation found the guard in area.rs."));
+  assert!(first("The investigation found the guard in area.rs.") < first("Do part two now."));
+  assert_eq!(peers.lock().unwrap().notes.get(&270).map(Vec::len), Some(1));
+}
+
 // The first stage's end writes its report as the plan's finding too, so a job at its second stage holds one text
 // in both; the handoff tells it once.
 #[tokio::test]
