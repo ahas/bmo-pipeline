@@ -357,6 +357,45 @@ async fn an_ended_item_is_read_again_only_once_a_deployment_moved() {
   assert_eq!(stood, json!([]), "a moved deployment takes the ended item's record back: {stood}");
 }
 
+// "the handled commit is recorded only when every take-back succeeded": a take-back the job service refuses leaves
+// the deployment unhandled, so the next pass reads the ended item again and does what the failed pass could not.
+#[tokio::test]
+async fn an_ended_item_whose_take_back_failed_is_taken_back_by_the_next_pass() {
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+  let checkouts: BTreeMap<String, PathBuf> = [("web".to_owned(), place.path().to_path_buf())].into();
+  let deployments = StandIn::default();
+  let home = Path::new("/nonexistent");
+  let state = Follow::default();
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
+  peers.lock().unwrap().items.insert(76, ended(76, "done", "web", &first));
+
+  // The deployment moved, but the peer answers the take-back with a refusal: the record stays, and the moved
+  // commit is not kept as handled.
+  peers.lock().unwrap().failing.insert("/items/76/closes".to_owned());
+  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+
+  let stood = peers.lock().unwrap().items[&76]["closeRecord"].clone();
+
+  assert_eq!(
+    stood,
+    json!([{ "repository": "web", "phase": "waiting-batch", "commit": first }]),
+    "a take-back that failed leaves the ended item's record: {stood}"
+  );
+
+  // The same deployment, the same state: the next pass reads the ended item again and takes its record back.
+  peers.lock().unwrap().failing.remove("/items/76/closes");
+  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+
+  let stood = peers.lock().unwrap().items[&76]["closeRecord"].clone();
+
+  assert_eq!(stood, json!([]), "the pass after a failed take-back does it again: {stood}");
+  assert!(deployments.started().is_empty(), "an ended item starts no deployment");
+}
+
 #[tokio::test]
 async fn an_ended_item_whose_commit_is_not_live_keeps_its_record_and_starts_no_deployment() {
   let scratch = Scratch::new().await;
