@@ -313,6 +313,14 @@ async fn a_stage_of_a_graph_installed_after_the_launch_takes_the_agent_its_node_
   let graph = graph("Late key test", Some("pinned-coder"), None);
 
   agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  // The account the launch was for pays, so it holds a key of its own for the road the seat stands on.
+  scratch
+    .run(
+      r#"INSERT INTO "personal_supply" ("owner_account", "road", "secret", "place", "added_at")
+         VALUES ($1, 'deepseek', 'key', 1, 0)"#,
+      vec![OWNER.into()],
+    )
+    .await;
 
   let row = carried_on(&scratch, ground, &graph, 861, Some(OWNER)).await;
 
