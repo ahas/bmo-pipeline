@@ -298,6 +298,50 @@ async fn a_run_whose_owner_holds_nothing_on_the_object_is_refused() {
   assert!(!stopped(&said), "{said:?}");
 }
 
+// A job whose holder is gone from the registers says its word for the agent its send works on: the job's own line
+// by the agent its row keeps, and the owner who edits that agent, not another's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_whose_holder_was_deleted_says_its_word_for_the_agent_its_send_works_on() {
+  let held = standing(Some(true)).await;
+  let run = held.job_run("head-b").await;
+
+  held.acts(run, 2);
+
+  for (seat, owner) in [("seat-of-two", 2_i64), ("seat-of-one", 1)] {
+    held
+      .scratch
+      .run(
+        r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "owner_account")
+           VALUES ($1, 'worker', 'claude-code', 'model', $2)"#,
+        vec![seat.into(), owner.into()],
+      )
+      .await;
+  }
+
+  let said = |held: &Standing| held.call(Method::POST, "/work-done", "worker-token", json!({ "runName": "job-1" }));
+
+  held
+    .scratch
+    .run(
+      r#"UPDATE "jobs" SET "holder_name" = 'deleted-seat', "item_agent" = 'seat-of-one' WHERE "id" = 1"#,
+      vec![],
+    )
+    .await;
+
+  let refused = said(&held).await;
+
+  assert_eq!((refused.0, code(&refused)), (403, Some("run-not-acting")), "{refused:?}");
+
+  held
+    .scratch
+    .run(r#"UPDATE "jobs" SET "item_agent" = 'seat-of-two' WHERE "id" = 1"#, vec![])
+    .await;
+
+  let accepted = said(&held).await;
+
+  assert!(!stopped(&accepted), "{accepted:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_run_of_an_agent_no_account_owns_stands_for_the_platform_that_owns_the_object() {
   let held = standing(Some(true)).await;

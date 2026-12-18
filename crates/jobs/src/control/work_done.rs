@@ -16,6 +16,7 @@ use crate::pipeline_graph::{Progress, State};
 
 use agency_server::control::{Bearer, Call, Refused, Route, answer};
 use agency_server::job_facts::kept;
+use agency_server::order_run::dispatch;
 use agency_server::places::Ground;
 use agency_server::relations::{Kind, Relation};
 use agency_server::run_acting::{self, Needs};
@@ -36,12 +37,14 @@ pub struct RunningJob {
   pub run: Option<i64>,
   /// The node of the branch working in the run; none for the job's own run.
   pub node: Option<String>,
+  /// The agent the send works on, which its job or its branch was let in on; none where it holds none.
+  pub seat: Option<String>,
 }
 
 pub async fn running_job(ground: &Ground, bearer: &Bearer, run_name: &str) -> Result<RunningJob, Refused> {
   let job = one(
     &ground.db,
-    r#"SELECT "id", "worker_name", "holder_name", "run_id" FROM "jobs"
+    r#"SELECT "id", "worker_name", "holder_name", "run_id", "item_agent" FROM "jobs"
        WHERE "run_name" = $1 AND "state" IN ('starting', 'running')
        ORDER BY "id" DESC LIMIT 1"#,
     vec![run_name.into()],
@@ -54,6 +57,7 @@ pub async fn running_job(ground: &Ground, bearer: &Bearer, run_name: &str) -> Re
       holder: job.try_get("", "holder_name")?,
       run: job.try_get("", "run_id").ok().flatten(),
       node: None,
+      seat: job.try_get::<Option<String>>("", "item_agent")?.filter(|seat| !seat.is_empty()),
     }),
     None => branch_job(&ground.db, run_name).await?,
   }
@@ -101,13 +105,35 @@ async fn branch_job(db: &DatabaseConnection, run_name: &str) -> Result<Option<Ru
     return Ok(None);
   };
 
+  let seat = match &at.seat {
+    Some(token) => dispatch::request(db, token).await.map_err(Refused::failed)?.and_then(|held| held.seat),
+    None => None,
+  };
+
   Ok(Some(RunningJob {
     id,
     checkout: job.try_get("", "worker_name")?,
     holder: job.try_get("", "holder_name")?,
     run: at.ledger,
     node: Some(node.to_owned()),
+    seat,
   }))
+}
+
+// What the run's owner must edit to say the work is done: the job's holder, a supervisor or an agent; where no such
+// holder stands any more, the agent the send works on, which cannot be deleted while it holds that send.
+async fn judged_object(ground: &Ground, job: &RunningJob) -> Result<String, Refused> {
+  if agency_server::supervisors::named(&ground.db, &job.holder).await?.is_some() {
+    return Ok(Kind::Supervisor.object(&job.holder));
+  }
+
+  let held = agency_server::role_agents::named(&ground.db, &job.holder).await?.is_some();
+  let name = match &job.seat {
+    Some(seat) if !held => seat,
+    _ => &job.holder,
+  };
+
+  Ok(Kind::Agent.object(name))
 }
 
 fn bad(why: String) -> Refused {
@@ -204,15 +230,13 @@ impl Route for SayDone {
     let job = running_job(ground, call.bearer(), run_name).await?;
     let job_id = job.id;
 
-    // A run's program says it only for a run that is open and stands for an owner who edits the job's holder.
+    // A run's program says it only for a run that is open and stands for an owner who edits the job's holder, or,
+    // where the holder is no longer registered, the agent the send works on.
     if matches!(call.bearer(), Bearer::Run { .. }) {
-      let kind = match agency_server::supervisors::named(&ground.db, &job.holder).await? {
-        Some(_) => Kind::Supervisor,
-        None => Kind::Agent,
-      };
+      let object = judged_object(ground, &job).await?;
       let runs = run_acting::of_job(ground, job.run, &job.checkout, run_name).await?;
 
-      run_acting::judge(ground, &runs, &Needs::on(Relation::Editor, &kind.object(&job.holder))).await?;
+      run_acting::judge(ground, &runs, &Needs::on(Relation::Editor, &object)).await?;
     }
 
     let heads = crate::job_review::say_done(

@@ -1540,6 +1540,40 @@ async fn a_job_whose_stage_names_no_agent_falls_back_to_the_next_login_of_its_ro
   );
 }
 
+// A job whose holder is no agent the store holds any more pays on the account its launch was for, which its stage
+// seats keep: the supply it goes out on names that account, so the next login is walked as the owner's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_whose_holder_was_deleted_goes_on_to_the_next_login_on_the_account_its_launch_was_for() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = unnamed_on_two_logins(&scratch, home.path()).await;
+
+  rests(&scratch, "default").await;
+
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
+    sends: vec![],
+  };
+  let deleted = Carried {
+    holder: "deleted-seat",
+    ..job()
+  };
+
+  tokio::time::timeout(Duration::from_secs(60), carry_job(&ground, &deleted, &mut carrier))
+    .await
+    .expect("the job does not wait for its first login")
+    .unwrap()
+    .expect("an end");
+
+  assert_eq!(carrier.sends[0].0.account.as_deref(), Some("second"));
+
+  let chosen = agency_server::supply::chosen_for(&ground.roots.data, &agency_server::supply::job_key(7))
+    .expect("the job's supply is kept");
+
+  assert_eq!(chosen.account, Some(crate::support::grounds::SEED_OWNER));
+}
+
 // A job held with every login of its seats resting goes out as soon as a later login reopens, the first still
 // resting.
 #[tokio::test(flavor = "multi_thread")]

@@ -3375,7 +3375,7 @@ async fn supply_of_send(
   taken: &Road,
   owned_passed: bool,
 ) -> Result<agency_server::supply::Choice, String> {
-  let account = agency_server::supply::payer_of(ground, job.holder).await.map_err(|why| why.detail)?;
+  let account = job_account(ground, job.id, job.holder).await?;
   let room = room_of_job(ground, job.id).await;
   let asked = agency_server::supply::Asked {
     kind: agency_server::supply::Kind::Job,
@@ -3448,7 +3448,7 @@ async fn wait_for_supply(
     .await;
     noted_line(ground, job.id, &closed.sentence).await;
 
-    let account = agency_server::supply::account_of(ground, job.holder).await.map_err(|why| why.detail)?;
+    let account = job_account(ground, job.id, job.holder).await?;
     let told = agency_server::supply::told::Told {
       supervisor: Some(job.holder.to_owned()).filter(|holder| !holder.is_empty()),
       room: room_of_job(ground, job.id).await,
@@ -3920,6 +3920,16 @@ async fn seat_runs(
 /// job or its stage seats cannot be read.
 async fn launch_account(ground: &Ground, id: i64) -> Result<Option<i64>, String> {
   Ok(stage_seats_of(ground, id).await?.and_then(|config| config.account))
+}
+
+/// The account a job's runs are paid for: the one its launch was for, which stays with the job after the seat that
+/// started it is deleted, and only where its stage seats keep none, the one its holder acts for.
+pub(crate) async fn job_account(ground: &Ground, id: i64, holder: &str) -> Result<Option<i64>, String> {
+  if let Some(account) = launch_account(ground, id).await? {
+    return Ok(Some(account));
+  }
+
+  agency_server::supply::payer_of(ground, holder).await.map_err(|why| why.detail)
 }
 
 async fn stage_seats_of(ground: &Ground, id: i64) -> Result<Option<StageSeats>, String> {
