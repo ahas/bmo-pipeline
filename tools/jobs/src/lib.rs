@@ -11,9 +11,15 @@ use bmo_agency_client::{
 use serde_json::{Value, json};
 use tool_call::{Answer, Asked, CHAT_VARIABLE, Control, Handed, Session};
 
-/// The run record's variable naming the messages the send answers, their numbers comma-separated
+/// The run record's variable naming the messages the send started on, their numbers comma-separated
 /// (agency's `door::place_run::run_environment`).
 const MESSAGES_VARIABLE: &str = "BMO_RUN_MESSAGES";
+/// The run record's variable naming the run standing in the calling program's place, which the place's note of
+/// the words pushed into it stands under (agency's `door::place_run`).
+const RUN_NAME_VARIABLE: &str = "BMO_RUN_NAME";
+/// The place's note of the room messages pushed into the run standing in it, beside its run record (agency's
+/// `door::place_run::pushed_file`).
+const PUSHED_FILE: &str = "pushed.json";
 
 /// The namespace the entries are shown under, the name the supervisor's own server stands under, so a program
 /// calls each by the same name wherever it stands.
@@ -102,7 +108,11 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
   let answered = match entry.strip_prefix(&format!("{NAMESPACE}/")) {
     Some("file_item") => match read::<FileItem>(arguments) {
       Ok(item) => {
-        let (room, messages) = answered_send(session);
+        let (room, held) = answered_send(session);
+        let messages = match chosen_messages(held, &item.answering) {
+          Ok(messages) => messages,
+          Err(refused) => return refused,
+        };
         let ask = ItemFilingAsk {
           agent_name: agent,
           room,
@@ -127,7 +137,11 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
     },
     Some("rewrite_item") => match read::<ItemRewrite>(arguments) {
       Ok(rewrite) => {
-        let (room, messages) = answered_send(session);
+        let (room, held) = answered_send(session);
+        let messages = match chosen_messages(held, &rewrite.answering) {
+          Ok(messages) => messages,
+          Err(refused) => return refused,
+        };
         let ask = ItemRewriteAsk {
           agent_name: agent,
           room,
@@ -194,18 +208,78 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
   }
 }
 
-// The room and the messages the session's send answers, read off the run record agency wrote for the calling
-// program (`tool_call::session::Session::run_variable`): none where its run answers no room, empty where it
-// answers no messages. A filing and an instruction carry them so the item can say where and in what words it
-// was asked.
+// The room the session's send answers and the numbers of the messages its run holds, read off the record agency
+// wrote for the calling program (`tool_call::session::Session::run_variable`): the messages it started on, then
+// those pushed into it since. None where its run answers no room, empty where it holds no messages. A filing and
+// an instruction carry those of them they answer so the item can say where and in what words it was asked.
 fn answered_send(session: &Session) -> (Option<i64>, Vec<i64>) {
   let room = session.run_variable(CHAT_VARIABLE).and_then(|room| room.trim().parse().ok());
-  let messages = session
+  let mut messages: Vec<i64> = session
     .run_variable(MESSAGES_VARIABLE)
     .map(|messages| messages.split(',').filter_map(|number| number.trim().parse().ok()).collect())
     .unwrap_or_default();
 
+  for message in pushed_messages(session) {
+    if !messages.contains(&message) {
+      messages.push(message);
+    }
+  }
+
   (room, messages)
+}
+
+// The numbers of the room messages agency noted as pushed into the run standing in the session's place, in the
+// order they went in; none where the place, its run or its note is missing, or the note stands under another
+// run's name (agency's `door::place_run::pushed_messages`).
+fn pushed_messages(session: &Session) -> Vec<i64> {
+  #[derive(serde::Deserialize)]
+  struct Pushed {
+    run: String,
+    messages: Vec<i64>,
+  }
+
+  let Some(place) = session.labels.place.as_deref() else { return vec![] };
+  let Some(run) = session.run_variable(RUN_NAME_VARIABLE) else { return vec![] };
+  let Ok(record) = std::fs::read_to_string(place.join(PUSHED_FILE)) else {
+    return vec![];
+  };
+  let Ok(noted) = serde_json::from_str::<Pushed>(&record) else { return vec![] };
+
+  if noted.run == run { noted.messages } else { vec![] }
+}
+
+// The messages a filing or an instruction answers: those the call names, each one of the run's own, or the run's
+// one message where it names none. A run holding several, with none named, is refused rather than guessed at, as
+// agency's own server refuses it (agency's `crates/server/src/mcp.rs`), in the same words.
+fn chosen_messages(held: Vec<i64>, answering: &[i64]) -> Result<Vec<i64>, Answer> {
+  let numbers = || held.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+
+  if answering.is_empty() {
+    return match held.len() {
+      0 | 1 => Ok(held),
+      _ => Err(Answer::failure(format!(
+        "Your run holds the messages {}. Name the ones this call answers in `answering`.",
+        numbers()
+      ))),
+    };
+  }
+
+  if let Some(unknown) = answering.iter().find(|number| !held.contains(number)) {
+    return Err(Answer::failure(format!(
+      "The message {unknown} is not one your run holds. Its messages are {}.",
+      if held.is_empty() { "none".to_owned() } else { numbers() }
+    )));
+  }
+
+  let mut chosen = Vec::new();
+
+  for number in answering {
+    if !chosen.contains(number) {
+      chosen.push(*number);
+    }
+  }
+
+  Ok(chosen)
 }
 
 // The arguments as the entry takes them, or a failed call saying why they do not fit.

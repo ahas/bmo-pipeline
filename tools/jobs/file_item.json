@@ -63,7 +63,15 @@
           }
         }
       },
-      "description": "The words the item was asked in. Leave it out: agency writes the messages your run answers, each with who said it and when, as they were said. Name it only for words standing in no message of those."
+      "description": "The words the item was asked in. Leave it out: agency writes the messages named in `answering`, each with who said it and when, as they were said. Name it only for words standing in no message of those."
+    },
+    "answering": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "int64"
+      },
+      "description": "The numbers of the messages this item answers, as they stand at the head of each line you were given. Name them whenever your run holds more than one message; the item's conversation is those messages and no other. Left out where the run holds one, which is then the one."
     },
     "queueName": {
       "type": "string",

@@ -1,8 +1,8 @@
 # agency/file_item, agency/rewrite_item, agency/stop_job, agency/move_job, agency/review_job
 
 Each call acts for the supervisor this session is held by; no argument names another agent. A filing and a further
-instruction carry the room and the messages your run answers, read off the run record agency wrote for it, so the
-item says where and in what words it was asked.
+instruction carry the room and the messages named in `answering`, read off the run record agency wrote for the
+place, with the words pushed into that run since it started, so the item says where and in what words it was asked.
 
 ## agency/file_item
 
@@ -22,9 +22,13 @@ Files an item in the job service. It is raised as the account owner's own word a
   (file and line where you saw it), what you checked it against, a choice you already made. The investigation
   starts from it instead of finding it again, so write what you saw, not guesses. Leave it out where you looked
   into nothing.
-- `conversation`: the words the item was asked in, left out in almost every filing: agency writes the messages your
-  run answers, each with who said it and when, as they were said. Name pieces only for words that stand in no
+- `conversation`: the words the item was asked in, left out in almost every filing: agency writes the messages named
+  in `answering`, each with who said it and when, as they were said. Name pieces only for words that stand in no
   message of those, such as a document's own terms or a word handed to you outside the room.
+- `answering`: the numbers of the messages this item answers, as they stand at the head of each line you were given.
+  Your run holds the messages it started on and those pushed into it since; name the ones this item answers whenever
+  it holds more than one, and the item's conversation is those messages and no other. Left out where the run holds
+  one, which is then the one. A run holding several, with none named, is refused rather than guessed at.
 - `queueName` (required): the queue it is filed in. In a room whose owning service answers a queue of its own, the
   item goes to that queue and scope, whatever `queueName` names.
 - `repository`: the repository the work is in, exactly as `bmo repository list` names it, so only that
@@ -45,7 +49,7 @@ bmo use agency/file_item --json '{"queueName": "<queue>", "title": "<title>", "g
 Answer: `{"id", "state", "scope", "labels", "conversation", "raisedFrom", "wordsRefused"}`. `conversation` is the
 pieces the item now holds, as they were written; `raisedFrom` is null where it holds any, and the one piece the item
 was raised from — your own filing — where it holds none; `wordsRefused` is null, or the sentence saying why the
-messages your run answers could not be read (file again naming the pieces yourself where the words matter).
+messages named in `answering` could not be read (file again naming the pieces yourself where the words matter).
 
 ## agency/rewrite_item
 
@@ -61,7 +65,10 @@ condition is added to work already filed — that is what moves the goal, not a 
 - `background`: what stands around the work now; left out, it stands.
 - `found`: what was found of the work, as it now stands; left out, it stands.
 - `conversation`: the pieces this instruction adds, standing behind the conversation that stood. Leave it out and
-  agency adds the messages your run answers, as they were said.
+  agency adds the messages named in `answering`, as they were said.
+- `answering`: the numbers of the messages this instruction was said in, as they stand at the head of each line you
+  were given. Name them whenever your run holds more than one message; only those are added to the item's
+  conversation. Left out where the run holds one, which is then the one.
 - Name at least one of `goal`, `background` and `conversation`.
 
 ```
@@ -148,6 +155,7 @@ why.
 | Refusal | What to do |
 |---|---|
 | `this session is held by no supervisor` | Call from a supervisor's session; nothing was filed, stopped or reviewed. |
+| `Your run holds the messages ...` | Name the messages this call answers, each one of those the sentence lists, in `answering`, and call again. |
 | `bad-request` | Fix the argument the sentence names and call again. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |
 | `foreign-repository` | The repository belongs to another account or unit, and your work may not run in it; tell the asker so. |

@@ -64,7 +64,15 @@
           }
         }
       },
-      "description": "The words this instruction was said in, which stand BEHIND the conversation that stood. Leave\nit out: agency adds the messages your run answers, each with who said it and when, as they were said."
+      "description": "The words this instruction was said in, which stand BEHIND the conversation that stood. Leave\nit out: agency adds the messages named in `answering`, each with who said it and when, as they were said."
+    },
+    "answering": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "int64"
+      },
+      "description": "The numbers of the messages this instruction was said in, as they stand at the head of each line you were given. Name them whenever your run holds more than one message; only those are added to the item's conversation. Left out where the run holds one, which is then the one."
     }
   }
 }

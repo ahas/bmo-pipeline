@@ -1,8 +1,9 @@
 //! The job tools on a node (docs/tools.md, 「The job tools on a node」): each entry asks its route of agency's server
 //! for the supervisor the session's record is held by, whatever its arguments say, a filing and an instruction
-//! carrying the room and the messages their place's run record names; a record held by nobody is refused
-//! before agency is asked, and a refusal answered with agency's status, code and sentence. The manifest is held to
-//! the tool, and each input schema to the type the supervisor's own server reads.
+//! carrying the room and the messages their place's run record and its note of the words pushed into the run name,
+//! of which the call names the ones it answers; a record held by nobody is refused before agency is asked, and a
+//! refusal answered with agency's status, code and sentence. The manifest is held to the tool, and each input schema
+//! to the type the supervisor's own server reads.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -66,33 +67,62 @@ fn text(answer: &tool_call::Answer) -> String {
   serde_json::to_string(answer).unwrap()
 }
 
+// The run record agency wrote for a room's own program standing in `place`, holding the room and the messages its
+// send started on.
+fn write_run(place: &Path, env: Value) {
+  std::fs::write(place.join("run.json"), json!({ "env": env }).to_string()).unwrap();
+}
+
+// The session of that program, held by a supervisor.
+fn held_in(place: &Path) -> Session {
+  Session {
+    holder_name: "member-supervisor".to_owned(),
+    owner_account: Some("60".to_owned()),
+    labels: Labels {
+      place: Some(place.to_path_buf()),
+      ..Labels::default()
+    },
+    ..Session::default()
+  }
+}
+
+// The filing and the instruction a session of this harness makes, naming the messages they answer — `Value::Null`
+// leaving `answering` out, as a call answering one message does.
+fn filing(answering: Value) -> Value {
+  let mut item = json!({ "title": "Check the README", "goal": "Fix the typo.", "queueName": "todo",
+    "repository": "bmo-agency" });
+
+  if !answering.is_null() {
+    item["answering"] = answering;
+  }
+
+  item
+}
+
+fn instruction(answering: Value) -> Value {
+  let mut rewrite = json!({ "itemId": 7, "goal": "The guard refuses a good command once." });
+
+  if !answering.is_null() {
+    rewrite["answering"] = answering;
+  }
+
+  rewrite
+}
+
 // "each call asks agency's server for the supervisor the session's record is held by; a record held by nobody is
 // refused before agency is asked; a refusal is answered with agency's status, code and sentence"
 #[tokio::test]
 async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
   let asked = Asked::default();
   let control = agency(asked.clone()).await;
-  // The record of a room's own program names its place, whose run record holds the room and the messages its send
-  // answers.
+  // The record of a room's own program names its place, whose run record holds the room and the two messages its
+  // send answers.
   let place = tempfile::tempdir().unwrap();
 
-  std::fs::write(
-    place.path().join("run.json"),
-    json!({ "env": { "BMO_RUN_CHAT": "-9", "BMO_RUN_MESSAGES": "41,42" } }).to_string(),
-  )
-  .unwrap();
+  write_run(place.path(), json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_MESSAGES": "41,42" }));
 
-  let held = Session {
-    holder_name: "member-supervisor".to_owned(),
-    owner_account: Some("60".to_owned()),
-    labels: Labels {
-      place: Some(place.path().to_string_lossy().into_owned().into()),
-      ..Labels::default()
-    },
-    ..Session::default()
-  };
-  let item = json!({ "title": "Check the README", "goal": "Fix the typo.", "queueName": "todo",
-    "repository": "bmo-agency" });
+  let held = held_in(place.path());
+  let item = filing(json!([41, 42]));
 
   let nobody = call_with(&control, &Session::default(), &full_name("file_item"), item.clone()).await;
 
@@ -103,7 +133,7 @@ async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
 
   assert!(filed.contains("\\\"id\\\":7") && filed.contains("draft"), "{filed}");
 
-  let refused = json!({ "title": "refused", "goal": "b", "queueName": "todo" });
+  let refused = json!({ "title": "refused", "goal": "b", "queueName": "todo", "answering": [41] });
   let refused = text(&call_with(&control, &held, &full_name("file_item"), refused).await);
 
   assert!(refused.contains("\"isError\":true") && refused.contains("agent-unnamed"), "{refused}");
@@ -114,9 +144,10 @@ async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
 
   assert!(stopped.contains("\"isError\":true") && stopped.contains("no such job"), "{stopped}");
 
-  // A further instruction asks its own route, for the holder of the record alone.
-  let rewrote = json!({ "itemId": 7, "goal": "The guard refuses a good command once." });
-  let rewrote = text(&call_with(&control, &held, &full_name("rewrite_item"), rewrote).await);
+  // A further instruction asks its own route, for the holder of the record alone, carrying only the message it
+  // names.
+  let rewrote =
+    text(&call_with(&control, &held, &full_name("rewrite_item"), instruction(json!([42]))).await);
 
   assert!(rewrote.contains("refuses a good command once"), "{rewrote}");
   assert!(rewrote.contains("never knew") && !rewrote.contains("\"isError\":true"), "{rewrote}");
@@ -136,16 +167,117 @@ async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
     ["item-filings", "item-filings", "job-stops", "item-rewrites"]
   );
   assert!(asked.iter().all(|(_, body)| body["agentName"] == "member-supervisor"), "{asked:?}");
-  // The filing and the instruction carry the room and the messages the run record of their place names; a stop,
-  // a move and a review name neither.
+  // The filing and the instruction carry the room and the messages of their place's run record that they name; a
+  // stop, a move and a review name neither.
   assert_eq!((&asked[0].1["room"], &asked[0].1["messages"]), (&json!(-9), &json!([41, 42])));
-  assert_eq!((&asked[3].1["room"], &asked[3].1["messages"]), (&json!(-9), &json!([41, 42])));
+  assert_eq!((&asked[3].1["room"], &asked[3].1["messages"]), (&json!(-9), &json!([42])));
   assert!(
     asked[2].1.get("room").is_none() && asked[2].1.get("messages").is_none(),
     "a stop carries no room and no messages: {asked:?}",
   );
   assert_eq!(asked[0].1["repository"], "bmo-agency");
   assert_eq!(asked[3].1["goal"], "The guard refuses a good command once.");
+}
+
+// "the messages carried are those the run holds, its start's and those pushed into it since, and only those the
+// call names"
+#[tokio::test]
+async fn a_call_carries_the_messages_pushed_into_its_run_and_only_those_it_names() {
+  let asked = Asked::default();
+  let control = agency(asked.clone()).await;
+  let place = tempfile::tempdir().unwrap();
+
+  write_run(
+    place.path(),
+    json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_NAME": "run-a", "BMO_RUN_MESSAGES": "41" }),
+  );
+  // 42 and 43 came in while the send was going, 41 among them once more.
+  std::fs::write(
+    place.path().join("pushed.json"),
+    json!({ "run": "run-a", "messages": [42, 41, 43] }).to_string(),
+  )
+  .unwrap();
+  let held = held_in(place.path());
+
+  let filed = call_with(&control, &held, &full_name("file_item"), filing(json!([43, 41]))).await;
+  let rewrote = call_with(&control, &held, &full_name("rewrite_item"), instruction(json!([42, 42]))).await;
+
+  assert!(!filed.is_error, "{}", filed.plain());
+  assert!(!rewrote.is_error, "{}", rewrote.plain());
+
+  let asked = asked.lock().unwrap();
+
+  assert_eq!(
+    asked[0].1["messages"],
+    json!([43, 41]),
+    "each named message once, in the order it was named"
+  );
+  assert_eq!(asked[1].1["messages"], json!([42]), "a number named twice is carried once");
+}
+
+// A run holding one message is that one message, named or not; a run holding several is refused until the call
+// names, and what was refused never reaches agency.
+#[tokio::test]
+async fn a_run_holding_several_messages_is_refused_until_the_call_names_them() {
+  let asked = Asked::default();
+  let control = agency(asked.clone()).await;
+  let one = tempfile::tempdir().unwrap();
+  let several = tempfile::tempdir().unwrap();
+
+  write_run(one.path(), json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_MESSAGES": "41" }));
+  write_run(several.path(), json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_MESSAGES": "41,42" }));
+
+  let alone = call_with(&control, &held_in(one.path()), &full_name("file_item"), filing(Value::Null)).await;
+  let unnamed_filing = text(
+    &call_with(&control, &held_in(several.path()), &full_name("file_item"), filing(Value::Null)).await,
+  );
+  let unnamed_instruction = text(
+    &call_with(&control, &held_in(several.path()), &full_name("rewrite_item"), instruction(Value::Null))
+      .await,
+  );
+
+  assert!(!alone.is_error, "{}", alone.plain());
+
+  for refused in [unnamed_filing, unnamed_instruction] {
+    assert!(refused.contains("\"isError\":true"), "{refused}");
+    assert!(refused.contains("Your run holds the messages 41, 42."), "{refused}");
+    assert!(refused.contains("Name the ones this call answers in `answering`"), "{refused}");
+  }
+
+  let asked = asked.lock().unwrap();
+
+  assert_eq!(asked.len(), 1, "a refused call never reaches agency: {asked:?}");
+  assert_eq!(asked[0].1["messages"], json!([41]), "the run's one message is the one it answers");
+}
+
+// A number the run does not hold is refused, and the place's note of another run's pushed words counts as none of
+// its own.
+#[tokio::test]
+async fn a_message_the_run_does_not_hold_is_refused() {
+  let asked = Asked::default();
+  let control = agency(asked.clone()).await;
+  let place = tempfile::tempdir().unwrap();
+
+  write_run(
+    place.path(),
+    json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_NAME": "run-a", "BMO_RUN_MESSAGES": "41" }),
+  );
+  std::fs::write(
+    place.path().join("pushed.json"),
+    json!({ "run": "run-b", "messages": [42] }).to_string(),
+  )
+  .unwrap();
+
+  let refused = text(
+    &call_with(&control, &held_in(place.path()), &full_name("file_item"), filing(json!([41, 42]))).await,
+  );
+
+  assert!(refused.contains("\"isError\":true"), "{refused}");
+  assert!(
+    refused.contains("The message 42 is not one your run holds. Its messages are 41."),
+    "{refused}"
+  );
+  assert!(asked.lock().unwrap().is_empty(), "agency was not asked");
 }
 
 // The property names a schema declares, and those it requires.
