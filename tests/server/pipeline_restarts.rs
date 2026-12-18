@@ -2,6 +2,8 @@
 //! the answers to its sends and to the session reads that find one going scripted in front of that server,
 //! everything else passed through to it.
 
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +13,7 @@ use agent_session::SendEnd;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use policy::resident_run::RESIDENT_RUN;
 use policy::worker_words::WORKER_WORDS;
@@ -64,15 +66,23 @@ pub(super) struct Script {
   // Session starts wait on it, so a test writes what the first send finds before that send goes out.
   open: watch::Sender<bool>,
   sends: mpsc::UnboundedSender<Sent>,
+  // The supply choices told to agency through this bridge, by the name each was told under. A slot ask passing
+  // empties it: agency keeps each choice in its memory alone, and a restart inside a wait for a seat takes them
+  // with it (docs/supply.md, 「Choosing a source as a run starts」).
+  supply: Mutex<BTreeMap<String, Value>>,
+  // What stood under those names as each session start came, the first start's look first.
+  supply_at_start: Mutex<Vec<BTreeMap<String, Value>>>,
 }
 
 async fn through(State(script): State<Arc<Script>>, request: Request) -> Response {
   let (parts, body) = request.into_parts();
   let body = axum::body::to_bytes(body, 16 << 20).await.unwrap();
   let path: Vec<&str> = parts.uri.path().trim_start_matches('/').split('/').collect();
+  let asked_a_seat = parts.method == Method::POST && path.as_slice() == ["slot-requests"];
 
   match (parts.method.as_str(), path.as_slice()) {
     ("POST", ["sessions"]) => {
+      script.supply_at_start.lock().unwrap().push(script.supply.lock().unwrap().clone());
       let _ = script.open.subscribe().wait_for(|open| *open).await;
       script.starts.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
     }
@@ -103,6 +113,13 @@ async fn through(State(script): State<Arc<Script>>, request: Request) -> Respons
         return axum::Json(member).into_response();
       }
     }
+    ("PUT", ["supply-choices", name]) => {
+      script
+        .supply
+        .lock()
+        .unwrap()
+        .insert((*name).to_owned(), serde_json::from_slice(&body).unwrap());
+    }
     _ => {}
   }
 
@@ -119,6 +136,12 @@ async fn through(State(script): State<Arc<Script>>, request: Request) -> Respons
     .send()
     .await;
   let Ok(answer) = answer else { return StatusCode::BAD_GATEWAY.into_response() };
+
+  if asked_a_seat {
+    // The job waits on its seat now: agency restarting inside that wait leaves it holding no told choice.
+    script.supply.lock().unwrap().clear();
+  }
+
   let mut passed = Response::builder().status(answer.status());
 
   if let Some(kind) = answer.headers().get(header::CONTENT_TYPE) {
@@ -143,6 +166,16 @@ pub(super) struct Scene {
 
 impl Scene {
   pub(super) async fn new() -> Self {
+    Self::on(false).await
+  }
+
+  // The scene with the worker role's order on a registration the test's person owns: its sends go out on that
+  // road, and the supply chosen for them is the person's own model (docs/supply.md, 「Owned supply」).
+  pub(super) async fn registered() -> Self {
+    Self::on(true).await
+  }
+
+  async fn on(registered: bool) -> Self {
     let prepared = prepared().await;
     let relations = crate::support::relations::Stub::on(prepared.scratch.db(), &prepared.data).await;
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -161,9 +194,52 @@ impl Scene {
       ],
     );
 
+    if registered {
+      // The registration the test's person owns, and the supervisor that orders the job standing on it: the
+      // job's role names no road of its own, so its send follows its asker's road, and that road is then the
+      // person's own model (docs/supply.md, 「Owned supply」).
+      prepared
+        .scratch
+        .run(
+          r#"INSERT INTO "registered_models" ("name", "label", "model", "context_tokens", "answer_tokens",
+                "thinking", "walked", "added_at", "keeps_research", "owner_account")
+             VALUES ('flash-next', 'Flash Next', 'flash-next', 200000, 8000, 1, 0, 1, 0, $1)"#,
+          vec![crate::support::rows::OWNER.into()],
+        )
+        .await;
+      prepared
+        .scratch
+        .run(
+          r#"INSERT INTO "registered_model_addresses" ("registration", "node", "position", "url", "key_owned")
+             VALUES ('flash-next', 'n1', 1, 'http://[::1]:9/v1/chat/completions', 0)"#,
+          vec![],
+        )
+        .await;
+      // The scene's person has the provider of their own model on, which the prepared store leaves off, and
+      // the gateway's key stands under the data root so the road reads as present on this machine.
+      prepared
+        .scratch
+        .run(
+          r#"INSERT INTO "settings" ("key", "value") VALUES ('provider_switch:registered', 'on')
+             ON CONFLICT ("key") DO UPDATE SET "value" = 'on'"#,
+          vec![],
+        )
+        .await;
+      let key = prepared.data.join("env").join("llm-gateway.key");
+
+      std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+      std::fs::write(&key, "a key\n").unwrap();
+      std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     crate::support::rows::seated_on_order(prepared.scratch.db(), "worker").await;
     crate::support::grounds::own_seeded(prepared.scratch.db()).await;
-    crate::support::rows::supervisor(prepared.scratch.db(), "harness", &[]).await;
+    let harness: &[(&str, sea_orm::Value)] = if registered {
+      &[("provider", "registered".into()), ("model", "flash-next".into())]
+    } else {
+      &[]
+    };
+    crate::support::rows::supervisor(prepared.scratch.db(), "harness", harness).await;
 
     let (sends, sent) = mpsc::unbounded_channel();
     let script = Arc::new(Script {
@@ -172,6 +248,8 @@ impl Scene {
       going: Mutex::default(),
       open: watch::Sender::new(false),
       sends,
+      supply: Mutex::default(),
+      supply_at_start: Mutex::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let front = listener.local_addr().unwrap().port();
@@ -266,6 +344,18 @@ impl Scene {
     tokio::time::timeout(BOUND, self.sends.recv()).await.expect("a send was sent").unwrap()
   }
 
+  // What the bridge had seen told of supply when the job's first session start came.
+  pub(super) fn supply_at_start(&self) -> BTreeMap<String, Value> {
+    self
+      .script
+      .supply_at_start
+      .lock()
+      .unwrap()
+      .first()
+      .cloned()
+      .expect("the job started a session")
+  }
+
   // The job gone to its review with the last send's answer, the words said into the send listed under it.
   async fn reviewed(&self) {
     let (state, report) = self.ended().await;
@@ -309,6 +399,54 @@ impl Scene {
 
     (handed == 1, told)
   }
+}
+
+// The choice the send goes out on, told under both its names before its session opens: the seat was asked
+// while agency held the choice, and its restart inside that wait took the memory of it, so the tell that the
+// launch reads must come after the seat is given (docs/supply.md, 「Choosing a source as a run starts」).
+async fn told_again_before_the_start(scene: &mut Scene, source: &str) {
+  scene.open();
+  scene.sent().await.answered(done());
+  scene.reviewed().await;
+
+  let worker: String = store::one(
+    scene.prepared.scratch.db(),
+    r#"SELECT "worker_name" FROM "jobs" WHERE "id" = $1"#,
+    vec![scene.job.into()],
+  )
+  .await
+  .expect("the job's row reads")
+  .expect("the job stands")
+  .try_get("", "worker_name")
+  .expect("its checkout names itself");
+  let told = scene.supply_at_start();
+
+  assert_eq!(told.len(), 2, "the choice came under two names: {told:?}");
+  let checkout = told.get(&worker).expect("the choice told under the checkout's name");
+  let job = told.get(&format!("job:{}", scene.job)).expect("the choice told under the job's name");
+
+  assert_eq!(checkout["source"]["kind"], source, "{checkout}");
+  assert_eq!(
+    checkout["account"],
+    Value::from(crate::support::rows::OWNER),
+    "the choice is the owner's"
+  );
+  assert_eq!(job, checkout, "both names carry the same choice");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_after_agency_restarted_while_the_job_waited_for_a_seat_tells_its_supply_again() {
+  let mut scene = Scene::new().await;
+
+  told_again_before_the_start(&mut scene, "personal").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_on_a_model_the_person_owns_after_agency_restarted_while_the_job_waited_for_a_seat_tells_its_supply_again()
+ {
+  let mut scene = Scene::registered().await;
+
+  told_again_before_the_start(&mut scene, "owned").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

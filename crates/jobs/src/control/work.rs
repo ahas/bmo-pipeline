@@ -2620,6 +2620,11 @@ pub trait Carrier {
   /// The accounts the next send walks, in order, as its resolution answered them (docs/provider-order.md, 「A row's
   /// roads, in their order」): nothing kept, unless the carrier keeps them.
   fn walks(&mut self, _accounts: Vec<String>) {}
+
+  /// The supply the send goes out on, as `supply_of_send` chose it, handed over before the send so the carrier can
+  /// tell agency of it once its seat is given (docs/supply.md, 「Choosing a source as a run starts」): nothing kept,
+  /// unless the carrier keeps it.
+  fn keeps(&mut self, _chosen: &agency_server::supply::Chosen) {}
 }
 
 /// The job a walk of roads carries: its id, its worker, the holder that asked it, its `holderName`, and the
@@ -3248,6 +3253,7 @@ pub async fn carry_job<C: Carrier>(
     let walked = resolution.walked_accounts();
 
     carrier.walks(walked.clone());
+    carrier.keeps(&chosen);
 
     let carried = Box::pin(carrier.carry(&taken, &entry, &prompt));
     let (end, ran_out) = Box::pin(metered_carry(ground, job, &taken, &chosen, carried)).await?;
@@ -3447,7 +3453,6 @@ async fn supply_of_send(
     let key = agency_server::supply::job_key(job.id);
 
     agency_server::supply::remember(&ground.roots.data, &key, chosen);
-    crate::agency::tell_supply(&[job.worker, &key], chosen).await?;
     add_job_cost(&ground.db, job.id, None, Some(chosen.source.word())).await;
   }
 
@@ -5251,6 +5256,8 @@ struct OnSession<'a, S: Sessions> {
   carried: Option<String>,
   // The accounts the next send walks, as its resolution answered them.
   walked: Vec<String>,
+  // The supply the next send goes out on, as `supply_of_send` chose it, told to agency once the seat is given.
+  chosen: Option<agency_server::supply::Chosen>,
   // The branch of the job's fork the send works, none for a send of the job's own line.
   branch: Option<&'a Branch>,
 }
@@ -5699,6 +5706,10 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     self.walked = accounts;
   }
 
+  fn keeps(&mut self, chosen: &agency_server::supply::Chosen) {
+    self.chosen = Some(chosen.clone());
+  }
+
   async fn carry(&mut self, taken: &Road, entry: &Entry, prompt: &str) -> Result<SendEnd, String> {
     let ground = self.ground;
     let member = self.member;
@@ -5725,6 +5736,12 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     let Some(_seat) = self.slot(id, taken, &parts).await? else {
       return Err(format!("job {id} was stopped while it waited for a slot of the {} role", self.role));
     };
+    // The supply the send goes out on is told to agency now the seat is given: agency keeps each choice in its
+    // memory alone, so one told before a wait for a seat is gone when agency restarts inside that wait, and the
+    // send would go out without the person's key (docs/supply.md, 「Choosing a source as a run starts」).
+    if let Some(chosen) = &self.chosen {
+      crate::agency::tell_supply(&[self.worker, &agency_server::supply::job_key(id)], chosen).await?;
+    }
     // A send of the review continues the job's own session on the road and the effort that session stands on;
     // on another, or where the send's line puts it back for a prefix moved under the session, the session is
     // asked for its handoff first, noted on the item, and the send opens a new one carrying the job's prompt and
@@ -6321,6 +6338,7 @@ pub async fn launched<S: Sessions + Send + Sync>(
     resume,
     carried,
     walked: Vec::new(),
+    chosen: None,
     branch: None,
   };
 
@@ -6432,6 +6450,7 @@ pub(crate) async fn launched_branch<S: Sessions + Send + Sync>(
     resume: None,
     carried: Some(words.to_owned()),
     walked: Vec::new(),
+    chosen: None,
     branch: Some(branch),
   };
 
