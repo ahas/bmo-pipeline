@@ -3310,22 +3310,26 @@ async fn a_wait_answer_keeps_a_stage_waiting_until_what_it_named_has_come() {
 // Each thing a stage's answer may name asks the stage again once it has come or can never come, and not before.
 #[tokio::test]
 async fn a_waiting_stage_is_asked_again_when_what_it_named_comes_or_cannot() {
-  // (what the answer named, the items of the job service, whether it is asked at once)
-  type Case<'a> = (&'a str, Vec<(i64, &'a str)>, bool);
+  // (what the answer named, the items of the job service, whether it is asked at once, whether coder-b is switched
+  // off)
+  type Case<'a> = (&'a str, Vec<(i64, &'a str)>, bool, bool);
 
   let cases: Vec<Case> = vec![
-    ("#45", vec![(45, "open")], false),
-    ("#45", vec![(45, "dropped")], true),
-    ("#45", vec![], true),
-    ("#45:deploy", vec![(45, "merged")], true),
-    ("#45:deploy", vec![(45, "open")], false),
-    ("#45:deploy", vec![(45, "done")], true),
-    ("@coder-b", vec![], true),
-    ("20", vec![], true),
-    ("9000", vec![], false),
+    ("#45", vec![(45, "open")], false, false),
+    ("#45", vec![(45, "dropped")], true, false),
+    ("#45", vec![], true, false),
+    ("#45:deploy", vec![(45, "merged")], true, false),
+    ("#45:deploy", vec![(45, "open")], false, false),
+    ("#45:deploy", vec![(45, "done")], true, false),
+    // The seat the answer names is at work on a job of its own in every case, so an idle seat is never what lets
+    // the stage be asked: only its being switched off is.
+    ("@coder-b", vec![], false, false),
+    ("@coder-b", vec![], true, true),
+    ("20", vec![], true, false),
+    ("9000", vec![], false, false),
   ];
 
-  for (named, items, asked) in cases {
+  for (named, items, asked, off) in cases {
     let peers = Peers::default();
     let vars = stand(&peers).await;
     let scratch = Scratch::new().await;
@@ -3336,7 +3340,15 @@ async fn a_waiting_stage_is_asked_again_when_what_it_named_comes_or_cannot() {
       .run(
         r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled", "place", "rest")
            VALUES ('coder-b', 'coder', 'claude-code', 'claude-opus-5', $1, 'todo', 0)"#,
-        vec![if named == "@coder-b" && items.is_empty() { 0 } else { 1 }.into()],
+        vec![u8::from(!off).into()],
+      )
+      .await;
+    scratch
+      .run(
+        r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+                               "state", "started_at", "prompt", "item_agent")
+           VALUES (91, 48, 7, 'harness', 91, 'worker-b', 'running', 0, 'work', 'coder-b')"#,
+        vec![],
       )
       .await;
 
@@ -3358,7 +3370,11 @@ async fn a_waiting_stage_is_asked_again_when_what_it_named_comes_or_cannot() {
     let own = crate::support::grounds::front_on(db, house.path());
 
     take::pass(db, &vars, &own, &read, 30).await.expect("the take looked");
-    assert_eq!(peers.bodies("POST /questions").len(), usize::from(asked), "{named} {items:?}");
+    assert_eq!(
+      peers.bodies("POST /questions").len(),
+      usize::from(asked),
+      "{named} {items:?}, coder-b switched off: {off}"
+    );
   }
 }
 
