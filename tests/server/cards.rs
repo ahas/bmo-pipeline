@@ -1033,7 +1033,7 @@ async fn a_send_s_card_wait_is_its_state_and_its_job_s_hold_until_the_grant_clea
       reason: "Every card is in use.".into(),
     })
     .await;
-  outputs.ended(&session);
+  outputs.ended(&session, "job-7");
   assert_eq!(outputs.read(&session).unwrap().waiting, None);
 }
 
