@@ -1798,6 +1798,116 @@ async fn a_stage_whose_seat_is_gone_and_whose_role_has_no_free_seat_waits_for_it
   let _ = carried.await;
 }
 
+// A job waiting in the line of the agent its stage names, whose agent is deleted meanwhile, leaves the line and its
+// stage goes out once on another seat of the role (docs/role-agents.md, 「When an agent is busy」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_waiting_in_a_deleted_agent_s_line_goes_out_on_another_seat_of_its_role() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+
+  deepseek_balance(&ground, 5.0).await;
+  crate::support::rows::stage_roles(scratch.db()).await;
+  scratch
+    .run(
+      r#"UPDATE "roles" SET "provider_order" = (SELECT "provider_order" FROM "roles" WHERE "name" = 'worker'),
+           "line" = (SELECT "line" FROM "roles" WHERE "name" = 'worker') WHERE "name" = 'coder'"#,
+      vec![],
+    )
+    .await;
+
+  let seat = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap().remove(0);
+
+  for name in ["coder-line", "coder-spare"] {
+    agency_server::role_agents::write(
+      &ground.db,
+      &agency_server::role_agents::RoleAgent {
+        name: name.into(),
+        role: "coder".into(),
+        label: None,
+        ..seat.clone()
+      },
+    )
+    .await
+    .unwrap();
+  }
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",
+           "model", "effort", "capacity", "state", "enqueued_at", "class", "seat")
+         VALUES ('busy-line', 'busy-line', 'job-999999', 'job', 'coder', '/checkouts/busy', 'deepseek',
+           'deepseek-flash', '', 1, 'active', 0, 'foreground', 'coder-line')"#,
+      vec![],
+    )
+    .await;
+  running(&scratch, "worker-a", 63, 123, &["one", "two", "three"]).await;
+
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": {
+      "investigation": { "agent": null, "model": null, "role": "scout" },
+      "implementation": { "agent": "coder-line", "model": null, "role": "coder" },
+      "verification": { "agent": null, "model": null, "role": "verifier" }
+    }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
+           "stage_seats" = $2, "item_agent" = 'coder-line', "role" = 'coder', "item_provider" = 'deepseek',
+           "item_model" = 'deepseek-flash' WHERE "id" = 63"#,
+      vec![json!(fixed_plan()).to_string().into(), seats.to_string().into()],
+    )
+    .await;
+
+  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
+  let carried = tokio::spawn(work::carry_review_send(
+    ground,
+    Some(sessions.clone()),
+    63,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = 'job-63' AND "state" = 'waiting'"#,
+        vec![],
+      )
+      .await
+      == 0
+    {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the job waits in the agent's line");
+  scratch.run(r#"DELETE FROM "role_agents" WHERE "name" = 'coder-line'"#, vec![]).await;
+  tokio::time::timeout(Duration::from_secs(30), carried)
+    .await
+    .expect("the send ends")
+    .unwrap();
+
+  assert_eq!(stage_agent(&scratch, 63, "implementation").await.as_deref(), Some("coder-spare"));
+  assert_eq!(item_agent(&scratch, 63).await.as_deref(), Some("coder-spare"));
+  assert_eq!(sessions.sends().len(), 1, "the stage's send went out once");
+  assert_eq!(
+    scratch
+      .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 63 AND "state" = 'failed'"#, vec![])
+      .await,
+    0,
+    "the job does not fail"
+  );
+}
+
 // A send that settles no stage, the final report, drops the agent its row names where that seat is gone, and the
 // line gives it a free seat of its role.
 #[tokio::test(flavor = "multi_thread")]

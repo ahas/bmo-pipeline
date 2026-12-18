@@ -5571,9 +5571,8 @@ async fn named_agent_account<C: ConnectionTrait>(db: &C, agent: &str) -> Result<
 }
 
 // Why a job waiting on the agent its item named can never be let in, if so: it stands under another role or another
-// account than the one the request belongs to; one the register no longer holds is left by its caller. An
-// agent merely switched off waits instead: the owner switching it on frees the line again (docs/role-slots.md,
-// 「The cap」).
+// account than the one the request belongs to. An agent the register no longer holds, or one merely switched off,
+// is not judged here: the caller leaves the wait for another seat of the role.
 async fn never_let_in(ground: &Ground, held: &Request, wanted: &str) -> Option<String> {
   let agent = match agency_server::role_agents::named(&ground.db, wanted).await {
     Ok(Some(agent)) => agent,
