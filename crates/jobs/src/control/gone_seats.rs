@@ -8,9 +8,10 @@ use store::{one, run};
 
 use super::job_moves::{Wanted, seat_moved};
 use super::work::{
-  SLOT_ASK_EVERY, StageSeats, called_off, kept_seat, noted_line, orderer_has_road, orderer_of_job,
+  Branch, SLOT_ASK_EVERY, StageSeats, called_off, kept_seat, noted_line, orderer_has_road, orderer_of_job,
   promised_seats, stage_seats_of, standing,
 };
+use crate::seats;
 
 /// Where a seat that went away left the stage.
 pub(crate) enum Relocated {
@@ -52,6 +53,42 @@ pub(super) async fn is_gone(
   })
 }
 
+// Whether the register holds no agent `agent` names, or holds it switched off with no active request of the job on it.
+async fn named_gone(ground: &Ground, agent: &str, held: Option<&str>) -> Result<bool, String> {
+  Ok(
+    match agency_server::role_agents::named(&ground.db, agent).await.map_err(|why| why.detail)? {
+      None => true,
+      Some(found) => !found.enabled && held != Some(found.name.as_str()),
+    },
+  )
+}
+
+/// Whether the agent a waiting send of the job, or of its branch, asks a seat on has gone away since the send was
+/// settled. A branch holds no seat while it waits, so its own request, if still active, is the one it holds.
+pub(super) async fn agent_gone(
+  ground: &Ground,
+  id: i64,
+  branch: Option<&Branch>,
+  agent: Option<&str>,
+) -> Result<bool, String> {
+  let Some(agent) = agent.filter(|agent| !agent.is_empty()) else {
+    return Ok(false);
+  };
+  let held = match branch {
+    Some(branch) => match crate::job_branches::seat_of(&ground.db, id, &branch.node).await? {
+      Some(token) => seats::of(ground).read(&token).await?.filter(|kept| kept.state == "active"),
+      None => None,
+    },
+    None => kept_seat(ground, id).await?,
+  }
+  .and_then(|kept| kept.seat);
+
+  match stage_seats_of(ground, id).await? {
+    Some(config) => is_gone(ground, agent, config.account, &config.place, held.as_deref()).await,
+    None => named_gone(ground, agent, held.as_deref()).await,
+  }
+}
+
 /// The agent a send that settles no stage runs on, cleared from the job's row where it is gone, so the line gives the
 /// send a free seat of its role.
 pub(super) async fn item_agent_left(ground: &Ground, id: i64, agent: Option<&str>) -> Result<(), String> {
@@ -59,10 +96,7 @@ pub(super) async fn item_agent_left(ground: &Ground, id: i64, agent: Option<&str
     return Ok(());
   };
   let held = kept_seat(ground, id).await?.and_then(|kept| kept.seat);
-  let gone = match agency_server::role_agents::named(&ground.db, agent).await.map_err(|why| why.detail)? {
-    None => true,
-    Some(found) => !found.enabled && held.as_deref() != Some(found.name.as_str()),
-  };
+  let gone = named_gone(ground, agent, held.as_deref()).await?;
 
   if !gone {
     return Ok(());

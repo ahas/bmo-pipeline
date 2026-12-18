@@ -404,7 +404,7 @@ fn send_taken<S: Sessions + 'static>(
       return let_off(ground, sessions, mark).await;
     }
 
-    if work::was_let_go(&send) {
+    if work::was_let_go(&send) || work::was_seat_left(&send) {
       drop(mark);
 
       match changed(&ground.db, id, &key, |at| at.session = None).await {

@@ -509,6 +509,59 @@ async fn a_branch_whose_seat_was_deleted_goes_out_on_another_seat_of_its_role() 
   assert_eq!(row(&scratch, 95).await["nodes"]["review_a"]["state"], "running");
 }
 
+// A branch waiting in its seat's line whose seat is deleted meanwhile leaves the line and goes out on another seat of
+// its role, and does not fail (docs/job-review.md, 「A stage moved to another seat」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_waiting_in_line_for_a_seat_that_is_deleted_goes_out_on_another_seat() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-bw", 96).await;
+  let sessions = StandIn::holding();
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",
+           "model", "effort", "capacity", "state", "enqueued_at", "class", "seat")
+         VALUES ('held-other', 'held-other', 'job-1', 'job', 'verifier', '/elsewhere/', 'deepseek',
+           'deepseek-flash', '', 1, 'active', 0, 'foreground', 'verifier-01')"#,
+      vec![],
+    )
+    .await;
+  seated(&scratch, 96).await;
+  forked_out(&ground, &sessions, 96).await;
+
+  for _ in 0..600 {
+    let waiting = scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests"
+           WHERE "owner" = 'job-96' AND "state" = 'waiting' AND "request_key" LIKE '%-branch-review_a-%'"#,
+        vec![],
+      )
+      .await;
+
+    if waiting > 0 {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  scratch.run(r#"DELETE FROM "role_agents" WHERE "name" = 'verifier-01'"#, vec![]).await;
+  sent(&sessions, 2).await;
+
+  let kept = store::one(scratch.db(), r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = 96"#, vec![])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get::<Option<String>>("", "stage_seats")
+    .unwrap()
+    .unwrap();
+  let seats: Value = serde_json::from_str(&kept).unwrap();
+
+  assert_eq!(seats["stages"]["review_a"]["agent"], "verifier-02", "{seats}");
+  assert_eq!(row(&scratch, 96).await["nodes"]["review_a"]["state"], "running");
+}
+
 // The fork graph with two more read-only branches, one more than a job holds seats for.
 fn wide() -> Pipeline {
   widened("Wide fork test", &["review_c", "review_d"])

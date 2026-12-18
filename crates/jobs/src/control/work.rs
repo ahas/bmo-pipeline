@@ -1836,6 +1836,39 @@ pub(crate) fn was_let_go(ended: &Result<Option<Ended>, String>) -> bool {
   matches!(ended, Err(why) if why == LET_GO)
 }
 
+// What a branch's send comes to where the agent it waited on went away: no end of the branch, which asks its seat again.
+const SEAT_LEFT: &str = "the agent the branch waited on went away";
+
+pub(crate) fn was_seat_left(ended: &Result<Option<Ended>, String>) -> bool {
+  matches!(ended, Err(why) if why == SEAT_LEFT)
+}
+
+// Whether the agent a send waits on went away. A job's own send is then marked moved, so it is handed back to settle
+// its stage on another seat; a branch's is left to the caller, which ends it with `SEAT_LEFT`.
+async fn seat_left(
+  ground: &Ground,
+  id: i64,
+  branch: Option<&Branch>,
+  agent: Option<&str>,
+) -> Result<bool, String> {
+  if !gone_seats::agent_gone(ground, id, branch, agent).await? {
+    return Ok(false);
+  }
+
+  if branch.is_none() {
+    let why = format!(
+      "The agent {} the stage waited on is gone, so the stage moves to another seat",
+      agent.unwrap_or_default()
+    );
+
+    agency_server::queue::stops::mark_job_moved(&ground.db, id, &why)
+      .await
+      .map_err(|why| why.detail)?;
+  }
+
+  Ok(true)
+}
+
 // What agency's own process keeps of a send it let go, kept here: the session its program worked in for the job's
 // next send, with the words that open it, and the job's kept words left for that send where no program took them.
 async fn settle_let_go(
@@ -2928,6 +2961,10 @@ async fn wait_for_road(
       return Ok(false);
     }
 
+    if gone_seat(ground, job).await? {
+      return Ok(false);
+    }
+
     // The road a provider answered it cannot serve now stays closed while the block that answer wrote stands:
     // the road's own availability says it answers, so only its block holds the job. A road through agency's
     // gateway stays closed as long as the gateway cannot serve it, whatever the block's span.
@@ -3478,7 +3515,28 @@ async fn wait_for_supply(
     return Ok(false);
   }
 
+  if gone_seat(ground, job).await? {
+    return Ok(false);
+  }
+
   Ok(true)
+}
+
+// Whether the agent a waiting send asks a seat on went away, the wait then left: a job's own send is marked moved and
+// a branch's ends with `SEAT_LEFT`.
+async fn gone_seat(ground: &Ground, job: &Carried<'_>) -> Result<bool, String> {
+  let agent = job.agent(ground).await;
+
+  if !seat_left(ground, job.id, job.branch, agent.as_deref()).await? {
+    return Ok(false);
+  }
+
+  hold_job(ground, job.id, None, false).await;
+
+  match job.branch {
+    Some(_) => Err(SEAT_LEFT.to_owned()),
+    None => Ok(true),
+  }
 }
 
 /// A job's send carried with the meter on its reservation, where it went out on one: the send's end, and where
@@ -5297,6 +5355,10 @@ pub async fn job_seat(
       .await?;
   }
 
+  if seat_left(ground, id, None, asked.wanted.agent).await? {
+    return Ok(None);
+  }
+
   let held = match waiting_seat(ground, id, asked).await? {
     Some(waiting) => waiting,
     None => seats.ask(asked).await?,
@@ -5324,6 +5386,10 @@ async fn branch_seat(
     }
 
     seats.give_back(&kept.token, "released: its branch asks again on another road").await?;
+  }
+
+  if seat_left(ground, id, Some(branch), asked.wanted.agent).await? {
+    return Err(SEAT_LEFT.to_owned());
   }
 
   let held = seats.ask(asked).await?;
@@ -5376,8 +5442,21 @@ async fn waited_in_line(
       return Ok(Some(let_in));
     }
 
-    // A job whose item named an agent that no longer stands where the line could let it in is ended failed
-    // with that reason, not left waiting in `starting` on a seat that can never open (docs/api.md,
+    // An agent the send waits on that went away is left: the job's stage is handed back to settle on another seat of
+    // its role, a branch's send ends to ask again, and the ask is given back so it keeps no place in the line.
+    if seat_left(ground, id, branch, asked.wanted.agent).await? {
+      seats
+        .give_back(&held.token, "cancelled: the agent the send waited on went away")
+        .await?;
+
+      return match branch {
+        Some(_) => Err(SEAT_LEFT.to_owned()),
+        None => Ok(None),
+      };
+    }
+
+    // A job whose item named an agent that now stands under another role or account than its slot asks as is ended
+    // failed with that reason, not left waiting in `starting` on a seat that can never open (docs/api.md,
     // 「assignments and jobs」). Its ask is given back so it keeps no place in the line.
     if let Some(wanted) = held.agent_wanted.as_deref()
       && let Some(why) = never_let_in(ground, &held, wanted).await
@@ -5491,18 +5570,14 @@ async fn named_agent_account<C: ConnectionTrait>(db: &C, agent: &str) -> Result<
   Ok(held.and_then(|held| held.owner_account).map(|account| account.to_string()))
 }
 
-// Why a job waiting on the agent its item named can never be let in, if so: the register no longer holds
-// that agent, or it stands under another role or another account than the one the request belongs to. An
+// Why a job waiting on the agent its item named can never be let in, if so: it stands under another role or another
+// account than the one the request belongs to; one the register no longer holds is left by its caller. An
 // agent merely switched off waits instead: the owner switching it on frees the line again (docs/role-slots.md,
 // 「The cap」).
 async fn never_let_in(ground: &Ground, held: &Request, wanted: &str) -> Option<String> {
   let agent = match agency_server::role_agents::named(&ground.db, wanted).await {
     Ok(Some(agent)) => agent,
-    Ok(None) => {
-      return Some(format!(
-        "the agent {wanted} the item named is no longer registered, so the job cannot go out"
-      ));
-    }
+    Ok(None) => return None,
     Err(why) => {
       eprintln!("the named agent {wanted} could not be read for the waiting job: {why}");
       return None;

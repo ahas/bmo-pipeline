@@ -902,6 +902,118 @@ async fn a_job_waiting_for_a_road_gives_its_seat_back_and_goes_out_as_the_road_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_job_waiting_for_a_road_leaves_the_wait_marked_moved_when_its_agent_is_deleted() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = standing(&scratch, home.path()).await.with_road_wait(Duration::from_millis(20));
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "done")]),
+    sends: vec![],
+  };
+  let agent = job_column(&scratch, "item_agent").await.expect("job 7 names its agent");
+
+  item_names(&scratch, "deepseek", "deepseek-flash").await;
+  deepseek_balance(&ground, 0.0).await;
+
+  let delete = async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    scratch
+      .run(r#"DELETE FROM "role_agents" WHERE "name" = $1"#, vec![agent.clone().into()])
+      .await;
+    ground.events.publish(DeploymentResting::of(RestKind::Limit, "login-a", 0));
+  };
+  let carried_job = job();
+  let carrying =
+    tokio::time::timeout(Duration::from_secs(60), carry_job(&ground, &carried_job, &mut carrier));
+  let (carried, ()) = tokio::join!(carrying, delete);
+
+  assert!(carried.expect("the wait is left").unwrap().is_none(), "the send is handed back");
+  assert!(carrier.sends.is_empty(), "no send went out");
+  assert!(
+    agency_server::queue::stops::job_move_reason(&ground.db, 7).await.unwrap().is_some(),
+    "the job is marked moved so its stage settles on another seat"
+  );
+  assert_eq!(job_column(&scratch, "held_for").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_waiting_in_its_agent_s_line_leaves_it_marked_moved_when_the_agent_is_deleted() {
+  use agency_server::order_run::dispatch;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = standing(&scratch, home.path()).await;
+  let agent = job_column(&scratch, "item_agent").await.expect("job 7 names its agent");
+  let path = home.path().join("helper").to_string_lossy().into_owned();
+  let owner = crate::support::grounds::SEED_OWNER.to_string();
+  let asked = dispatch::Asked {
+    request_key: "job-7-1-1".to_owned(),
+    owner: format!("{}7", dispatch::JOB_OWNER),
+    wanted: dispatch::Wanted {
+      role: "worker",
+      path: Some(&path),
+      fixed: None,
+      agent: Some(&agent),
+    },
+    place_key: Some("helper"),
+    account: Some(&owner),
+    ..dispatch::Asked::default()
+  };
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",
+           "model", "effort", "capacity", "state", "enqueued_at", "class", "seat")
+         VALUES ('held-other', 'held-other', 'job-1', 'job', 'worker', '/elsewhere/', 'deepseek',
+           'deepseek-flash', '', 1, 'active', 0, 'foreground', $1)"#,
+      vec![agent.clone().into()],
+    )
+    .await;
+
+  let delete = async {
+    loop {
+      let waiting = scratch
+        .count(
+          r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = 'job-7' AND "state" = 'waiting'"#,
+          vec![],
+        )
+        .await;
+
+      if waiting > 0 {
+        break;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    scratch
+      .run(r#"DELETE FROM "role_agents" WHERE "name" = $1"#, vec![agent.clone().into()])
+      .await;
+  };
+  let asking =
+    tokio::time::timeout(Duration::from_secs(30), agency_jobs::control::work::job_seat(&ground, 7, &asked));
+  let (seat, ()) = tokio::join!(asking, delete);
+
+  assert!(seat.expect("the wait is left").unwrap().is_none(), "no seat is given");
+  assert!(agency_server::queue::stops::job_move_reason(&ground.db, 7).await.unwrap().is_some());
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = 'job-7' AND "state" = 'waiting'"#,
+        vec![]
+      )
+      .await,
+    0,
+    "its ask is given back"
+  );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_job_on_its_role_s_order_or_its_repository_s_pin_says_which_chose_it() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
