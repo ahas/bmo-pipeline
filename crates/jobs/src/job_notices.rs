@@ -226,7 +226,20 @@ pub fn awaits_deploy(item: &Value, waiting: &[Close], orderer: &Orderer) -> Valu
   let id = id_of(item);
   let number = id.to_string();
   let commits: Vec<&str> = waiting.iter().filter_map(Close::waiting).collect();
-  let merged = waiting
+  let order = fill_marks(&JOB_NOTICES.deploy_order, &[("item", &number), ("merged", &merged_list(item, waiting))]);
+
+  instruction(
+    "item-awaits-deploy",
+    id,
+    orderer,
+    format!("Job#{id} waits to go live: {}", commits.join(", ")),
+    order,
+  )
+}
+
+/// The commits `waiting` closes merged, each as `merged_commit` gives it, joined by a semicolon.
+fn merged_list(item: &Value, waiting: &[Close]) -> String {
+  waiting
     .iter()
     .filter_map(|close| {
       let repository = close
@@ -241,16 +254,14 @@ pub fn awaits_deploy(item: &Value, waiting: &[Close], orderer: &Orderer) -> Valu
       ))
     })
     .collect::<Vec<_>>()
-    .join("; ");
-  let order = fill_marks(&JOB_NOTICES.deploy_order, &[("item", &number), ("merged", &merged)]);
+    .join("; ")
+}
 
-  instruction(
-    "item-awaits-deploy",
-    id,
-    orderer,
-    format!("Job#{id} waits to go live: {}", commits.join(", ")),
-    order,
-  )
+/// The line of a job's end, `done`, with the commits its item's closes merged that wait for their deployments
+/// added, so the end and the merge are one line (docs/agent-control.md, 「An item's change is told to its
+/// orderer」).
+pub fn done_merged(done: &str, item: &Value, waiting: &[Close]) -> String {
+  fill_marks(&JOB_NOTICES.done_merged, &[("done", done), ("merged", &merged_list(item, waiting))])
 }
 
 /// The waiting items a deployment carries, as its line lists them: each as `deploy_failed_item` gives it, joined by
@@ -306,16 +317,13 @@ pub fn deploy_failed(
 /// How a deployment told by `deploy_moved` stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moved<'a> {
-  /// It was first seen running.
-  Started,
   /// It put its commit live.
   Live,
   /// It laid nothing down, since the commit live, named here, already contains its own.
   Unchanged(&'a str),
 }
 
-/// A deployment that started, went live or laid nothing down (docs/agent-control.md, 「A deployment's start and its
-/// end are told」), for the orderer of the waiting `items` it carries, none for the owner's private room: an order
+/// A deployment that went live or laid nothing down (docs/agent-control.md, 「A deployment's end is told」), for the orderer of the waiting `items` it carries, none for the owner's private room: an order
 /// under the sort `job` of its own kind for the run's unit, an event for each item it carries, or one of its kind
 /// where it carries none. One that laid nothing down is told under the event of one that went live, its commit
 /// being served, in words of its own.
@@ -330,12 +338,11 @@ pub fn deploy_moved(
   let (event, words) = match moved {
     Moved::Live => ("deploy-live", &JOB_NOTICES.deploy_live_order),
     Moved::Unchanged(_) => ("deploy-live", &JOB_NOTICES.deploy_unchanged_order),
-    Moved::Started => ("deploy-started", &JOB_NOTICES.deploy_started_order),
   };
   let commit = short(commit);
   let live = match moved {
     Moved::Unchanged(live) => short(live),
-    Moved::Live | Moved::Started => "",
+    Moved::Live => "",
   };
   let order = fill_marks(
     words,
@@ -355,7 +362,6 @@ pub fn deploy_moved(
     Moved::Unchanged(_) => {
       format!("{repository} unchanged: {live}, the commit live, already contains {commit}")
     }
-    Moved::Started => format!("A deployment of {repository} at {commit} started"),
   };
 
   tagged(json!({

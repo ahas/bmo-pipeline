@@ -214,7 +214,8 @@ async fn tell_room(
       Vec::new()
     }
   };
-  let body = instruction_body(member, &orderer, &checks);
+  let mut body = instruction_body(member, &orderer, &checks);
+  let merged = merge_carried(db, vars, member, &orderer, &mut body).await;
   let (body, _) = after_work::attached(brain, supervisor, &items, body).await;
   let ended = Notice::instruction(body, Keep::Once);
   let mut owed = true;
@@ -222,6 +223,11 @@ async fn tell_room(
   if let Err(why) = agency_server::outbox::owe(db, vars, ended).await {
     eprintln!("job {}: its end was not owed to the room: {why}", id_of(member));
     owed = false;
+  } else if let Some(merge) = merged {
+    // The merge is told by the end's line now, so its own notice, held or not yet owed, is written as told.
+    if let Err(why) = agency_server::outbox::owe_told(db, vars, merge).await {
+      eprintln!("job {}: the merge its item waits to deploy was not marked told: {why}", id_of(member));
+    }
   }
 
   if heard_apart && owner_room != orderer.room {
@@ -242,6 +248,55 @@ async fn tell_room(
   {
     eprintln!("job {}: its end was not marked owed: {}", id_of(member), why.detail);
   }
+}
+
+/// The merge its item's closes left waiting for a batch deployment added to the line of the job's end, and the
+/// notice of that merge (`watches::job_events`) written as told, so the end and the merge reach the orderer in one
+/// line (docs/agent-control.md, 「An item's change is told to its orderer」). An item that cannot be read, one
+/// that waits for no deployment and one whose notices are switched off leave the line as it stands and the merge's
+/// own notice, held while the job worked, to go out.
+async fn merge_carried(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  member: &Value,
+  orderer: &agency_server::queue::orderer::Orderer,
+  body: &mut Value,
+) -> Option<Notice> {
+  let item = member["itemId"].as_i64().filter(|item| *item > 0)?;
+  let service = agency_server::queue::orderer::JobService::of(vars)?;
+  let read = match service.item(item).await {
+    Ok(read) => read?,
+    Err(why) => {
+      eprintln!("job {}: its item #{item} was not read for the merge it waits to deploy: {why}", id_of(member));
+
+      return None;
+    }
+  };
+  let waiting = crate::watches::job_events::waiting_closes(&read);
+
+  if waiting.is_empty() {
+    return None;
+  }
+
+  let key = format!("{}{item}", crate::watches::job_events::DEPLOY_OWED);
+
+  match agency_server::outbox::owed(db, &key).await {
+    Ok(held) if held.get("").is_some_and(|held| held.told_at.is_some()) => return None,
+    Ok(_) => {}
+    Err(why) => {
+      eprintln!("job {}: the merge of its item #{item} was not read as owed: {why}", id_of(member));
+
+      return None;
+    }
+  }
+
+  let order = body["said"]["order"].as_str().unwrap_or_default().to_owned();
+
+  body["said"]["order"] = Value::String(crate::job_notices::done_merged(&order, &read, &waiting));
+
+  let merge = Notice::instruction(crate::job_notices::awaits_deploy(&read, &waiting, orderer), Keep::Kept);
+
+  Some(merge.marked(crate::watches::job_events::waiting_mark(&waiting)))
 }
 
 /// The ends no notice is owed for yet, owed (docs/agent-control.md, 「An item's change is told to its orderer」):

@@ -734,21 +734,130 @@ async fn work_closed_in_two_repositories_is_owed_for_every_waiting_entry_until_n
     assert!(said.contains(part), "{part} in {said}");
   }
 
-  // The web batch went live and its entry was taken back: the drive commit alone is owed afresh.
+  // The web batch went live and its entry was taken back: no commit is added, so nothing is told again.
   peers.lock().unwrap().events.push(changed(
     72,
     json!([{ "repository": "drive", "phase": "waiting-batch", "commit": "def" }]),
   ));
   pass(db, &vars).await.unwrap();
 
-  assert_eq!(owed(db, DEPLOY_OWED).await.unwrap()["95"].mark, "drive=def");
+  assert_eq!(owed(db, DEPLOY_OWED).await.unwrap()["95"].mark, "drive=def,web=abc");
+  assert_eq!(peers.lock().unwrap().instructed().len(), 1, "part of the commits going live tells nothing");
+
+  // A commit added to those that wait is told afresh.
+  peers.lock().unwrap().events.push(changed(
+    73,
+    json!([
+      { "repository": "drive", "phase": "waiting-batch", "commit": "def" },
+      { "repository": "web", "phase": "waiting-batch", "commit": "xyz" },
+    ]),
+  ));
+  pass(db, &vars).await.unwrap();
+
+  assert_eq!(owed(db, DEPLOY_OWED).await.unwrap()["95"].mark, "drive=def,web=xyz");
   assert_eq!(peers.lock().unwrap().instructed().len(), 2);
 
   // The drive batch went live too: nothing waits, so the notice is let go.
-  peers.lock().unwrap().events.push(changed(73, json!({})));
+  peers.lock().unwrap().events.push(changed(74, json!({})));
   pass(db, &vars).await.unwrap();
 
   assert!(owed(db, DEPLOY_OWED).await.unwrap().is_empty());
+}
+
+// A job of the item at work, as its end and its merge find the item.
+async fn at_work(scratch: &Scratch, job: i64, item: i64) {
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt")
+         VALUES ($1, $2, 0, 'harness', $1, 'w1', 'reviewing', 1, 'work')"#,
+      vec![job.into(), item.into()],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_merge_while_a_job_works_the_item_is_held_and_one_nobody_works_goes_out_at_once() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+
+  settings::set(db, CURSOR_KEY, "300").await.unwrap();
+  at_work(&scratch, 3100, 310).await;
+  peers.lock().unwrap().events = vec![deploy_waiting(301, 310, "m1"), deploy_waiting(302, 311, "m2")];
+  pass(db, &vars).await.unwrap();
+
+  let held = |key: &'static str| {
+    scratch.count(
+      r#"SELECT COUNT(*) FROM "notices" WHERE "key" = $1 AND "told_at" IS NULL AND "due_at" > $2"#,
+      vec![key.into(), (agency_server::now_ms() + 60_000).into()],
+    )
+  };
+
+  assert_eq!(held("item-awaits-deploy:310").await, 1, "held while its job works");
+  assert_eq!(held("item-awaits-deploy:311").await, 0);
+
+  let told = peers.lock().unwrap().instructed();
+
+  assert_eq!(told.len(), 1, "{told:#?}");
+  assert_eq!(told[0]["kind"], "item-awaits-deploy:311");
+}
+
+#[tokio::test]
+async fn a_merge_and_the_end_of_the_job_that_made_it_are_one_line_whichever_comes_first() {
+  use agency_jobs::job_end::delivered_with;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let ended = json!({
+    "id": 3200, "itemId": 320, "state": "ended", "outcome": null, "leaseId": 0, "runId": 1,
+  });
+
+  settings::set(db, CURSOR_KEY, "320").await.unwrap();
+  at_work(&scratch, 3200, 320).await;
+
+  // The merge comes first and is held; the end then carries it and writes the held notice as told.
+  let in_web = |id: i64| {
+    event(
+      id,
+      "item.changed",
+      item(
+        320,
+        "leased",
+        json!({
+          "previousState": "leased",
+          "closeRecord": [{ "repository": "web", "phase": "waiting-batch", "commit": "abc123456789ffff" }],
+        }),
+      ),
+    )
+  };
+
+  peers.lock().unwrap().events = vec![in_web(321)];
+  peers.lock().unwrap().items.insert(320, in_web(321)["data"].clone());
+  pass(db, &vars).await.unwrap();
+  assert!(peers.lock().unwrap().instructed().is_empty(), "held while the job works");
+
+  delivered_with(db, &vars, &agency_server::peers::brain::NoBrain, &ended).await;
+
+  let told = peers.lock().unwrap().instructed();
+
+  assert_eq!(told.len(), 1, "{told:#?}");
+  assert_eq!(told[0]["kind"], "job-ended:320");
+  assert_eq!(
+    told[0]["said"]["order"],
+    "Job#320 done; merged abc123456789 into web main, waits for batch deploy"
+  );
+
+  let row = owed(db, DEPLOY_OWED).await.unwrap();
+
+  assert!(row["320"].told_at.is_some(), "the merge is written as told");
+  assert_eq!(row["320"].mark, "web=abc123456789ffff");
+
+  // The item's next event names the same commit: it tells nothing more.
+  peers.lock().unwrap().events = vec![in_web(322)];
+  pass(db, &vars).await.unwrap();
+  assert_eq!(peers.lock().unwrap().instructed().len(), 1, "one line for the merge and the end");
 }
 
 fn deploy_waiting(id: i64, item_id: i64, commit: &str) -> Value {

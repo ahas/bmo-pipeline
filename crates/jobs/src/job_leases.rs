@@ -5,7 +5,8 @@
 //! holder — is left as it stands and told once to its orderer. An ended job whose lease stands for the item's
 //! close has it renewed the same way until the service holds it no more — the close moved the item to done, or
 //! the lease was given back — and is never leased again; an item still leased at the pass after the one that
-//! first found its job ended is told once for that lease to its orderer, unless its commit waits for its
+//! first found its job ended and has stood so for `close_wait_seconds` is told once for that lease to its
+//! orderer, the span counted from the moment its commit went live where one waited, unless its commit waits for its
 //! repository's batch deployment (docs/agent-control.md, 「An item's change is told to its orderer」). Where the
 //! run that carried that commit ended without going live, the lease is given back, so a free seat asks for the
 //! item again. A running job's lease holds fixed what its launch read of the item, and an ended job's holds
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use policy::job_leases::JOB_LEASES;
+use policy::job_notices::JOB_NOTICES;
 use policy::job_review::Pipeline;
 use reqwest::StatusCode;
 use sea_orm::DatabaseConnection;
@@ -503,9 +505,11 @@ impl Tells<'_> {
     }
   }
 
-  // An ended job's item still leased: marked at the first pass that finds it so, and read at each pass after it.
-  // An item whose commit waits for its repository's batch deployment is told by the notice of that commit, so a
-  // notice of it told before is let go; any other is owed to its orderer once for the lease and kept.
+  // An ended job's item still leased: marked with the moment of the first pass that finds it so, and read at each
+  // pass after it. An item whose commit waits for its repository's batch deployment is told by the notice of that
+  // commit, so a notice of it told before is let go and its mark is renewed, which counts the wait from the moment
+  // the commit goes live; any other is owed to its orderer once for the lease and kept, once the mark is
+  // `close_wait_seconds` old. A mark of the older word `seen` is read as the present moment.
   async fn unclosed(&self, job: i64, item: i64, lease: i64) {
     if !self.receiver {
       return;
@@ -513,10 +517,11 @@ impl Tells<'_> {
 
     let key = format!("{CLOSE_PREFIX}{job}");
 
-    if self.mark(&key).await.is_none() {
-      self.set(&key, "seen").await;
+    let now = agency_server::now_ms();
+    let Some(since) = self.mark(&key).await.and_then(|mark| mark.parse::<i64>().ok()) else {
+      self.set(&key, &now.to_string()).await;
       return;
-    }
+    };
 
     let owed_key = format!("{CLOSE_OWED}{item}");
     let lease_mark = lease.to_string();
@@ -534,6 +539,14 @@ impl Tells<'_> {
           outbox::let_go_as_read(self.db, self.vars, &owed_key, &owed).await?;
         }
 
+        if read.as_ref().is_some_and(merged_awaiting_deploy) {
+          self.set(&key, &now.to_string()).await;
+        }
+
+        return Ok(false);
+      }
+
+      if now - since < i64::try_from(JOB_NOTICES.close_wait_seconds * 1000).unwrap_or(i64::MAX) {
         return Ok(false);
       }
 

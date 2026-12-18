@@ -391,8 +391,28 @@ async fn an_ended_job_s_item_left_leased_is_told_once_for_its_lease() {
       .collect()
   };
 
+  let mark_of = |job: i64| {
+    let db = scratch.db();
+
+    async move { agency_server::queue::settings::get(db, &format!("job_close_mark:{job}")).await.unwrap() }
+  };
+
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   assert!(awaiting(&peers).is_empty(), "the first pass only marks it");
+  assert!(mark_of(5).await.unwrap().parse::<i64>().unwrap() > 1, "with the moment it was found so");
+
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+  assert!(awaiting(&peers).is_empty(), "not told before the wait has passed");
+
+  // The older word `seen` is read as the present moment, so it tells nothing yet either.
+  agency_server::queue::settings::set(scratch.db(), "job_close_mark:6", "seen").await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+  assert!(awaiting(&peers).is_empty());
+  assert!(mark_of(6).await.unwrap().parse::<i64>().unwrap() > 1);
+
+  for job in [5, 6] {
+    agency_server::queue::settings::set(scratch.db(), &format!("job_close_mark:{job}"), "1").await.unwrap();
+  }
 
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
@@ -458,10 +478,36 @@ async fn an_ended_job_s_item_whose_commit_waits_for_its_deployment_is_never_told
     pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   }
 
-  let held = peers.lock().unwrap();
+  // The wait is counted from the moment the commit goes live: while it waits the mark is renewed, however old.
+  agency_server::queue::settings::set(scratch.db(), "job_close_mark:5", "1").await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
-  assert!(held.instructed().is_empty(), "{:?}", held.instructed());
-  assert_eq!(held.withdrawn(), ["7"], "the notice told before withdrawn");
+  assert!(
+    agency_server::queue::settings::get(scratch.db(), "job_close_mark:5")
+      .await
+      .unwrap()
+      .unwrap()
+      .parse::<i64>()
+      .unwrap()
+      > 1,
+    "renewed while the commit waits"
+  );
+
+  {
+    let held = peers.lock().unwrap();
+
+    assert!(held.instructed().is_empty(), "{:?}", held.instructed());
+    assert_eq!(held.withdrawn(), ["7"], "the notice told before withdrawn");
+  }
+
+  // The commit went live and its entry was taken back: nothing is told before the wait has passed from there.
+  peers.lock().unwrap().items.insert(105, item(105, "leased", json!({})));
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+  assert!(peers.lock().unwrap().instructed().is_empty(), "counted from the commit going live");
+
+  agency_server::queue::settings::set(scratch.db(), "job_close_mark:5", "1").await.unwrap();
+  pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+  assert_eq!(peers.lock().unwrap().instructed().len(), 1, "told once the wait has passed");
 }
 
 #[tokio::test]
@@ -493,6 +539,7 @@ async fn an_ended_job_s_lease_is_given_back_once_the_run_carrying_its_commit_fai
   let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   assert_eq!(kept, [(5, Kept::Renewed), (6, Kept::Renewed)], "no run has failed");
+  agency_server::queue::settings::set(scratch.db(), "job_close_mark:6", "1").await.unwrap();
 
   std::fs::write(
     root.path().join("deploy-progress.json"),

@@ -1,7 +1,8 @@
-//! Every deployment's start, and its end, live or not, told to the orderers of the items it carries (docs/agent-control.md, 「A deployment's start and its end are told」 and 「The
-//! deploy queue is flushed every hour」). Every repository's progress record is read every few seconds; a run seen
-//! running is remembered by its unit, and every run is judged once: from its record, or, where a later run of the
-//! same repository wrote over that record, from its unit's journal.
+//! Every deployment's end, live or not, told to the orderers of the items it carries (docs/agent-control.md, 「A
+//! deployment's end is told」 and 「The deploy queue is flushed every hour」). Every repository's progress record is
+//! read every few seconds; a run seen running is remembered by its unit with the items it carried then, and every
+//! run is judged once: from its record, or, where a later run of the same repository wrote over that record, from
+//! its unit's journal.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,11 @@ pub struct State {
   pub judged: BTreeMap<String, String>,
   #[serde(default)]
   pub running: BTreeMap<String, String>,
+  /// The numbers of the items each unit seen running carried then: the flush's follow-on takes the entry of a
+  /// commit that stands live back from an item's record before the run's end is read, and the item is then found
+  /// by its number.
+  #[serde(default)]
+  pub carried: BTreeMap<String, Vec<i64>>,
 }
 
 /// A deployment that ended without going live, as its notice tells it.
@@ -225,6 +231,19 @@ async fn carried(
   Ok(carried)
 }
 
+/// The items grouped by the room of each one's orderer.
+async fn by_room(service: &JobService, items: Vec<Value>) -> BTreeMap<Option<i64>, Vec<Value>> {
+  let mut rooms: BTreeMap<Option<i64>, Vec<Value>> = BTreeMap::new();
+
+  for item in items {
+    let room = service.orderer_of(&item).await.map(|orderer| orderer.room).unwrap_or_default();
+
+    rooms.entry(room).or_default().push(item);
+  }
+
+  rooms
+}
+
 /// The items a run of `repository` at `commit` carries, by the room of each one's orderer; none where the job
 /// service is not named or does not answer.
 async fn carried_by_room(
@@ -234,21 +253,47 @@ async fn carried_by_room(
   commit: &str,
   unit: &str,
 ) -> BTreeMap<Option<i64>, Vec<Value>> {
-  let mut rooms: BTreeMap<Option<i64>, Vec<Value>> = BTreeMap::new();
-  let Some(service) = service else { return rooms };
+  let Some(service) = service else { return BTreeMap::new() };
   let items = carried(service, repository, checkout, commit).await.unwrap_or_else(|why| {
     eprintln!("deploy watch: the items {unit} carries were not read: {why}");
 
     vec![]
   });
 
-  for item in items {
-    let room = service.orderer_of(&item).await.map(|orderer| orderer.room).unwrap_or_default();
+  by_room(service, items).await
+}
 
-    rooms.entry(room).or_default().push(item);
+/// The items a run that went live carried: those whose entry for the commit still waits, and those remembered
+/// from the run's start that are not among them, whose entries the flush's follow-on took back as the commit went
+/// live. An item that is done is left out, as it is of a run's start.
+async fn carried_live(
+  service: &JobService,
+  repository: &str,
+  checkout: &Path,
+  commit: &str,
+  remembered: &[i64],
+) -> Result<Vec<Value>, String> {
+  let mut items = carried(service, repository, checkout, commit).await?;
+
+  for id in remembered {
+    if items.iter().any(|item| item["id"].as_i64() == Some(*id)) {
+      continue;
+    }
+
+    if let Some(item) = service.item(*id).await?.filter(|item| item["state"] != "done") {
+      items.push(item);
+    }
   }
 
-  rooms
+  Ok(items)
+}
+
+/// Whether the item's record still leaves a commit of another repository than `repository` waiting for its
+/// deployment; an entry naming no repository is of the one repository of a change that named none.
+fn waits_elsewhere(item: &Value, repository: &str) -> bool {
+  closes::of(item)
+    .iter()
+    .any(|close| close.waiting().is_some() && close.repository.as_deref().is_some_and(|held| !closes::same_name(held, repository)))
 }
 
 /// `notice` keyed by its room as well where `several` rooms are told.
@@ -269,6 +314,7 @@ async fn owe_by_room(
   vars: &BTreeMap<String, String>,
   rooms: BTreeMap<Option<i64>, Vec<Value>>,
   brain: Option<&dyn Brain>,
+  rides: impl Fn(&[Value]) -> bool,
   body: impl Fn(&[Value], &Orderer) -> Value,
 ) -> Result<(), String> {
   let several = rooms.len() > 1;
@@ -291,7 +337,9 @@ async fn owe_by_room(
       }
     }
 
-    let notice = keyed_by_room(Notice::instruction(body, Keep::Once), several, room);
+    let notice = Notice::instruction(body, Keep::Once);
+    let notice = if rides(&items) { notice.riding() } else { notice };
+    let notice = keyed_by_room(notice, several, room);
 
     outbox::owe(db, vars, notice).await?;
   }
@@ -316,7 +364,7 @@ async fn tell(
     rooms.insert(None, vec![]);
   }
 
-  owe_by_room(db, vars, rooms, None, |items, orderer| {
+  owe_by_room(db, vars, rooms, None, |_| false, |items, orderer| {
     job_notices::deploy_failed(failure, items, orderer)
   })
   .await?;
@@ -329,19 +377,20 @@ async fn tell(
   Ok(())
 }
 
-/// A run's start or its end live owed to the orderers of the items it carries, one instruction a room, the owner's
-/// private room where it carries none or the job service does not answer; `live` says which. The repository is told
-/// as the root's declaration names it, whatever name the record wrote. A run ended live whose
-/// record names the live commit as `containedIn` is told as having laid nothing down. A run whose record names no
-/// commit tells nothing.
-async fn tell_moved(
+/// A run's end live owed to the orderers of the items it carries, one instruction a room, the owner's private room
+/// where it carries none or the job service does not answer. The repository is told as the root's declaration
+/// names it, whatever name the record wrote. A run ended live whose record names the live commit as
+/// `containedIn` is told as having laid nothing down. A run whose record names no commit tells nothing. A room
+/// is woken where one of its items has no commit left waiting in another repository, or where the items could not
+/// be read; else the line rides with the next round.
+async fn tell_live(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
   brain: &dyn Brain,
   root: &Root,
   record: &Value,
   unit: &str,
-  live: bool,
+  remembered: &[i64],
 ) -> Result<(), String> {
   let commit = text(&record["commit"]).unwrap_or_default();
 
@@ -351,22 +400,32 @@ async fn tell_moved(
 
   let repository = root.repository.clone();
   let service = JobService::of(vars);
-  let mut rooms = carried_by_room(service.as_ref(), &repository, &root.checkout, &commit, unit).await;
+  let mut read = true;
+  let mut rooms = match service.as_ref() {
+    None => BTreeMap::new(),
+    Some(service) => match carried_live(service, &repository, &root.checkout, &commit, remembered).await {
+      Ok(items) => by_room(service, items).await,
+      Err(why) => {
+        eprintln!("deploy watch: the items {unit} carried were not read: {why}");
+        read = false;
+
+        BTreeMap::new()
+      }
+    },
+  };
 
   if rooms.is_empty() {
     rooms.insert(None, vec![]);
   }
 
   let contained_in = text(&record["containedIn"]);
-  let moved = match (live, contained_in.as_deref()) {
-    (true, Some(live)) => Moved::Unchanged(live),
-    (true, None) => Moved::Live,
-    (false, _) => Moved::Started,
+  let moved = match contained_in.as_deref() {
+    Some(live) => Moved::Unchanged(live),
+    None => Moved::Live,
   };
+  let rides = |items: &[Value]| read && items.iter().all(|item| waits_elsewhere(item, &repository));
 
-  let after_work = (!matches!(moved, Moved::Started)).then_some(brain);
-
-  owe_by_room(db, vars, rooms, after_work, |items, orderer| {
+  owe_by_room(db, vars, rooms, Some(brain), rides, |items, orderer| {
     job_notices::deploy_moved(&repository, &commit, unit, moved, items, orderer)
   })
   .await?;
@@ -375,7 +434,6 @@ async fn tell_moved(
     match moved {
       Moved::Live => "went live",
       Moved::Unchanged(_) => "laid nothing down",
-      Moved::Started => "started",
     }
   );
 
@@ -403,6 +461,7 @@ pub async fn watched(
 
     if state.judged.get(&key) == Some(&unit) {
       state.running.remove(&unit);
+      state.carried.remove(&unit);
       continue;
     }
 
@@ -410,13 +469,18 @@ pub async fn watched(
     let judgement = judged(&record, &root.repository, gone);
 
     if judgement == Judgement::Running {
-      // A run first seen running is told as started once; one the first pass finds is only remembered.
-      if telling
-        && !state.running.contains_key(&unit)
-        && let Err(why) = tell_moved(db, vars, brain, root, &record, &unit, false).await
+      // A run first seen running is remembered with the items it carries, which the flush's follow-on may take
+      // back before its end is read.
+      if !state.carried.contains_key(&unit)
+        && let Some(service) = JobService::of(vars)
+        && let Some(commit) = text(&record["commit"])
       {
-        eprintln!("deploy watch: the start of {unit} was not owed, so it is read again: {why}");
-        continue;
+        match carried(&service, &root.repository, &root.checkout, &commit).await {
+          Ok(items) => {
+            state.carried.insert(unit.clone(), items.iter().filter_map(|item| item["id"].as_i64()).collect());
+          }
+          Err(why) => eprintln!("deploy watch: the items {unit} carries were not read: {why}"),
+        }
       }
 
       state.running.insert(unit, key);
@@ -425,7 +489,11 @@ pub async fn watched(
 
     let told = match (telling, judgement) {
       (true, Judgement::Failed(failure)) => tell(db, vars, root, &failure).await,
-      (true, Judgement::Live) => tell_moved(db, vars, brain, root, &record, &unit, true).await,
+      (true, Judgement::Live) => {
+        let remembered = state.carried.get(&unit).cloned().unwrap_or_default();
+
+        tell_live(db, vars, brain, root, &record, &unit, &remembered).await
+      }
       _ => Ok(()),
     };
 
@@ -435,6 +503,7 @@ pub async fn watched(
     }
 
     state.running.remove(&unit);
+    state.carried.remove(&unit);
     state.judged.insert(key, unit);
   }
 
@@ -456,6 +525,7 @@ pub async fn watched(
     }
 
     state.running.remove(&unit);
+    state.carried.remove(&unit);
   }
 
   let written = serde_json::to_string(&state).map_err(|why| why.to_string())?;

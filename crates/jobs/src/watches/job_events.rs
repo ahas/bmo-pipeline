@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use policy::job_notices::JOB_NOTICES;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
@@ -160,7 +161,7 @@ async fn by_orderer(db: &DatabaseConnection, by: &str, orderer: &Orderer) -> boo
 
 // What an owed notice of waiting commits is marked with: each commit, after its repository where its close names
 // one, so a commit going live or another one waiting owes the notice afresh.
-fn waiting_mark(waiting: &[Close]) -> String {
+pub(crate) fn waiting_mark(waiting: &[Close]) -> String {
   waiting
     .iter()
     .filter_map(|close| {
@@ -177,10 +178,30 @@ fn waiting_mark(waiting: &[Close]) -> String {
     .join(",")
 }
 
-// The commits an item's closes merged that wait to go live owed to the item's orderer once for that set of commits,
-// kept rather than told again while the item waits on them; and let go, its copy withdrawn, once none waits. A
-// close that merged its commit leaves the item waiting for its repository's batch deployment, an older close
-// leaves it waiting to go live, and the orderer puts each repository live.
+// The closes of an item that wait to go live: none for an item that is done or whose notices are switched off
+// (docs/agent-control.md, 「An item's notices switched off」), whose kept copy is withdrawn and which is owed afresh
+// by the event that switches them on again.
+pub(crate) fn waiting_closes(data: &Value) -> Vec<Close> {
+  if data["state"] == "done" || crate::watches::queue_idle::notices_off(data) {
+    return vec![];
+  }
+
+  closes::of(data).into_iter().filter(|close| close.waiting().is_some()).collect()
+}
+
+// Whether `mark` names a commit `owed` does not: a set that only shrinks as repositories go live is no news.
+fn adds_commit(owed: &str, mark: &str) -> bool {
+  let told: Vec<&str> = owed.split(',').collect();
+
+  mark.split(',').filter(|commit| !commit.is_empty()).any(|commit| !told.contains(&commit))
+}
+
+// The commits an item's closes merged that wait to go live owed to the item's orderer, afresh only where a commit
+// is added to those told, kept rather than told again while the item waits on them; and let go, its copy
+// withdrawn, once none waits. A close that merged its commit leaves the item waiting for its repository's batch
+// deployment, an older close leaves it waiting to go live, and the orderer puts each repository live. While a job
+// is at work on the item the notice is held `deploy_hold_seconds`, so the end of that job can carry it in its own
+// line (`job_end::tell_room`).
 async fn deploy_told(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -190,19 +211,20 @@ async fn deploy_told(
   let Some(id) = data["id"].as_i64() else { return Ok(()) };
   let key = format!("{DEPLOY_OWED}{id}");
   let owed = outbox::owed(db, &key).await?.remove("");
-  // An item whose notices are switched off is told of no commit waiting (docs/agent-control.md, 「An item's notices
-  // switched off」): its kept copy is withdrawn, and it is owed afresh by the event that switches them on again.
-  let waiting: Vec<Close> = if data["state"] == "done" || crate::watches::queue_idle::notices_off(data) {
-    vec![]
-  } else {
-    closes::of(data).into_iter().filter(|close| close.waiting().is_some()).collect()
-  };
+  let waiting = waiting_closes(data);
   let mark = waiting_mark(&waiting);
 
   match (waiting.is_empty(), owed) {
-    (false, owed) if owed.as_ref().is_none_or(|owed| owed.mark != mark) => {
+    (false, owed) if owed.as_ref().is_none_or(|owed| adds_commit(&owed.mark, &mark)) => {
       let orderer = service.orderer_of(data).await?;
       let notice = Notice::instruction(job_notices::awaits_deploy(data, &waiting, &orderer), Keep::Kept);
+      let notice = match crate::job_rows::holds_item(db, id, agency_server::now_ms())
+        .await
+        .map_err(|why| why.detail)?
+      {
+        true => notice.after(i64::try_from(JOB_NOTICES.deploy_hold_seconds * 1000).unwrap_or(i64::MAX)),
+        false => notice,
+      };
 
       outbox::owe(db, vars, notice.marked(&mark)).await?;
       println!("queue: item #{id}'s commits {mark} wait to go live, owed to its orderer");

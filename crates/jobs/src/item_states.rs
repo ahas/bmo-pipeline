@@ -573,7 +573,7 @@ fn number(member: &Value, key: &str) -> Option<i64> {
 }
 
 /// Whether a deployment run of `repository` carries `commit`: its progress record holds no ending, and the commit
-/// the run was made at is that commit or holds it (`docs/agent-control.md`, 「A deployment's start and its end are
+/// the run was made at is that commit or holds it (`docs/agent-control.md`, 「A deployment's end is
 /// told」). A repository with no checkout here, a record that cannot be read and git that cannot tell all say no:
 /// the commit then waits for its deployment, which is what it does until a run is read carrying it.
 pub async fn carried(
