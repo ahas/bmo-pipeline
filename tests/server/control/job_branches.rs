@@ -147,7 +147,7 @@ async fn forking_with_peers(
 }
 
 // The same with every branch node naming no agent, so each branch waits for its supervisor.
-const ACCOUNT: i64 = 7;
+const ACCOUNT: i64 = crate::support::grounds::SEED_OWNER;
 
 async fn forking_bare(
   scratch: &Scratch,
@@ -245,6 +245,14 @@ async fn forking_over(
     scratch
       .run(
         r#"UPDATE "role_agents" SET "owner_account" = $1 WHERE "owner_account" IS NULL"#,
+        vec![ACCOUNT.into()],
+      )
+      .await;
+    // The account the launch was for pays, so it holds a key of its own for the road the seats stand on.
+    scratch
+      .run(
+        r#"INSERT INTO "personal_supply" ("owner_account", "road", "secret", "place", "added_at")
+           VALUES ($1, 'deepseek', 'key', 1, 0)"#,
         vec![ACCOUNT.into()],
       )
       .await;
