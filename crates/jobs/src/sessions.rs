@@ -346,6 +346,7 @@ fn composed(request: &Start) -> Result<SessionStart, Fault> {
       answer_tokens: road.answer_tokens,
       thinking: road.thinking,
       thinking_budget: road.thinking_budget,
+      subagent_model: road.subagent_model,
       accounts: Some(road.accounts),
     }),
     ..SessionStart::default()

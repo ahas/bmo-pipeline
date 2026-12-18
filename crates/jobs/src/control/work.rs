@@ -1363,6 +1363,7 @@ async fn first_wait(
         thinking_budget: None,
         answer_tokens: None,
         advisor: None,
+        subagent_model: None,
       }),
       agent: Some(agent),
     },
@@ -1439,17 +1440,19 @@ fn parts_road(parts: &WorkParts) -> RoadParts {
     answer_tokens: parts.mapping.answer_tokens,
     thinking: parts.mapping.thinking,
     thinking_budget: parts.mapping.thinking_budget,
+    subagent_model: parts.mapping.subagent_model.clone(),
     accounts: parts.accounts.clone(),
   }
 }
 
 /// The parts of a road entry a role's session goes out on: its answer ceiling, whether it thinks, its thinking's
-/// cap, and the account it names.
+/// cap, the model its subagents run on, and the account it names.
 pub(crate) fn road_parts(entry: &Entry) -> RoadParts {
   RoadParts {
     answer_tokens: entry.answer_tokens.and_then(|tokens| u64::try_from(tokens).ok()),
     thinking: entry.thinks(),
     thinking_budget: entry.thinking_budget,
+    subagent_model: entry.subagent_model.clone(),
     accounts: entry.account.iter().cloned().collect(),
   }
 }
@@ -5105,6 +5108,7 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       thinking_budget: None,
       answer_tokens: parts.mapping.answer_tokens.and_then(|tokens| i64::try_from(tokens).ok()),
       advisor: None,
+      subagent_model: None,
     };
     // The ask belongs to the account of the agent the item named, where it named one: the job runs on that
     // agent's seat. A stage naming no agent asks as the account its launch was for, whose seats alone it may be
@@ -5871,6 +5875,7 @@ pub(crate) async fn asked_handoff<S: Sessions>(
     thinking_budget: None,
     answer_tokens: None,
     advisor: None,
+    subagent_model: None,
   };
   let parts = match orderer_of_job(ground, id).await {
     Ok(orderer) => role_work_parts(ground, role, worker, &orderer, room, &name, &title, &entry).await,

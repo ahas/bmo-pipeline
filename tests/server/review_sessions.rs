@@ -647,6 +647,7 @@ fn apart_run(
     model: TAKEN.into(),
     effort: "high".into(),
     advisor: None,
+    subagent_model: None,
     tier: None,
     reasoning: Reasoning::default(),
     thinking: true,

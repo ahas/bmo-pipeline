@@ -174,6 +174,21 @@ async fn the_starts_and_sends_of_a_job_read_on_agencys_routes_as_the_ones_its_ba
     [Some("high"), Some("low"), Some("high")],
     "the handoff is asked at the effort the session it leaves answered on"
   );
+
+  // A road's subagent model crosses the start with its other parts.
+  let handed: Vec<(Start, Send)> = handed
+    .into_iter()
+    .map(|(mut start, send)| {
+      let Scope::Apart(apart) = &mut start.scope else {
+        panic!("a job starts a role's session")
+      };
+
+      apart.road.as_mut().expect("a job's start names its road").subagent_model = Some("haiku".into());
+
+      (start, send)
+    })
+    .collect();
+
   read_on_the_routes(&ground, &handed).await;
 }
 

@@ -1999,6 +1999,7 @@ fn stage_ask<'a>(job: i64, agent: Option<&'a str>) -> Asked<'a> {
         thinking_budget: None,
         answer_tokens: None,
         advisor: None,
+        subagent_model: None,
       }),
       agent,
     },

@@ -50,6 +50,7 @@ fn seat(name: &str, place: Option<&str>) -> RoleAgent {
     thinking_budget: None,
     answer_tokens: None,
     advisor: None,
+    subagent_model: None,
     enabled: true,
     keeps_cache: false,
     place: place.map(str::to_owned),

@@ -1977,6 +1977,7 @@ async fn a_seat_is_judged_on_the_login_its_road_names_and_falls_back_to_the_next
     thinking_budget: None,
     answer_tokens: None,
     advisor: None,
+    subagent_model: None,
   };
   let owner = crate::support::grounds::SEED_OWNER.to_string();
   let seat = async |key: &str, fixed: Option<Entry>| {

@@ -33,6 +33,7 @@ fn asked<'a>(key: &str, agent: &'a str) -> Asked<'a> {
         thinking_budget: None,
         answer_tokens: None,
         advisor: None,
+        subagent_model: None,
       }),
       agent: Some(agent),
     },
