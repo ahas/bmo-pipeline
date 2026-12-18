@@ -49,8 +49,8 @@ async fn page(service: &JobService, after: Option<i64>) -> Result<Option<(Vec<Va
 
   let answer = service
     .send(
-      reqwest::Client::new()
-        .get(format!("{}/events", service.url))
+      service
+        .request(reqwest::Method::GET, "/events")
         .header(reqwest::header::ACCEPT, "application/json")
         .query(&query),
     )

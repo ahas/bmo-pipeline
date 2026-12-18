@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
@@ -17,7 +18,7 @@ use crate::watches::closes;
 use crate::watches::deploy_stalls;
 use crate::watches::deploy_stalls::{Stall, Wait};
 use agency_server::deployed::deploy_root;
-use agency_server::deployed::live;
+use agency_server::deployed::held_by;
 use agency_server::deployed::read_json;
 use agency_server::queue::orderer::JobService;
 use agency_server::queue::settings;
@@ -29,6 +30,8 @@ pub const LAST_KEY: &str = "deploy_flush_last";
 const TESTBED: &str = "bmo-testbed";
 /// The progress record under a deploy root (the testbed's docs/deploy.md, 「The places」).
 const PROGRESS: &str = "deploy-progress.json";
+/// The record of what a deploy root runs.
+const DEPLOYED: &str = "deployed.json";
 /// The branch a close pushes its commits onto.
 const MAIN: &str = "refs/heads/main";
 
@@ -125,7 +128,11 @@ pub struct Read {
 // item whose change spans repositories waits on them in the order its record gives, so a repository is only offered
 // where every repository before it in that item's own change is live: one change goes live in its order, not all
 // at once.
-async fn waiting(items: Vec<Value>, checkouts: &BTreeMap<String, PathBuf>, home: &Path) -> Read {
+async fn waiting(
+  items: Vec<Value>,
+  checkouts: &BTreeMap<String, PathBuf>,
+  deployed: &BTreeMap<String, String>,
+) -> Read {
   let mut waiting: BTreeMap<String, Vec<Wait>> = BTreeMap::new();
   let mut lived: Vec<(i64, Vec<Option<String>>)> = Vec::new();
 
@@ -144,7 +151,8 @@ async fn waiting(items: Vec<Value>, checkouts: &BTreeMap<String, PathBuf>, home:
       let named = closes::canonical_repository(checkouts, &repository);
 
       if let Some(checkout) = checkouts.get(&named)
-        && live(checkout, commit, home).await == Some(true)
+        && let Some(running) = deployed.get(&named)
+        && (running == commit || held_by(checkout, commit, running).await == Some(true))
       {
         lived_of.push(close.repository.clone());
         continue;
@@ -233,7 +241,8 @@ pub async fn flush(
     Some(_) => {}
   }
 
-  let read = waiting(closes::every_waiting(&service).await?, checkouts, home).await;
+  let read =
+    waiting(closes::every_waiting(&service).await?, checkouts, &deployed_commits(checkouts, home)).await;
   let (waiting, lived) = (read.waiting, read.lived);
   let mut stalls: BTreeMap<String, Stall> = BTreeMap::new();
 
@@ -307,17 +316,43 @@ async fn flushed_one(
   }
 }
 
-// Every entry whose commit stands deployed is taken back, so an item's record says only what still waits.
-async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<String>>)]) {
+// Every entry whose commit stands deployed is taken back, so an item's record says only what still waits. Whether
+// every one was taken back.
+async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<String>>)]) -> bool {
   let Some(supervisor) = JobService::of_supervisor(vars) else {
-    return;
+    return false;
   };
+  let mut all = true;
 
   for (item, repositories) in lived {
     if let Err(why) = closes::taken_back(&supervisor, *item, repositories).await {
       eprintln!("deploy flush: item #{item}'s live closes were not taken back: {why}");
+      all = false;
     }
   }
+
+  all
+}
+
+// The commit each repository's deployment record says runs, by the name the machine holds the repository by.
+fn deployed_commits(checkouts: &BTreeMap<String, PathBuf>, home: &Path) -> BTreeMap<String, String> {
+  checkouts
+    .iter()
+    .filter_map(|(name, checkout)| {
+      let root = deploy_root(checkout, home)?;
+      let commit = read_json(&root.join(DEPLOYED))?["commit"].as_str()?.to_owned();
+
+      Some((name.clone(), commit))
+    })
+    .collect()
+}
+
+/// What the short read has carried on: per repository, the deployed commit its last whole pass handled. Where a
+/// repository's deployed commit is the one handled, no item that ended can have gone live since, so the pass reads
+/// only the items not ended.
+#[derive(Default)]
+pub struct Follow {
+  handled: Mutex<BTreeMap<String, String>>,
 }
 
 /// The change carried on, read every few seconds beside the deployment watch (docs/agent-control.md, 「A change
@@ -326,49 +361,74 @@ async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<St
 /// in order therefore goes live one behind the other without waiting a flush period for each, and a repository
 /// behind one whose deployment failed is never reached, since the failed entry stands in the record until a mend
 /// takes it and nothing is offered past an entry that is not live. The hourly flush begins what this pass missed.
+/// The items that ended are read only where a deployment moved to a commit its checkout holds since `state` last
+/// handled it, the first pass after a start counting every deployment as moved; `state` is kept as handled only
+/// once every live entry was taken back.
 pub async fn follow(
   vars: &BTreeMap<String, String>,
   checkouts: &BTreeMap<String, PathBuf>,
   home: &Path,
   deployments: &impl Deployments,
+  state: &Follow,
 ) -> Result<(), String> {
   let Some(service) = JobService::of(vars) else {
     return Ok(());
   };
 
-  let read = waiting(closes::every_waiting(&service).await?, checkouts, home).await;
+  let deployed = deployed_commits(checkouts, home);
+  let mut moved = BTreeMap::new();
 
-  if read.lived.is_empty() {
-    return Ok(());
+  for (name, commit) in &deployed {
+    let handled = state.handled.lock().unwrap_or_else(PoisonError::into_inner).get(name) == Some(commit);
+
+    if !handled
+      && let Some(checkout) = checkouts.get(name)
+      && held_by(checkout, commit, commit).await == Some(true)
+    {
+      moved.insert(name.clone(), commit.clone());
+    }
   }
 
-  let carried: BTreeSet<i64> = read.lived.iter().map(|(item, _)| *item).collect();
+  let items = match moved.is_empty() {
+    true => closes::waiting_items(&service).await?,
+    false => closes::every_waiting(&service).await?,
+  };
+  let read = waiting(items, checkouts, &deployed).await;
 
-  take_back(vars, &read.lived).await;
+  if !read.lived.is_empty() {
+    let carried: BTreeSet<i64> = read.lived.iter().map(|(item, _)| *item).collect();
+    let taken = take_back(vars, &read.lived).await;
 
-  for (repository, waits) in &read.waiting {
-    let behind: Vec<Wait> = waits.iter().filter(|wait| carried.contains(&wait.id())).cloned().collect();
-
-    if behind.is_empty() {
-      continue;
+    if !taken {
+      moved.clear();
     }
 
-    println!("deploy follow: {repository} follows a repository of the same change that went live");
-    flushed_one(repository, &behind, checkouts, home, deployments).await;
+    for (repository, waits) in &read.waiting {
+      let behind: Vec<Wait> = waits.iter().filter(|wait| carried.contains(&wait.id())).cloned().collect();
+
+      if behind.is_empty() {
+        continue;
+      }
+
+      println!("deploy follow: {repository} follows a repository of the same change that went live");
+      flushed_one(repository, &behind, checkouts, home, deployments).await;
+    }
   }
+
+  state.handled.lock().unwrap_or_else(PoisonError::into_inner).extend(moved);
 
   Ok(())
 }
 
 /// One read of the follow-on at the present moment; a test's ground reads nothing.
-pub async fn followed(ground: &agency_server::places::Ground) {
+pub async fn followed(ground: &agency_server::places::Ground, state: &Follow) {
   if agency_server::peers::named::test_ground(ground.vars()) {
     return;
   }
 
   let checkouts = agency_server::deployed::local_checkouts(&ground.db).await;
 
-  if let Err(why) = follow(ground.vars(), &checkouts, &ground.roots.home, &Testbed).await {
+  if let Err(why) = follow(ground.vars(), &checkouts, &ground.roots.home, &Testbed, state).await {
     eprintln!("deploy follow: {why}");
   }
 }

@@ -109,8 +109,10 @@ pub fn keep(ground: &Arc<Ground>, front: &Arc<Front>) {
   });
 
   // A repository of a change whose one before it went live is asked for at once, not at the next flush.
-  on!("deploy follow", deployments, deployments, [ground], {
-    deploy_flush::followed(&ground).await;
+  let follow = Arc::new(deploy_flush::Follow::default());
+
+  on!("deploy follow", deployments, deployments, [ground, follow], {
+    deploy_flush::followed(&ground, &follow).await;
 
     Ok(())
   });

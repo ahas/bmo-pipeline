@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use agency_jobs::watches::deploy_flush::{Deployments, LAST_KEY, flush, follow};
+use agency_jobs::watches::deploy_flush::{Deployments, Follow, LAST_KEY, flush, follow};
 use agency_server::queue::settings;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
@@ -315,7 +315,7 @@ async fn an_ended_item_whose_commit_went_live_is_taken_back_and_no_deployment_is
     held.items.insert(73, ended(73, "merged", "web", &second));
   }
 
-  follow(&vars, &checkouts, home, &deployments).await.unwrap();
+  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
 
   for id in [71, 72, 73] {
     let stood = peers.lock().unwrap().items[&id]["closeRecord"].clone();
@@ -324,6 +324,37 @@ async fn an_ended_item_whose_commit_went_live_is_taken_back_and_no_deployment_is
   }
 
   assert!(deployments.started().is_empty(), "an ended item starts no deployment");
+}
+
+#[tokio::test]
+async fn an_ended_item_is_read_again_only_once_a_deployment_moved() {
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+  let checkouts: BTreeMap<String, PathBuf> = [("web".to_owned(), place.path().to_path_buf())].into();
+  let deployments = StandIn::default();
+  let home = Path::new("/nonexistent");
+  let state = Follow::default();
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
+  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+
+  // The deployment stands where it did: an ended item whose commit is live is not asked about.
+  peers.lock().unwrap().items.insert(75, ended(75, "done", "web", &first));
+  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+
+  let stood = peers.lock().unwrap().items[&75]["closeRecord"].clone();
+
+  assert_ne!(stood, json!([]), "an unmoved deployment reads no ended item: {stood}");
+
+  // The deployment moved: the next pass takes the record back.
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
+  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+
+  let stood = peers.lock().unwrap().items[&75]["closeRecord"].clone();
+
+  assert_eq!(stood, json!([]), "a moved deployment takes the ended item's record back: {stood}");
 }
 
 #[tokio::test]
@@ -617,7 +648,7 @@ async fn the_next_repository_of_a_change_is_asked_as_the_one_before_it_went_live
   // with no flush minute elapsed.
   std::fs::write(first_root.path().join("deployed.json"), json!({ "commit": first_head }).to_string())
     .unwrap();
-  follow(&vars, &checkouts, home, &deployments).await.unwrap();
+  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
 
   assert_eq!(
     deployments.started(),
@@ -637,7 +668,7 @@ async fn the_next_repository_of_a_change_is_asked_as_the_one_before_it_went_live
   );
 
   // Nothing is left lived: the same read asks for nothing again.
-  follow(&vars, &checkouts, home, &deployments).await.unwrap();
+  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
   assert!(deployments.started().is_empty(), "an item whose record is empty carries no change on");
 }
 
@@ -715,7 +746,7 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
   assert_eq!(told.len(), 1, "{told:#?}");
   assert!(order(&told[0]).contains("Job#91"), "{}", order(&told[0]));
   assert!(order(&told[0]).contains("bmo-deploy-7"), "{}", order(&told[0]));
-  follow(&vars, &checkouts, home, &deployments).await.unwrap();
+  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
   assert!(deployments.started().is_empty(), "nothing stands lived, so no repository is carried on");
 
   // A mend moves main past the failure, and the close of the mend writes the new commit into the record: the
@@ -738,7 +769,7 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
 
   std::fs::write(failed_root.path().join("deployed.json"), json!({ "commit": "a-mend" }).to_string())
     .unwrap();
-  follow(&vars, &checkouts, home, &deployments).await.unwrap();
+  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
 
   assert_eq!(
     deployments.started(),

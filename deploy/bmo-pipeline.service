@@ -11,6 +11,8 @@ WorkingDirectory=%h/.local/share/bmo-pipeline/deploy
 ExecStart=%h/.local/share/bmo-pipeline/deploy/bin/bmo-pipeline --data-root %h/.local/share/bmo/data
 EnvironmentFile=%h/.local/share/bmo/data/env/agency.env
 EnvironmentFile=%h/.local/share/bmo/data/env/pipeline.env
+# glibc keeps a memory arena per thread and does not give freed pages back; two bound what idle threads hold.
+Environment=MALLOC_ARENA_MAX=2
 Environment=BMO_DATA_DIR=%h/.local/share/bmo/data
 Environment=PATH=%h/.local/bin:%h/.local/share/bmo-agency/deploy/runtime/bun:%h/.bun/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Restart=always
