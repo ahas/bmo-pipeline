@@ -1464,6 +1464,18 @@ pub(crate) fn road_parts(entry: &Entry) -> RoadParts {
 static CARRYING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, usize>>> =
   std::sync::LazyLock::new(Default::default);
 
+// One move's cancel and the end of the send it cuts at a time per job: the end waits for the move's cancel to be
+// written, or a cancel mark written late would cut the run the stage's new seat starts.
+static MOVING: std::sync::LazyLock<
+  std::sync::Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn moving(id: i64) -> Arc<tokio::sync::Mutex<()>> {
+  let mut held = MOVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+  held.entry(id).or_default().clone()
+}
+
 /// Whether this process carries a send of the job now, its own line's or a branch's.
 pub fn is_carrying(id: i64) -> bool {
   carrying().contains_key(&id) || crate::job_branches::carries(id)
@@ -2028,6 +2040,7 @@ async fn finish<S: Sessions + 'static>(
   id: i64,
   ended: Result<Option<Ended>, String>,
 ) -> Option<crate::job_review::Handover> {
+  let turn = moving(id).lock_owned().await;
   let stop = agency_server::queue::stops::job_stop_reason(&ground.db, id).await.ok().flatten();
   // A stop over the send outranks a move of its stage's seat: the job ends, and nothing is handed back.
   let moved = match stop {
@@ -2039,6 +2052,8 @@ async fn finish<S: Sessions + 'static>(
   let _ = agency_server::queue::stops::clear_job_stop(&ground.db, id).await;
   let _ = agency_server::queue::stops::clear_job_move(&ground.db, id).await;
   let _ = agency_server::queue::stops::clear_send_whole(&ground.db, id).await;
+  // A move's hold goes on to the stage's handing back; an end of any other kind lets it go here.
+  let turn = moved.is_some().then_some(turn);
   // The alike-call run the job's sends shared is let go with the job.
   let _ = agency_server::queue::settings::forget(
     &ground.db,
@@ -2060,8 +2075,8 @@ async fn finish<S: Sessions + 'static>(
     return None;
   }
 
-  if let Some(why) = moved {
-    return moved_on(ground, id, ended, &why, whole).await;
+  if let (Some(why), Some(turn)) = (moved, turn) {
+    return moved_on(ground, id, ended, &why, whole, turn).await;
   }
 
   let (state, outcome, report, spent) = match (stop, ended) {
@@ -2122,6 +2137,7 @@ async fn moved_on(
   ended: Result<Option<Ended>, String>,
   why: &str,
   whole: bool,
+  turn: tokio::sync::OwnedMutexGuard<()>,
 ) -> Option<crate::job_review::Handover> {
   let ended = ended.ok().flatten();
 
@@ -2135,6 +2151,8 @@ async fn moved_on(
   if let Some(name) = member["runName"].as_str().filter(|name| !name.is_empty()) {
     let _ = agency_server::queue::cancels::take_back(&ground.db, name).await;
   }
+
+  drop(turn);
 
   // The words the cut send went out with stand as the new seat's words, with no handoff noted afresh from what the
   // cut send answered or its log: what it did is dropped.
@@ -6647,6 +6665,8 @@ pub async fn move_send(ground: &Ground, stops: &RunStops, id: i64, why: &str) ->
   if !is_carrying(id) && !kept {
     return Ok(false);
   }
+
+  let _turn = moving(id).lock_owned().await;
 
   agency_server::queue::stops::mark_job_moved(db, id, why).await?;
 

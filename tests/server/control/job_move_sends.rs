@@ -4,8 +4,11 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
-use agency_jobs::control::work::job_send_ended;
+use agency_jobs::agency::RunStops;
+use agency_jobs::control::work::{job_send_ended, move_send};
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::door::execution::cancelled;
@@ -13,8 +16,16 @@ use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::queue::running::EXECUTION_CANCEL_PREFIX;
 use agency_server::queue::{settings, stops};
+use agency_server::run_pickup::{InFlight, keep};
 use agent_session::SendEnd;
+use axum::Router;
+use axum::extract::State;
+use axum::routing::patch;
+use bmo_agency_client::AgencyClient;
 use harness_providers::Machine;
+use sea_orm::DatabaseConnection;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::support::scratch::Scratch;
 
@@ -144,4 +155,128 @@ async fn a_stop_over_a_send_asked_to_move_ends_the_job_stopped_as_a_stop_does() 
     None,
     "no mark outlives the send"
   );
+}
+
+// An agency whose cancel of a run answers only once the test lets it: it says the request came, waits, then writes
+// the cancel mark as agency does after reading the run's records, and answers.
+struct Slow {
+  db: DatabaseConnection,
+  came: Notify,
+  go: Notify,
+}
+
+async fn cancel_slowly(State(slow): State<Arc<Slow>>) -> axum::Json<Value> {
+  slow.came.notify_one();
+  slow.go.notified().await;
+  settings::set(&slow.db, &format!("{EXECUTION_CANCEL_PREFIX}job-41"), "1").await.unwrap();
+
+  axum::Json(json!({ "id": "job-41", "state": "cancelled", "cancelled": true, "dropped": [] }))
+}
+
+async fn slow_agency(scratch: &Scratch) -> (Arc<Slow>, AgencyClient) {
+  let slow = Arc::new(Slow {
+    db: scratch.db().clone(),
+    came: Notify::new(),
+    go: Notify::new(),
+  });
+  let app = Router::new().route("/executions/{id}", patch(cancel_slowly)).with_state(slow.clone());
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = listener.local_addr().unwrap().port();
+
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+  (slow, AgencyClient::new(&format!("http://127.0.0.1:{port}"), "secret").unwrap())
+}
+
+// Job 41 moved while its send `job-41` is kept in flight, the agency's cancel in the air, and the send ended.
+async fn moving_with_the_cancel_late(
+  scratch: &Scratch,
+  ground: &Arc<Ground>,
+) -> (Arc<Slow>, tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
+  running_job(scratch, None).await;
+  keep(
+    scratch.db(),
+    &InFlight {
+      session: "worker-41@worker".into(),
+      run: "job-41".into(),
+      key: None,
+      agent: "worker-41".into(),
+      chat_id: None,
+      ledger: None,
+      job: Some(41),
+      seat: None,
+      started_at: now_ms() - 1_000,
+    },
+  )
+  .await;
+
+  let (slow, client) = slow_agency(scratch).await;
+  let moving = {
+    let ground = ground.clone();
+
+    tokio::spawn(async move {
+      let stops = RunStops::Over(client);
+
+      assert!(move_send(&ground, &stops, 41, "The owner moved the stage.").await.unwrap());
+    })
+  };
+
+  slow.came.notified().await;
+
+  let ended = {
+    let ground = ground.clone();
+
+    tokio::spawn(async move {
+      job_send_ended(&ground, 41, SendEnd::answered("job-41", HANDOFF)).await;
+    })
+  };
+
+  (slow, moving, ended)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_ended_while_the_move_s_cancel_is_in_the_air_hands_the_stage_back_after_the_cancel_is_written()
+ {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = Arc::new(ground_on(&scratch, home.path()));
+  let (slow, moving, mut ended) = moving_with_the_cancel_late(&scratch, &ground).await;
+
+  assert!(
+    tokio::time::timeout(Duration::from_millis(500), &mut ended).await.is_err(),
+    "the end waits for the move's cancel to answer"
+  );
+
+  slow.go.notify_one();
+  moving.await.unwrap();
+  ended.await.unwrap();
+
+  let (state, outcome, words) = kept(&scratch).await;
+
+  assert_eq!((state.as_str(), outcome), ("running", None), "a move ends no job");
+  assert_eq!(words.as_deref(), Some(CARRIED));
+  assert_eq!(stops::job_move_reason(scratch.db(), 41).await.unwrap(), None);
+  assert!(
+    !cancelled(scratch.db(), &["job-41"]).await.unwrap(),
+    "no cancel mark is left over to cut the run the new seat starts"
+  );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_marked_while_a_move_s_cancel_is_in_the_air_ends_the_job_stopped() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = Arc::new(ground_on(&scratch, home.path()));
+  let (slow, moving, mut ended) = moving_with_the_cancel_late(&scratch, &ground).await;
+
+  assert!(tokio::time::timeout(Duration::from_millis(500), &mut ended).await.is_err());
+
+  stops::mark_job_stopped(scratch.db(), 41, "Stopped for the bench.").await.unwrap();
+  slow.go.notify_one();
+  moving.await.unwrap();
+  ended.await.unwrap();
+
+  let (state, outcome, _) = kept(&scratch).await;
+
+  assert_eq!((state.as_str(), outcome.as_deref()), ("stopped", Some("stopped")));
 }
