@@ -19,6 +19,7 @@ use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value as DbValue};
 use serde_json::{Value, json};
 
 use crate::agency::RunStops;
+use crate::control::gone_seats;
 use crate::job_waits;
 use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
@@ -3934,7 +3935,7 @@ pub(crate) async fn job_account(ground: &Ground, id: i64, holder: &str) -> Resul
   agency_server::supply::payer_of(ground, holder).await.map_err(|why| why.detail)
 }
 
-async fn stage_seats_of(ground: &Ground, id: i64) -> Result<Option<StageSeats>, String> {
+pub(super) async fn stage_seats_of(ground: &Ground, id: i64) -> Result<Option<StageSeats>, String> {
   let row = one(&ground.db, r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
     .await
     .map_err(|why| format!("job {id}: its stage seats could not be read: {why}"))?
@@ -4252,11 +4253,18 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
   .await
   .map_err(|why| why.to_string())?;
   let Some(row) = row else { return Ok(Settled::Done(false)) };
+  let current_agent: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let stage: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
-  let Some(stage) = stage else { return Ok(Settled::Done(true)) };
+  let Some(stage) = stage else {
+    gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?;
+
+    return Ok(Settled::Done(true));
+  };
   let item: i64 = row.try_get("", "item_id").map_err(|why| why.to_string())?;
   let kept: Option<String> = row.try_get("", "stage_seats").map_err(|why| why.to_string())?;
   let Some(config) = StageSeats::read(id, kept.as_deref())? else {
+    gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?;
+
     return Ok(Settled::Done(true));
   };
   let count = match row.try_get::<Option<String>>("", "review_stages").map_err(|why| why.to_string())? {
@@ -4270,6 +4278,8 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
   // A stage that runs no send of its own, a tool node, has no seat to settle; a review or an instruction node that
   // names no agent runs on the seat of the node before it.
   let Some(seat_node) = pipeline_graph::seat_node_at(&pipeline, stage, count) else {
+    gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?;
+
     return Ok(Settled::Done(true));
   };
   let key = seat_node.key.as_str();
@@ -4288,10 +4298,33 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
       }
     }
   };
-  let current_agent: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let current_model: Option<String> = row.try_get("", "item_model").map_err(|why| why.to_string())?;
   let current_role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
   let role = seat.role.as_deref().unwrap_or(&current_role);
+
+  // A seat the stage names that is gone, an agent deleted or switched off, is moved before anything is judged: the
+  // stage goes to a free seat of its role, or waits for its supervisor to give it one (docs/role-agents.md,
+  // 「Which agent a run takes」).
+  if let Some(name) = seat.agent.as_deref() {
+    let held = kept_seat(ground, id).await?.and_then(|kept| kept.seat);
+
+    if gone_seats::is_gone(ground, name, config.account, &config.place, held.as_deref()).await? {
+      let node_role = Some(seat_node.agent.as_str()).filter(|role| !role.is_empty()).unwrap_or(role);
+      let gone = gone_seats::Gone {
+        id,
+        key,
+        role: node_role,
+        name,
+        held: held.as_deref(),
+      };
+
+      return match gone_seats::relocated(ground, gone).await? {
+        gone_seats::Relocated::CalledOff => Ok(Settled::Done(false)),
+        gone_seats::Relocated::Moved(_) | gone_seats::Relocated::Vacated => Ok(Settled::Granted),
+      };
+    }
+  }
+
   // A model the stage names whose seats of its role are all off is let go before anything is judged: the line would
   // never let a send waiting for it in, so the stage runs as its role, as a stage naming neither does
   // (docs/repositories.md, 「A model no seat runs」).
@@ -4523,8 +4556,35 @@ pub(crate) async fn branch_agent(
 ) -> Result<Option<String>, String> {
   let config = stage_seats_of(ground, id).await?;
 
-  match config.as_ref().and_then(|config| config.stages.get(&node.key)) {
-    Some(seat) => Ok(seat.agent.clone()),
+  match config
+    .as_ref()
+    .and_then(|config| config.stages.get(&node.key).map(|seat| (config, seat)))
+  {
+    Some((config, seat)) => {
+      let Some(name) = seat.agent.as_deref() else { return Ok(None) };
+      let held = match crate::job_branches::seat_of(&ground.db, id, &node.key).await? {
+        Some(token) => seats::of(ground).read(&token).await?.filter(|kept| kept.state == "active"),
+        None => None,
+      }
+      .and_then(|kept| kept.seat);
+
+      if !gone_seats::is_gone(ground, name, config.account, &config.place, held.as_deref()).await? {
+        return Ok(Some(name.to_owned()));
+      }
+
+      let gone = gone_seats::Gone {
+        id,
+        key: &node.key,
+        role: &node.agent,
+        name,
+        held: held.as_deref(),
+      };
+
+      Ok(match gone_seats::relocated(ground, gone).await? {
+        gone_seats::Relocated::Moved(agent) => Some(agent),
+        gone_seats::Relocated::Vacated | gone_seats::Relocated::CalledOff => None,
+      })
+    }
     None => {
       crate::node_agents::seat_of(ground, &pipeline.name, node, config.and_then(|config| config.account))
         .await
@@ -5105,7 +5165,7 @@ pub(crate) async fn noted_with(
 
 // How often a job waiting for its role's slot asks for it again: the line counts asks, never time
 // (docs/role-slots.md, 「The line」).
-const SLOT_ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const SLOT_ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 // A job's sends, each a run of its role at its checkout (docs/agents.md, 「A run」): on the work parts of its
 // road, holding a slot of its role while it goes, in a session of the role's started for the send and ended
@@ -5506,7 +5566,7 @@ async fn give_up_seat(ground: &Ground, job: &Carried<'_>, why: &str) {
 }
 
 /// The seat a job holds now, kept from an earlier send: its newest slot request still let in.
-async fn kept_seat(ground: &Ground, id: i64) -> Result<Option<Request>, String> {
+pub(super) async fn kept_seat(ground: &Ground, id: i64) -> Result<Option<Request>, String> {
   seats::of(ground).newest(&format!("{}{id}", dispatch::JOB_OWNER), "active").await
 }
 

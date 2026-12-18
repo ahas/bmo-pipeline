@@ -471,6 +471,36 @@ async fn a_branch_runs_on_the_agent_its_node_references_or_declares() {
   assert_eq!(seat_of("review_b"), Some(format!("{declared}-p")));
 }
 
+// A branch whose seat the register no longer holds goes out on another seat of its role and does not fail (docs/job-review.md, 「A stage moved to another seat」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_whose_seat_was_deleted_goes_out_on_another_seat_of_its_role() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-bd", 95).await;
+  let sessions = StandIn::holding();
+
+  scratch.run(r#"DELETE FROM "role_agents" WHERE "name" = 'verifier-01'"#, vec![]).await;
+  seated(&scratch, 95).await;
+  forked_out(&ground, &sessions, 95).await;
+  sent(&sessions, 2).await;
+
+  let kept = store::one(scratch.db(), r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = 95"#, vec![])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get::<Option<String>>("", "stage_seats")
+    .unwrap()
+    .unwrap();
+  let seats: Value = serde_json::from_str(&kept).unwrap();
+
+  assert_eq!(seats["stages"]["review_a"]["agent"], "verifier-02", "{seats}");
+  assert_eq!(
+    seats["stages"]["review_b"]["agent"], "scout-01",
+    "the sibling branch keeps its own seat: {seats}"
+  );
+  assert_eq!(row(&scratch, 95).await["nodes"]["review_a"]["state"], "running");
+}
+
 // The fork graph with two more read-only branches, one more than a job holds seats for.
 fn wide() -> Pipeline {
   widened("Wide fork test", &["review_c", "review_d"])

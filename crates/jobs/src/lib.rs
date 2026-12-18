@@ -32,6 +32,7 @@ pub mod words;
 
 pub mod control {
   pub mod borrowings;
+  pub mod gone_seats;
   pub mod item_filings;
   pub mod item_rewrites;
   pub mod item_states;

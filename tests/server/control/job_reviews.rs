@@ -1639,6 +1639,186 @@ async fn a_stage_naming_another_agent_moves_the_job_onto_it() {
   );
 }
 
+// A job at its implementation stage, which names `agent` for its seat, on the first of the coder agents the test
+// registers; the other agents of the role it registers are `others`, each given as its name and whether it is on.
+async fn seated_at_implementation(
+  scratch: &Scratch,
+  job: i64,
+  item: i64,
+  agent: &str,
+  others: &[(&str, bool)],
+) {
+  for (name, on) in others {
+    scratch
+      .run(
+        r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled")
+           VALUES ($1, 'coder', 'registered', 'example-one', $2)"#,
+        vec![(*name).into(), i64::from(*on).into()],
+      )
+      .await;
+  }
+
+  running(scratch, "worker-gone", job, item, &["one", "two", "three"]).await;
+
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": {
+      "investigation": { "agent": null, "model": null, "role": "scout" },
+      "implementation": { "agent": agent, "model": null, "role": "coder" },
+      "verification": { "agent": null, "model": null, "role": "verifier" }
+    }
+  });
+
+  scratch
+    .run(
+      &format!(
+        r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
+             "stage_seats" = $2, "item_agent" = 'scout-01', "role" = 'scout',
+             "item_provider" = 'registered', "item_model" = 'example-one' WHERE "id" = {job}"#
+      ),
+      vec![json!(fixed_plan()).to_string().into(), seats.to_string().into()],
+    )
+    .await;
+}
+
+// The agent the job's stage seats name for the stage `key`.
+async fn stage_agent(scratch: &Scratch, job: i64, key: &str) -> Option<String> {
+  let row =
+    store::one(scratch.db(), r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+      .await
+      .unwrap()
+      .unwrap();
+  let seats: Value =
+    serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
+
+  seats["stages"][key]["agent"].as_str().map(str::to_owned)
+}
+
+async fn item_agent(scratch: &Scratch, job: i64) -> Option<String> {
+  store::one(scratch.db(), r#"SELECT "item_agent" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get::<Option<String>>("", "item_agent")
+    .unwrap()
+}
+
+// The job's send carried to its end on a stand-in that answers it.
+async fn carried_once(ground: Arc<Ground>, job: i64) {
+  work::carry_review_send(
+    ground,
+    Some(StandIn::answering(&[("The stage is done.", "s-1")])),
+    job,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  )
+  .await;
+}
+
+// A stage naming an agent the register no longer holds goes to a free seat of its role instead of ending the job
+// (docs/role-agents.md, 「Which agent a run takes」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_naming_a_deleted_agent_moves_to_another_seat_of_its_role() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  seated_at_implementation(&scratch, 58, 118, "coder-deleted", &[("coder-spare", true)]).await;
+  carried_once(ground, 58).await;
+
+  assert_eq!(stage_agent(&scratch, 58, "implementation").await.as_deref(), Some("coder-spare"));
+  assert_eq!(item_agent(&scratch, 58).await.as_deref(), Some("coder-spare"));
+  assert_eq!(
+    stage_agent(&scratch, 58, "verification").await,
+    None,
+    "the stages after it are left as they were"
+  );
+}
+
+// A stage naming a seat that is switched off is moved as a deleted one is, since the line lets nothing in on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_naming_a_switched_off_agent_moves_to_another_seat_of_its_role() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  seated_at_implementation(&scratch, 59, 119, "coder-off", &[("coder-off", false), ("coder-spare", true)])
+    .await;
+  carried_once(ground, 59).await;
+
+  assert_eq!(stage_agent(&scratch, 59, "implementation").await.as_deref(), Some("coder-spare"));
+  assert_eq!(item_agent(&scratch, 59).await.as_deref(), Some("coder-spare"));
+}
+
+// A seat is gone and the seats of its role that stand are all busy: the stage names none and waits for its supervisor, as one naming
+// none does, and the job does not end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_whose_seat_is_gone_and_whose_role_has_no_free_seat_waits_for_its_supervisor() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+
+  deepseek_balance(&ground, 5.0).await;
+  seated_at_implementation(&scratch, 60, 120, "coder-deleted", &[("coder-busy", true)]).await;
+  running(&scratch, "worker-busy", 62, 122, &["one", "two", "three"]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "item_agent" = 'coder-busy' WHERE "id" = 62"#, vec![])
+    .await;
+
+  let carried = tokio::spawn(work::carry_review_send(
+    ground.clone(),
+    Some(StandIn::holding()),
+    60,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+  let wait = wait_written(&scratch, 60, "implementation").await;
+
+  assert_eq!(wait["role"], "coder", "{wait}");
+  assert_eq!(stage_agent(&scratch, 60, "implementation").await, None, "the gone seat is cleared");
+  assert_eq!(item_agent(&scratch, 60).await, None);
+  assert_eq!(
+    scratch
+      .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 60 AND "state" = 'failed'"#, vec![])
+      .await,
+    0,
+    "the job does not fail"
+  );
+
+  carried.abort();
+  let _ = carried.await;
+}
+
+// A send that settles no stage, the final report, drops the agent its row names where that seat is gone, and the
+// line gives it a free seat of its role.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_final_report_whose_row_names_a_gone_agent_asks_for_a_seat_of_its_role() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  seated_at_implementation(&scratch, 61, 121, "coder-spare", &[("coder-spare", true)]).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = NULL, "item_agent" = 'coder-deleted', "role" = 'coder'
+         WHERE "id" = 61"#,
+      vec![],
+    )
+    .await;
+  carried_once(ground, 61).await;
+
+  assert_ne!(item_agent(&scratch, 61).await.as_deref(), Some("coder-deleted"));
+}
+
 // The stage wait record kept for a job's stage, none where none stands.
 async fn stage_wait(scratch: &Scratch, job: i64, key: &str) -> Option<Value> {
   let text = settings::get(scratch.db(), &format!("stage_seat_wait:{job}:{key}")).await.unwrap()?;
