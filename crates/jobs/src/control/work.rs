@@ -2900,6 +2900,7 @@ async fn wait_for_road(
     true,
   )
   .await;
+  give_up_seat(ground, job, "released: the job waits for a road").await;
   // A role with no road to follow has no walk to report: the sentence is the whole of it.
   if resolution.no_road.is_none() {
     road::went(ground, resolution, None, &[]).await;
@@ -3446,6 +3447,7 @@ async fn wait_for_supply(
       true,
     )
     .await;
+    give_up_seat(ground, job, "released: the job waits for a supply").await;
     noted_line(ground, job.id, &closed.sentence).await;
 
     let account = job_account(ground, job.id, job.holder).await?;
@@ -3947,14 +3949,18 @@ async fn stage_seats_of(ground: &Ground, id: i64) -> Result<Option<StageSeats>, 
 /// The agents live jobs are promised by the seat their current stage names: each live job whose current stage's
 /// seat names an agent the job holds no active slot request on. The queue's take asks neither an item nor a stage
 /// of any seat promised here, so a seat a supervisor gave a job by moving its stage goes to that job across a
-/// restart (docs/job-review.md, 「A stage moved to another seat」).
+/// restart (docs/job-review.md, 「A stage moved to another seat」). A job held waiting for a road or a supply
+/// gave its seat back and is promised none.
 pub(crate) async fn promised_seats(ground: &Ground) -> Result<BTreeSet<String>, String> {
   let rows = all(
     &ground.db,
     &format!(
       r#"SELECT "id", "review_stage", "review_stages", "review_nodes", "stage_seats"
-         FROM "jobs" WHERE "state" IN {}"#,
-      agency_server::job_facts::LIVE
+         FROM "jobs" WHERE "state" IN {}
+           AND "held_kind" IS DISTINCT FROM '{}' AND "held_kind" IS DISTINCT FROM '{}'"#,
+      agency_server::job_facts::LIVE,
+      agency_server::job_hold::ROAD,
+      agency_server::job_hold::SUPPLY
     ),
     vec![],
   )
@@ -5468,6 +5474,35 @@ async fn never_let_in(ground: &Ground, held: &Request, wanted: &str) -> Option<S
   }
 
   None
+}
+
+/// The seat a send waiting for a road or a supply held, given back as the wait begins: the job's own line's newest
+/// request let in, or the request its branch keeps on its node. Nothing runs while the wait stands, so the agent is
+/// free for another job, and the send asks its line again when the wait ends (docs/role-agents.md, 「When an agent
+/// is busy」).
+async fn give_up_seat(ground: &Ground, job: &Carried<'_>, why: &str) {
+  let seats = seats::of(ground);
+  let held = match job.branch {
+    Some(branch) => match crate::job_branches::seat_of(&ground.db, job.id, &branch.node).await {
+      Ok(Some(token)) => seats
+        .read(&token)
+        .await
+        .map(|request| request.filter(|request| matches!(request.state.as_str(), "active" | "waiting"))),
+      Ok(None) => Ok(None),
+      Err(why) => Err(why),
+    },
+    None => kept_seat(ground, job.id).await,
+  };
+
+  match held {
+    Ok(Some(held)) => {
+      if let Err(fault) = seats.give_back(&held.token, why).await {
+        eprintln!("job {}: its seat was not given back for its wait: {fault}", job.id);
+      }
+    }
+    Ok(None) => {}
+    Err(fault) => eprintln!("job {}: its seat was not read for its wait: {fault}", job.id),
+  }
 }
 
 /// The seat a job holds now, kept from an earlier send: its newest slot request still let in.

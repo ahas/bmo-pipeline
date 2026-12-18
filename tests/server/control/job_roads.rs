@@ -816,6 +816,83 @@ async fn a_job_whose_road_cannot_answer_is_told_once_and_goes_out_as_its_road_re
   assert!(told[0]["said"]["order"].as_str().unwrap().contains("balance is spent"), "{told:?}");
 }
 
+// A job waiting for a road gives the seat it held back as the wait begins, so its agent is free for another job, and
+// goes out as the road opens (docs/role-agents.md, 「When an agent is busy」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_waiting_for_a_road_gives_its_seat_back_and_goes_out_as_the_road_opens() {
+  use agency_server::order_run::dispatch;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = standing(&scratch, home.path()).await;
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "done")]),
+    sends: vec![],
+  };
+  let agent = job_column(&scratch, "item_agent").await.expect("job 7 names its agent");
+  let path = home.path().join("helper").to_string_lossy().into_owned();
+  let owner = crate::support::grounds::SEED_OWNER.to_string();
+  let asked = dispatch::Asked {
+    request_key: "job-7-1-1".to_owned(),
+    owner: format!("{}7", dispatch::JOB_OWNER),
+    wanted: dispatch::Wanted {
+      role: "worker",
+      path: Some(&path),
+      fixed: None,
+      agent: Some(&agent),
+    },
+    place_key: Some("helper"),
+    account: Some(&owner),
+    ..dispatch::Asked::default()
+  };
+
+  item_names(&scratch, "deepseek", "deepseek-flash").await;
+  deepseek_balance(&ground, 5.0).await;
+
+  let held =
+    crate::support::grounds::let_in_seat(agency_jobs::control::work::job_seat(&ground, 7, &asked)).await;
+
+  assert_eq!(held.state, "active");
+  assert!(
+    agency_server::agent_capacity::carried(&ground.db, Some(&agent))
+      .await
+      .unwrap()
+      .of(&agent)
+      .len()
+      == 1
+  );
+  deepseek_balance(&ground, 0.0).await;
+
+  let reopen = async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let state = dispatch::request(&ground.db, &held.token).await.unwrap().unwrap().state;
+
+    assert_ne!(state, "active", "the wait gave the seat back");
+    assert!(
+      agency_server::agent_capacity::carried(&ground.db, Some(&agent))
+        .await
+        .unwrap()
+        .takes_more(&agent),
+      "its agent is free while the job waits"
+    );
+
+    deepseek_balance(&ground, 5.0).await;
+    ground.events.publish(DeploymentResting::of(RestKind::Limit, "login-a", 0));
+  };
+  let carried_job = job();
+  let carrying =
+    tokio::time::timeout(Duration::from_secs(60), carry_job(&ground, &carried_job, &mut carrier));
+  let (carried, ()) = tokio::join!(carrying, reopen);
+
+  carried.expect("the job goes out as the road opens").unwrap().expect("an end");
+  assert_eq!(carrier.sends.len(), 1, "it went out once the road opened");
+  assert_eq!(job_column(&scratch, "held_for").await, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_on_its_role_s_order_or_its_repository_s_pin_says_which_chose_it() {
   let scratch = Scratch::new().await;

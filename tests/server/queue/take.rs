@@ -3621,3 +3621,56 @@ async fn a_stage_answered_with_its_own_seat_holds_that_seat_off() {
     .await;
   assert!(held_off().await.is_empty(), "the seat's job ended");
 }
+
+// A job waiting for a road or a supply gave its seat back and promises it to no stage: the seat asks as usual.
+#[tokio::test]
+async fn a_seat_of_a_job_waiting_for_a_road_or_a_supply_is_promised_to_no_stage() {
+  for kind in [agency_server::job_hold::ROAD, agency_server::job_hold::SUPPLY] {
+    seat_promised_to_a_waiting_job(kind).await;
+  }
+}
+
+async fn seat_promised_to_a_waiting_job(kind: &str) {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(
+    &scratch,
+    73,
+    43,
+    json!({ "implementation": { "agent": "coder-a", "model": null, "role": "coder" } }),
+  )
+  .await;
+  stage_job(&scratch, 75, 41, json!({})).await;
+
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "other stage", "roomId": 5 }));
+  agency_jobs::queue::stage_waits::write(db, &a_stage_wait(75, 41, "implementation"))
+    .await
+    .unwrap();
+
+  let read = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "held_kind" = $1, "held_for" = 'waiting' WHERE "id" = 73"#,
+      vec![kind.into()],
+    )
+    .await;
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  assert_eq!(
+    peers.bodies("POST /questions").len(),
+    1,
+    "{kind}: the seat of the job that waits is promised to no stage"
+  );
+}

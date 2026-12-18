@@ -299,7 +299,9 @@ async fn a_run_whose_owner_holds_nothing_on_the_object_is_refused() {
 }
 
 async fn said_done(held: &Standing) -> (u16, Value) {
-  held.call(Method::POST, "/work-done", "worker-token", json!({ "runName": "job-1" })).await
+  held
+    .call(Method::POST, "/work-done", "worker-token", json!({ "runName": "job-1" }))
+    .await
 }
 
 // A job whose holder is gone from the registers says its word for the agent its send works on: the job's own line
@@ -321,7 +323,6 @@ async fn a_job_whose_holder_was_deleted_says_its_word_for_the_agent_its_send_wor
       )
       .await;
   }
-
 
   held
     .scratch

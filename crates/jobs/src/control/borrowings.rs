@@ -58,7 +58,9 @@ impl Route for Borrow {
     }
 
     // A job borrows only a repository its holder's work may stand on (docs/api.md, 「assignments and jobs」).
-    let account = crate::control::work::job_account(ground, job_id, &job.holder).await.map_err(Refused::failed)?;
+    let account = crate::control::work::job_account(ground, job_id, &job.holder)
+      .await
+      .map_err(Refused::failed)?;
 
     agency_server::access::works_on(ground, account, repository).await?;
 

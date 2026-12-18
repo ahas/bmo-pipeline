@@ -220,6 +220,61 @@ async fn one_agent_carries_one_job_through_every_wait_and_a_second_is_let_in_onl
   assert_eq!(state(&first.token).await, "active", "the parked job keeps its seat");
 }
 
+/// a job waiting for a road or a supply carries no agent once it gave its request back, while one waiting for a seat of
+/// its stage's role, which holds a request still, keeps the agent busy
+#[tokio::test]
+async fn a_job_waiting_for_a_road_or_a_supply_frees_its_agent_and_one_waiting_for_a_seat_does_not() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = seeded(scratch.db(), home.path()).await;
+  let db = &ground.db;
+
+  crate::support::grounds::own_seeded(db).await;
+
+  deepseek_balance(&ground, 5.0).await;
+  repository(db, "first", "/checkouts/first", &[]).await;
+  repository(db, "second", "/checkouts/second", &[]).await;
+
+  let agents = agency_server::role_agents::of_role(db, "worker").await.unwrap();
+  let agent = agents[0].name.as_str();
+  let hold = async |kind: Option<&str>| {
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "held_kind" = $1, "held_for" = $2 WHERE "id" = 61"#,
+        vec![kind.map(str::to_owned).into(), kind.map(|_| "waiting".to_owned()).into()],
+      )
+      .await;
+  };
+
+  job(&scratch, 61, 91, "first", "running", agent).await;
+
+  let first =
+    let_in_seat(agency_jobs::control::work::job_seat(&ground, 61, &ask(61, "/checkouts/first", agent)))
+      .await;
+
+  assert_eq!(first.seat.as_deref(), Some(agent));
+
+  hold(Some(agency_server::job_hold::SEAT)).await;
+  assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, BUSY);
+
+  // The wait for a road or a supply gives the request back; until it does, the request alone keeps the agent busy.
+  hold(Some(agency_server::job_hold::ROAD)).await;
+  assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, BUSY);
+
+  dispatch::finish(db, &ground.events, &first.token, "released: the job waits", true)
+    .await
+    .unwrap();
+
+  for kind in [agency_server::job_hold::ROAD, agency_server::job_hold::SUPPLY] {
+    hold(Some(kind)).await;
+    assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, FREE, "{kind}");
+  }
+
+  // The wait ends: the job counts again, whether or not it holds a request yet.
+  hold(None).await;
+  assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, BUSY);
+}
+
 /// a launch onto an agent is refused while it carries a job, whether that job's send is on the model, runs its
 /// checks in a shell command, rests on its background work or stands under review; the job keeps its checkout
 #[tokio::test]
