@@ -3374,8 +3374,8 @@ pub async fn carry_job<C: Carrier>(
       .await;
 
       // The send that came back let go of the words kept for the job, so the prompt it was asked with is written
-      // again for this one.
-      prompt = job.prompt.to_owned();
+      // again for this one, which goes out on the same words: where the failed send carried a handoff, the retry
+      // carries it too.
       job.keep_words(&ground.db, &prompt).await;
       last = None;
       last_stop = None;

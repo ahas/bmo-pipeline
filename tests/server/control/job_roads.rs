@@ -2570,3 +2570,92 @@ async fn a_job_whose_own_supply_answers_it_holds_no_choice_twice_runs_the_refusa
   );
   assert_eq!(refused_notices(&scratch).await.len(), 1, "and its person is told of it once");
 }
+
+// A send that went out on the next login carrying the handoff of the session its refused login left, and answers
+// as though no choice were held for it, is a choice lost rather than that login refusing: the retry goes out on
+// the same login with the very prompt the failed send carried, its handoff and the line saying it continues the
+// work among its words, and the row keeps those same words for a server that restarts (docs/supply.md,
+// 「Running out mid-send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_whose_handoff_opened_send_answers_it_holds_no_choice_goes_out_once_more_with_that_prompt() {
+  let stopped = format!("claude coder: {}", policy::roads::ROADS.reasons.none_carried);
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_, vars) = crate::support::peers::stand().await;
+  let ground = two_logins_naming(&scratch, home.path(), &vars).await;
+  one_persons_job(&scratch).await;
+
+  // The refused login's session logged where the work stood, so the handoff the next send opens on has words of
+  // its own.
+  let mut log = RunLog::new(Target {
+    agent: "helper".to_owned(),
+    kind: agency_server::run_log::AgentKind::Unnamed,
+    run: "job-7".to_owned(),
+    chat_id: None,
+    job_id: Some(7),
+  });
+  log
+    .write(
+      scratch.db(),
+      agency_server::run_log::lines::Line {
+        kind: "text",
+        text: "Edited src/area.rs; its tests still fail.".to_owned(),
+        ..Default::default()
+      },
+    )
+    .await;
+
+  let mut carrier = Ends {
+    ends: VecDeque::from([limit(), none_carried(), SendEnd::answered("job-7", "Done.")]),
+    sends: vec![],
+  };
+
+  let (state, outcome, _, _) = carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
+
+  assert_eq!((state.as_str(), outcome), ("ended", None), "the job answered on the send gone again");
+  assert_eq!(carrier.sends.len(), 3, "{:?}", carrier.sends);
+
+  // The send on the next login opens on the handoff, the line saying it continues the work behind it.
+  let handed_off = &carrier.sends[1].2;
+
+  assert_ne!(
+    carrier.sends[1].2,
+    job().prompt,
+    "the failed send did not go out on the job's first prompt"
+  );
+  assert!(handed_off.contains("Edited src/area.rs; its tests still fail."), "{handed_off}");
+  assert!(handed_off.contains("already ran on"), "{handed_off}");
+  assert!(handed_off.ends_with(job().prompt), "{handed_off}");
+
+  // The retry goes out on that same login with the prompt the failed send carried: the handoff is not dropped.
+  assert_eq!(carrier.sends[2].0, carrier.sends[1].0, "the same road, the same account");
+  assert_eq!(
+    carrier.sends[2].2, *handed_off,
+    "the send goes out again with the prompt the failed one carried"
+  );
+
+  // The words kept on the job's row for a server that restarts are those same ones, the job never waited, and
+  // only the first send's real refusal told its person.
+  assert_eq!(job_column(&scratch, "owed_words").await.as_deref(), Some(handed_off.as_str()));
+  assert_eq!(job_column(&scratch, "held_for").await, None, "nothing was held for the job");
+  assert_eq!(refused_notices(&scratch).await.len(), 1, "only the refused login is told of");
+
+  let notes = job_notes(&scratch).await;
+
+  assert!(
+    notes.iter().any(|line| line.starts_with(&format!(
+      "The job's own supply on {} was refused: the login's window is full",
+      carrier.sends[0].0.words()
+    ))),
+    "the first send's refusal is the one a person settles: {notes:?}"
+  );
+  assert_eq!(
+    notes
+      .iter()
+      .filter(|line| **line == lost_choice_line(&carrier.sends[1].0.words(), &stopped))
+      .count(),
+    1,
+    "the retry is said once: {notes:?}"
+  );
+}
