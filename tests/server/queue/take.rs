@@ -66,6 +66,8 @@ fn seat(name: &str, place: Option<&str>) -> RoleAgent {
     declared_by: None,
     road_in_use: None,
     copied_from: None,
+    overrides: Vec::new(),
+    ending: false,
     sessions: Default::default(),
     fold_ratio: None,
     prompt: None,
