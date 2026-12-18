@@ -532,3 +532,162 @@ async fn a_stage_waiting_for_its_supervisor_still_waits_after_a_restart() {
   .await
   .expect("the relaunched wait ends once the job is ended");
 }
+
+// A stage whose supervisor answered the seat's ask with `wait` keeps that answer across a restart: the next process
+// writes its own wait for the stage, and the reason, the conditions it named, the seat that asked and the moments
+// of all of them carry over, so the take goes on holding the stage off until what it named has come
+// (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_whose_supervisor_answered_wait_keeps_the_answer_through_a_restart() {
+  use agency_jobs::queue::stage_waits;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = super::node_stages::ground_with_seats(&scratch, home.path()).await;
+  let job = 872;
+  let item = 972;
+  let plan = ["plan one", "plan two", "plan three"];
+
+  super::job_reviews::running_at(&scratch, &format!("worker-{job}"), job, item, &plan, 2).await;
+
+  let pipeline = agency_jobs::pipeline_graph::default();
+  let nodes = Progress::from_stage(&pipeline, Some(2), plan.len()).unwrap();
+  let seats = json!({ "place": "todo", "account": null, "stages": {} });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'work', "owed_words" = 'Do this stage now.',
+           "report" = 'The stage before is done.', "stage_seats" = $2, "role" = 'coder', "item_agent" = NULL,
+           "review_nodes" = $3 WHERE "id" = $1"#,
+      vec![job.into(), seats.to_string().into(), serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+
+  let sessions = StandIn::holding();
+  let carried = tokio::spawn(agency_jobs::control::work::carry_review_send(
+    ground.clone(),
+    Some(sessions),
+    job,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+
+  let wait_key = format!("stage_seat_wait:{job}:implementation");
+  tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let kept = settings::get(scratch.db(), &wait_key).await.unwrap();
+      let held = scratch
+        .count(
+          r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat'"#,
+          vec![job.into()],
+        )
+        .await;
+
+      if kept.is_some() && held == 1 {
+        return;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stage waits for its supervisor before the restart");
+
+  // The supervisor answered the seat's ask with `wait`, and the take left its reason, its conditions, the seat that
+  // asked and their moments on the record. Both moments are moved well into the past, so a restart that wrote its
+  // own record over the kept one is told from one that carried the answer over.
+  let since = agency_server::now_ms() - 3_600_000;
+  let waited_at = agency_server::now_ms() - 1_800_000;
+  let mut answered = stage_waits::read(scratch.db(), job, "implementation").await.unwrap().unwrap();
+
+  answered.since = since;
+  answered.waited_at = Some(waited_at);
+  answered.why = Some("the verifier is busy".to_owned());
+  answered.waiting_for = Some("#45,#46".to_owned());
+  answered.asked = Some("coder-a".to_owned());
+  stage_waits::write(scratch.db(), &answered).await.unwrap();
+
+  // The process goes away while the stage waits, its answer standing in the store. The hold row is cleared so the
+  // next process's own is read.
+  carried.abort();
+  let _ = carried.await;
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "held_for" = NULL, "held_kind" = NULL, "held_of" = NULL WHERE "id" = $1"#,
+      vec![job.into()],
+    )
+    .await;
+
+  let machine: Machine = ground.machine();
+  let vars = ground.vars().clone();
+  drop(ground);
+
+  let service = Service::new(scratch.db().clone(), Config::read(|name| vars.get(name).cloned()).unwrap());
+  let next = std::sync::Arc::new(Ground::new(&service, &machine, None));
+  let sessions = StandIn::holding();
+
+  assert_eq!(agency_jobs::control::work::resume_launches(&next, Some(sessions.clone())).await, 1);
+  assert_eq!(resumed(&scratch, job).await, 1, "the next process launches the job again");
+
+  tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let held = scratch
+        .count(
+          r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat'"#,
+          vec![job.into()],
+        )
+        .await;
+
+      if held == 1 {
+        return;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stage waits again after the restart");
+
+  let text = settings::get(scratch.db(), &wait_key)
+    .await
+    .unwrap()
+    .expect("the wait stands after the restart");
+  let wait: Value = serde_json::from_str(&text).unwrap();
+
+  assert_eq!(wait["job"], json!(job), "{wait}");
+  assert_eq!(wait["key"], "implementation", "{wait}");
+  assert_eq!(wait["role"], "coder", "{wait}");
+  assert_eq!(wait["since"], json!(since), "the moment the wait was written carries over");
+  assert_eq!(wait["question"], Value::Null, "{wait}");
+  assert_eq!(wait["waited_at"], json!(waited_at), "the moment the answer came carries over");
+  assert_eq!(wait["why"], "the verifier is busy", "the reason of the answer carries over");
+  assert_eq!(wait["waiting_for"], "#45,#46", "the conditions the answer named carry over");
+  assert_eq!(wait["asked"], "coder-a", "the seat the answer answered carries over");
+
+  assert!(sessions.started.lock().unwrap().is_empty(), "no send goes out after the restart");
+  assert!(sessions.sent.lock().unwrap().is_empty());
+
+  // The job is ended so the relaunched wait leaves its loop and the test holds no task alive.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'ended', "outcome" = 'stopped' WHERE "id" = $1"#,
+      vec![job.into()],
+    )
+    .await;
+
+  tokio::time::timeout(Duration::from_secs(10), async {
+    loop {
+      if settings::get(scratch.db(), &wait_key).await.unwrap().is_none() {
+        return;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the relaunched wait ends once the job is ended");
+}
