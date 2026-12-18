@@ -6549,13 +6549,15 @@ async fn a_part_the_orderer_passes_on_keeps_its_session() {
 async fn a_restart_before_a_part_s_send_went_out_sends_it_on_the_session_the_job_keeps() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
-  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let (ground, _peers) = super::node_stages::ground_with_seats(&scratch, home.path()).await;
 
   parted_at(&scratch, "worker-ps6", 147, 147, 3).await;
   seated(&scratch, 147).await;
   scratch
     .run(
-      r#"UPDATE "jobs" SET "owed_words" = 'Do part two in the session left.' WHERE "id" = 147"#,
+      r#"UPDATE "jobs" SET "owed_words" = 'Do part two in the session left.', "role" = 'coder', "item_agent" = NULL,
+           "review_session" = '{"provider":"deepseek","model":"deepseek-flash","session":"left-1"}',
+           "stage_seats" = '{"place":"todo","account":null,"stages":{}}' WHERE "id" = 147"#,
       vec![],
     )
     .await;
