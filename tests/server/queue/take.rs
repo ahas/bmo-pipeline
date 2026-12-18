@@ -415,7 +415,7 @@ async fn every_part_of_a_wait_is_told_by_the_take_s_own_rule() {
   let parts = take::parts_of(&format!("#6, #7, #8:deploy, #9:deploy, @coder-a, seven-ish, {now}"));
 
   assert_eq!(
-    take::parts_come(db, &take::Named::Gathered(Some(&held)), 1, &parts, 0, now).await,
+    take::parts_come(db, &take::Named::Gathered(Some(&held)), 1, &parts, 0, now, None).await,
     vec![Some(true), Some(false), Some(false), Some(true), Some(false), None, Some(true),],
     "item #6 is gone, #7 stands open, #8 has not gone live, #9 can never go live, the seat that asked by its own \
      name still holds its job, the part written by hand names nothing, and the moment has passed"
@@ -424,7 +424,7 @@ async fn every_part_of_a_wait_is_told_by_the_take_s_own_rule() {
   // The same parts read for another item, which no seat asked about with its own name: the plain freeness of the
   // seat decides its part, and the seat carries no run at work.
   assert_eq!(
-    take::parts_come(db, &take::Named::Gathered(Some(&held)), 2, &parts, 0, now).await,
+    take::parts_come(db, &take::Named::Gathered(Some(&held)), 2, &parts, 0, now, None).await,
     vec![Some(true), Some(false), Some(false), Some(true), Some(true), None, Some(true),],
     "the seat's own rule belongs to the wait asked by that seat alone"
   );
@@ -432,7 +432,7 @@ async fn every_part_of_a_wait_is_told_by_the_take_s_own_rule() {
   // The named items were never read: a thing unknown is not a thing gone, so the parts naming items are left
   // untold and every other part is still judged on its own.
   assert_eq!(
-    take::parts_come(db, &take::Named::Gathered(None), 1, &parts, 0, now).await,
+    take::parts_come(db, &take::Named::Gathered(None), 1, &parts, 0, now, None).await,
     vec![None, None, None, None, Some(false), None, Some(true),],
     "a read that failed says nothing of what it could not read, and holds nothing else back"
   );
@@ -442,7 +442,7 @@ async fn every_part_of_a_wait_is_told_by_the_take_s_own_rule() {
   let later = take::parts_of(&format!("#7, {}, @nobody", now + 600_000));
 
   assert_eq!(
-    take::parts_come(db, &take::Named::Gathered(Some(&held)), 1, &later, 0, now).await,
+    take::parts_come(db, &take::Named::Gathered(Some(&held)), 1, &later, 0, now, None).await,
     vec![Some(false), Some(false), Some(true)],
     "a seat that is nowhere to be read has freed, and a moment ahead has not passed"
   );

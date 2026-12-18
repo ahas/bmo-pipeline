@@ -4,6 +4,7 @@
 
 use agency_jobs::control::item_states::named;
 use agency_jobs::item_states;
+use agency_jobs::queue::stage_waits::{self, StageWait};
 use agency_server::now_ms;
 use serde_json::{Value, json};
 
@@ -290,6 +291,78 @@ async fn a_waiting_item_says_each_thing_it_waits_for_and_whether_it_has_come() {
 
   assert_eq!(gone["items"][0]["wait"]["parts"][0]["come"], Value::from(true));
   assert_eq!(gone["items"][1]["wait"]["parts"][0]["come"], Value::from(true));
+}
+
+// A job holding for a seat whose stage was answered `wait` says the reason and the parts of that answer, each part
+// judged from the moment of the answer and the seat the question was asked at, and the items the parts name are
+// read in the one call the page's own waits go in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_told_to_wait_for() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  let now = now_ms();
+
+  going(&scratch, 30, 5, &["coder"], 1).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "held_for" = 'no seat for the stage', "held_kind" = 'seat' WHERE "id" = 30"#,
+      vec![],
+    )
+    .await;
+  stage_waits::write(
+    scratch.db(),
+    &StageWait {
+      job: 30,
+      item: 5,
+      key: "stage-1".to_owned(),
+      role: "coder".to_owned(),
+      model: None,
+      place: "queue".to_owned(),
+      account: None,
+      node: None,
+      since: now - 1000,
+      question: None,
+      waited_at: Some(now - 500),
+      why: Some("the release must go live first".to_owned()),
+      waiting_for: Some("#6, #7:deploy".to_owned()),
+      asked: Some("coder-01".to_owned()),
+      refused_at: None,
+    },
+  )
+  .await
+  .unwrap();
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held
+      .items
+      .insert(5, peers::item(5, "leased", json!({ "changedAt": now, "labels": {} })));
+    held.items.insert(6, held_item(6, "done", &[]));
+    held.items.insert(7, held_item(7, "merged", &[("bmo-agency", "waiting-batch")]));
+  }
+
+  let answer = item_states::read(&ground, &[5]).await;
+
+  assert_eq!(
+    answer["items"][0]["wait"],
+    json!({
+      "named": "#6, #7:deploy",
+      "reason": "the release must go live first",
+      "parts": [
+        { "kind": "item-end", "item": 6, "raw": "#6", "come": true },
+        { "kind": "item-deploy", "item": 7, "raw": "#7:deploy", "come": false },
+      ],
+    }),
+    "the stage's own answer is what the job says it waits on"
+  );
+  assert_eq!(
+    asked_of(&peers),
+    vec![vec![5], vec![6, 7]],
+    "the items the stage wait names are read in one further call"
+  );
 }
 
 // A wait that names no thing says only what stands of it — a reason with no condition, or the words of a label

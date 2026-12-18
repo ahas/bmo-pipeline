@@ -1982,7 +1982,8 @@ impl Named<'_> {
 /// moment the item last changed, which is when its wait was given, and the seat whose own ask wrote the labels is
 /// read as `named_over` reads it, so a consumer rewrites nothing of that rule. A part the read could not tell
 /// comes back none and the rest of the answer stands; a part the grammar does not know names no thing that could
-/// come, and a part naming a seat is left untold where that seat's own ask could not be read.
+/// come, and a part naming a seat is left untold where that seat's own ask could not be read. A stage's wait
+/// carries the seat it was asked at itself, `stage_asked`, which stands in for the item's own ask.
 pub async fn parts_come(
   db: &DatabaseConnection,
   named: &Named<'_>,
@@ -1990,12 +1991,16 @@ pub async fn parts_come(
   parts: &[Part],
   since: i64,
   now: i64,
+  stage_asked: Option<&str>,
 ) -> Vec<Option<bool>> {
   if parts.is_empty() {
     return Vec::new();
   }
 
-  let asked = asked_seat(db, item).await;
+  let asked = match stage_asked {
+    Some(seat) => Ok(Some(seat.to_owned())),
+    None => asked_seat(db, item).await,
+  };
   let mut comes = Vec::with_capacity(parts.len());
 
   for part in parts {

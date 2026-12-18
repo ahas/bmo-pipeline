@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::agency::{self, RunWaits};
 use crate::job_end;
 use crate::job_waits;
+use crate::queue::stage_waits::{self, StageWait};
 use crate::queue::take;
 use crate::queue::take::Named;
 use crate::watches::closes;
@@ -174,6 +175,9 @@ struct Page<'a> {
   checkouts: &'a BTreeMap<String, PathBuf>,
   named: Named<'a>,
   run_waits: &'a RunWaits,
+  /// The wait of the stage a seat-waiting job of an item stands in, where it carries a reason: the oldest of
+  /// them where the job's branches wait on their own.
+  stage_waits: &'a BTreeMap<i64, StageWait>,
   at: i64,
 }
 
@@ -255,6 +259,16 @@ fn row(item: i64, state: &str) -> Value {
 /// waiting on nothing answers none. The consumer reads all of it here rather than of the item's labels, and
 /// words it as it likes (docs/api.md, 「item states」).
 async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &Value) -> Value {
+  if let Some(stage) = page.stage_waits.get(&item) {
+    let named = stage.waiting_for.as_deref();
+    let parts = named.map(take::parts_of).unwrap_or_default();
+    let since = stage.waited_at.unwrap_or_default();
+    let comes =
+      take::parts_come(db, &page.named, item, &parts, since, page.at, stage.asked.as_deref()).await;
+
+    return json!({ "named": named, "reason": stage.why, "parts": carried_parts(&parts, comes) });
+  }
+
   let said = |label: &str| member["labels"][label].as_str().filter(|word| !word.trim().is_empty());
   let (named, reason) =
     (said(take::WAITING_FOR_LABEL), said(crate::watches::queue_idle::WAITING_WHY_LABEL));
@@ -266,8 +280,14 @@ async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &V
   // The wait was given when the item last changed, which is the moment a named item's own jobs are read from.
   let parts = named.map(take::parts_of).unwrap_or_default();
   let given = number(member, "changedAt").unwrap_or_default();
-  let comes = take::parts_come(db, &page.named, item, &parts, given, page.at).await;
-  let carried: Vec<Value> = parts
+  let comes = take::parts_come(db, &page.named, item, &parts, given, page.at, None).await;
+
+  json!({ "named": named, "reason": reason, "parts": carried_parts(&parts, comes) })
+}
+
+/// Each part as the answer carries it, with whether it has come.
+fn carried_parts(parts: &[take::Part], comes: Vec<Option<bool>>) -> Vec<Value> {
+  parts
     .iter()
     .zip(comes)
     .map(|(part, came)| {
@@ -277,9 +297,43 @@ async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &V
 
       row
     })
-    .collect();
+    .collect()
+}
 
-  json!({ "named": named, "reason": reason, "parts": carried })
+/// The wait of the stage each job of the page stands in, by its item, for the jobs holding for a seat: the ones
+/// whose record carries a reason, the oldest of an item's where its branches wait apart. The records are read
+/// only where such a job stands.
+async fn stage_waits_of(db: &DatabaseConnection, jobs: &BTreeMap<i64, Job>) -> BTreeMap<i64, StageWait> {
+  let seated: BTreeMap<i64, i64> = jobs
+    .iter()
+    .filter(|(_, job)| job.kind.as_ref().is_some_and(|held| held.kind == agency_server::job_hold::SEAT))
+    .map(|(item, job)| (job.id, *item))
+    .collect();
+  let mut found = BTreeMap::new();
+
+  if seated.is_empty() {
+    return found;
+  }
+
+  let every = match stage_waits::every(db).await {
+    Ok(every) => every,
+    Err(why) => {
+      eprintln!("item states: the stage waits were not read: {why}");
+
+      return found;
+    }
+  };
+
+  // Oldest first, so the first of an item's records is the one kept.
+  for wait in every {
+    if wait.why.is_some()
+      && let Some(item) = seated.get(&wait.job)
+    {
+      found.entry(*item).or_insert(wait);
+    }
+  }
+
+  found
 }
 
 /// Where an item stands, in one code and the facts of that code. `carried` holds every item the read has of the
@@ -605,7 +659,8 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     .collect();
   let jobs_read = under_way.is_some();
   let jobs = under_way.unwrap_or_default();
-  let named = named_items(service.as_ref(), &held).await;
+  let stage_waits = stage_waits_of(&ground.db, &jobs).await;
+  let named = named_items(service.as_ref(), &held, &stage_waits).await;
   let marks = crate::job_checks::Marks::read(&ground.db).await;
   let run_waits = agency::waits_told().await;
   let page = Page {
@@ -613,6 +668,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     checkouts: &checkouts,
     named: Named::Gathered(named.as_ref()),
     run_waits: &run_waits,
+    stage_waits: &stage_waits,
     at: read_at,
   };
 
@@ -641,10 +697,12 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
 async fn named_items(
   service: Option<&JobService>,
   held: &BTreeMap<i64, Value>,
+  stage_waits: &BTreeMap<i64, StageWait>,
 ) -> Option<BTreeMap<i64, Value>> {
   let named: Vec<i64> = held
     .values()
     .filter_map(waiting_for)
+    .chain(stage_waits.values().filter_map(|wait| wait.waiting_for.as_deref()))
     .flat_map(|label| take::parts_of(label).into_iter().filter_map(|part| part.named_item()))
     .collect::<BTreeSet<_>>()
     .into_iter()
