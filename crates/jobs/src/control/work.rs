@@ -2936,7 +2936,7 @@ async fn wait_for_road(
     ground,
     job.id,
     Some(agency_server::job_hold::Hold::bare(agency_server::job_hold::ROAD, resolution.brief())),
-    true,
+    resolution.reopens_at().is_none(),
   )
   .await;
   give_up_seat(ground, job, "released: the job waits for a road").await;
@@ -4311,7 +4311,7 @@ async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEnd, String> 
       let why = format!("stage {key} waits for the supervisor to give it a seat");
       let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, why.clone());
 
-      hold_job(ground, id, Some(hold), true).await;
+      hold_job(ground, id, Some(hold), false).await;
       noted_line(ground, id, &format!("Waiting: {why}")).await;
     }
 
@@ -4756,7 +4756,7 @@ pub(crate) async fn wait_for_branch_seat(
       let hold =
         agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, &node.agent, why.clone());
 
-      hold_job(ground, id, Some(hold), true).await;
+      hold_job(ground, id, Some(hold), false).await;
       noted_line(ground, id, &format!("Waiting: {why}")).await;
     }
 
@@ -5581,7 +5581,7 @@ async fn waited_in_line(
           behind,
           format!("{} slot", asked.wanted.role),
         )),
-        true,
+        false,
       )
       .await;
       noted_line(ground, id, &format!("Waiting for {seat}")).await;

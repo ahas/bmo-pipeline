@@ -117,6 +117,7 @@ async fn an_item_closed_by_somebody_else_is_told_once_to_its_orderer_and_its_own
       closed(11, 71, Some("someone")),
       closed(12, 72, Some("agent-a")),
       closed(13, 73, Some("chat")),
+      closed(16, 76, Some("agency")),
       event(
         14,
         "item.changed",
@@ -132,6 +133,10 @@ async fn an_item_closed_by_somebody_else_is_told_once_to_its_orderer_and_its_own
   let told = peers.lock().unwrap().instructed();
 
   assert_eq!(told.len(), 1, "only the close by somebody else, once: {told:?}");
+  assert_eq!(
+    told[0]["ridesForGood"], true,
+    "a close with nothing kept to do rides with the next round"
+  );
   assert_eq!(
     (
       &told[0]["kind"],
@@ -150,7 +155,7 @@ async fn an_item_closed_by_somebody_else_is_told_once_to_its_orderer_and_its_own
     "the notice of the parent's room is spoken by the supervisor that ordered that item"
   );
   assert_eq!(told[0]["said"]["order"], "Job#71 closed: done");
-  assert_eq!(settings::get(db, CURSOR_KEY).await.unwrap().as_deref(), Some("15"));
+  assert_eq!(settings::get(db, CURSOR_KEY).await.unwrap().as_deref(), Some("16"));
 }
 
 // The job service tells a held item's ended wait as the item waited on changes: the event is owed once to the held
@@ -164,13 +169,21 @@ async fn an_orderer_s_own_close_is_told_only_for_what_it_keeps_to_do_after_it() 
   let home = tempfile::TempDir::new().unwrap();
   let mut ground = crate::support::grounds::ground_on(db.clone(), home.path());
 
-  ground.peers.brain = Arc::new(Held::holding(&[(71, 11, "Tell the owner")]));
+  ground.peers.brain = Arc::new(Held::holding(&[(71, 11, "Tell the owner"), (73, 12, "Tell again")]));
 
   let front = Arc::new(Front::new(FRONT_TOKEN.to_owned(), Arc::new(ground)).unwrap());
 
   supervisor(db, "chat", &[]).await;
   settings::set(db, CURSOR_KEY, "10").await.unwrap();
-  peers.lock().unwrap().events = [(11, 71), (12, 72)]
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+           "started_at", "ended_at", "prompt")
+         VALUES (1, 73, 9, 'agent-a', 1, 'w1', 'ended', 0, 1, '')"#,
+      vec![],
+    )
+    .await;
+  peers.lock().unwrap().events = [(11, 71), (12, 72), (13, 73)]
     .map(|(id, item_id)| {
       let changed =
         json!({ "previousState": "leased", "changedBy": "chat", "labels": { "ordered-by": "chat" } });
@@ -185,8 +198,15 @@ async fn an_orderer_s_own_close_is_told_only_for_what_it_keeps_to_do_after_it() 
 
   let told = peers.lock().unwrap().instructed();
 
-  assert_eq!(told.len(), 1, "a close with nothing kept tells its own orderer nothing: {told:?}");
+  assert_eq!(told.len(), 2, "a close with nothing kept tells its own orderer nothing: {told:?}");
   assert_eq!(told[0]["kind"], "item-closed:71");
+  assert_eq!(
+    told[0]["ridesForGood"],
+    Value::Null,
+    "what is kept to do after a close no job worked wakes"
+  );
+  assert_eq!(told[1]["kind"], "item-closed:73");
+  assert_eq!(told[1]["ridesForGood"], true, "what is kept to do after a close a job worked rides");
 
   let said = told[0]["said"]["order"].as_str().unwrap();
 
@@ -280,6 +300,7 @@ async fn an_item_opened_or_its_lease_moved_by_somebody_else_is_told_once_to_its_
       moved(13, 83, "leased", "open", "someone"),
       moved(14, 84, "open", "leased", "bmo-job"),
       moved(15, 85, "open", "leased", "bmo-job"),
+      moved(17, 87, "open", "draft", "agency"),
       event(
         16,
         "item.created",
@@ -302,7 +323,21 @@ async fn an_item_opened_or_its_lease_moved_by_somebody_else_is_told_once_to_its_
       json!("item-lease-expired:84"),
       json!("item-opened:86")
     ],
-    "the orderer's own approval and a lease a running job holds tell nothing"
+    "the orderer's own approval, agency's own move and a lease a running job holds tell nothing"
+  );
+
+  let rides: Vec<Value> = peers
+    .lock()
+    .unwrap()
+    .instructed()
+    .iter()
+    .map(|told| told["ridesForGood"].clone())
+    .collect();
+
+  assert_eq!(
+    rides,
+    [json!(true), json!(true), Value::Null, json!(true)],
+    "a lease that ran out wakes the orderer, the other moves ride"
   );
 }
 

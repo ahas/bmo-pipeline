@@ -151,9 +151,10 @@ pub async fn pass(
 }
 
 // Whether the item's own orderer closed it: its changer is the requester of the item the orderer was found on,
-// or a supervisor agency holds.
+// agency's own caller name, or a supervisor agency holds.
 async fn by_orderer(db: &DatabaseConnection, by: &str, orderer: &Orderer) -> bool {
   orderer.requester.as_deref() == Some(by)
+    || by == AGENCY
     || agency_server::supervisors::named(db, by).await.ok().flatten().is_some()
 }
 
@@ -216,6 +217,9 @@ async fn deploy_told(
 /// The caller the job service's own sweep is named as in an item's `changedBy` (the job service's docs/api.md,
 /// 「Events」).
 pub const SWEEP: &str = "bmo-job";
+/// The caller name agency's own calls to the job service carry in an item's `changedBy`: a supervisor's move made
+/// through agency.
+pub const AGENCY: &str = "agency";
 /// How long after a job of agency's on an item ended a lease move of the item is still that job's own, in
 /// milliseconds: its end gives the lease back.
 const JOB_LEASE_GRACE_MS: i64 = 600_000;
@@ -264,9 +268,12 @@ async fn moved_told(
     return Ok(());
   }
 
-  let notice = job_notices::item_moved(data, event, was, by, &orderer);
+  let notice = Notice::instruction(job_notices::item_moved(data, event, was, by, &orderer), Keep::Once);
 
-  outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
+  // Nothing is asked of the orderer by a move but a lease that ran out, so the others ride with the next round.
+  let notice = if event == "item-lease-expired" { notice } else { notice.riding() };
+
+  outbox::owe(db, vars, notice).await?;
   println!("queue: item #{id} moved from {was} to {now} by {by}, owed to its orderer");
 
   Ok(())
@@ -338,7 +345,19 @@ async fn told(
         return Ok(());
       }
 
-      outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
+      // A close by somebody else with nothing kept to do after it rides with the next round; one of its own with
+      // something kept does too where a job worked the item, since the orderer knows it went on, and wakes the
+      // orderer where none did.
+      let item = data["id"].as_i64().unwrap_or_default();
+      let rides = if after_work {
+        own && crate::job_rows::holds_item(db, item, 0).await.map_err(|why| why.detail)?
+      } else {
+        true
+      };
+      let notice = Notice::instruction(notice, Keep::Once);
+      let notice = if rides { notice.riding() } else { notice };
+
+      outbox::owe(db, vars, notice).await?;
       println!("queue: item #{} closed by {by}, owed to its orderer", data["id"]);
     }
     // The moment a held item's hold waited for has come, or can no longer come, for every moment it names: the job

@@ -497,7 +497,7 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
         ground,
         id,
         Some(Hold::naming(agency_server::job_hold::CHECKOUT, waits_on.clone(), why)),
-        true,
+        false,
       )
       .await;
       noted_line(ground, id, &format!("Waiting for a free checkout of {waits_on}")).await;

@@ -650,8 +650,10 @@ async fn stamped(
 
 /// Every job's long wait told again and raised (docs/agent-control.md, 「A long wait is told again and raised」): the
 /// moment each present wait began marked as its `heldFor` is first seen and cleared once it is cleared; each job
-/// still waiting `wait_retell_seconds` after its wait was last told told to its orderer again, and each that has
-/// waited `wait_raise_seconds` told once to the owner's private room. Answers how many were told.
+/// still waiting is told to its orderer `wait_retell_seconds` after its wait began and again after the gap between
+/// the wait's beginning and its last telling, so the tellings fall at 15, 30, 60 and 120 minutes, then every
+/// `wait_retell_cap_seconds`; and each that has waited `wait_raise_seconds` is told once to the owner's private
+/// room, unless its orderer's room already is that room. Answers how many were told.
 pub async fn long_waits(
   db: &sea_orm::DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -681,7 +683,9 @@ pub async fn long_waits(
   .await
   .map_err(fault)?;
 
-  let retell = now - agency_server::notice_settings::WAIT_RETELL_SECONDS.millis(db).await;
+  let retell_span = agency_server::notice_settings::WAIT_RETELL_SECONDS.millis(db).await;
+  let retell_cap = retell_span.max(JOB_NOTICES.wait_retell_cap_seconds * 1000);
+  let retell = now - retell_span;
   let raise = now - agency_server::notice_settings::WAIT_RAISE_SECONDS.millis(db).await;
   let rows = store::all(
     db,
@@ -708,8 +712,13 @@ pub async fn long_waits(
     let marks = [("item", item.to_string()), ("minutes", minutes), ("why", why)];
     let marks: Vec<(&str, &str)> = marks.iter().map(|(key, value)| (*key, value.as_str())).collect();
 
-    if last.unwrap_or(since) <= retell {
-      let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
+    let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
+    let again_in = match last {
+      Some(last) => (last - since).clamp(retell_span, retell_cap),
+      None => retell_span,
+    };
+
+    if last.unwrap_or(since) + again_in <= now {
       let order = fill_marks(&JOB_NOTICES.waiting_again_order, &marks);
       let notice =
         instruction("job-waiting", item, &orderer, format!("The job of Job#{item} still waits"), order);
@@ -721,6 +730,14 @@ pub async fn long_waits(
     }
 
     if raised.is_none() && since <= raise {
+      let owner_room =
+        outbox::Receiver::room_of(vars, crate::job_end::owning_account(db, &orderer).await).await;
+
+      if orderer.room.is_some() && orderer.room == owner_room {
+        stamped(db, "wait_raised_at", now, id).await?;
+        continue;
+      }
+
       let order = fill_marks(&JOB_NOTICES.waiting_long_order, &marks);
       let notice = instruction(
         "job-waiting-long",
@@ -972,7 +989,7 @@ pub async fn tell_started(
   let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
   let notice = instruction("job-started", item, &orderer, format!("The job of Job#{item} started"), order);
 
-  match outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await {
+  match outbox::owe(db, vars, Notice::instruction(notice, Keep::Once).riding()).await {
     Ok(()) => println!("job of item #{item}: its start owed to its orderer"),
     Err(why) => eprintln!("job of item #{item}: its start was not owed: {why}"),
   }

@@ -1016,15 +1016,8 @@ async fn a_send_s_card_wait_is_its_state_and_its_job_s_hold_until_the_grant_clea
   );
   assert_eq!(events[2].waiting, None, "the clearing is told as well");
 
-  // The item's orderer was told of the wait once, as it began, however often its reason changed.
-  let told_orderer = peers.lock().unwrap().instructed();
-
-  assert_eq!(told_orderer.len(), 1, "{told_orderer:?}");
-  assert_eq!(told_orderer[0]["kind"], "job-waiting:40");
-  assert!(
-    told_orderer[0]["said"]["order"].as_str().unwrap().contains("Every card is in use."),
-    "{told_orderer:?}"
-  );
+  // A card wait is no wait the orderer is told as it begins: the long-wait pass tells it once it lasts.
+  assert!(peers.lock().unwrap().instructed().is_empty(), "the card wait told nothing as it began");
 
   // A send that ends waits for nothing.
   told

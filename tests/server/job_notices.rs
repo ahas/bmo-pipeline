@@ -5,8 +5,9 @@
 
 use agency_jobs::job_end::delivered_with;
 use agency_jobs::job_notices::{
-  agent_refused, awaits_close, closed, failed, long_reviews, long_starts, moved, owner_hears_failure,
-  paused, question, question_due, question_settled, role_unknown, tell_waiting, unlaunchable, waiting,
+  agent_refused, awaits_close, closed, failed, long_reviews, long_starts, long_waits, moved,
+  owner_hears_failure, paused, question, question_due, question_settled, role_unknown, tell_waiting,
+  unlaunchable, waiting,
 };
 use agency_server::peers::brain::NoBrain;
 use agency_server::queue::orderer::Orderer;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::server::after_work::Held;
 use crate::support::peers::{item, stand};
+use crate::support::rows::supervisor;
 use crate::support::scratch::Scratch;
 use crate::support::wording::assert_no_instruction;
 
@@ -653,4 +655,109 @@ async fn a_job_s_end_and_its_failure_carry_what_the_orderer_keeps_about_the_item
 
     assert!(said.contains("memory 11: Tell the owner"), "{said}");
   }
+}
+
+// A job of the item waiting on a seat since `since_ago_ms` ago, its wait told at `told_ago_ms` ago where it was.
+async fn waiting_since(scratch: &Scratch, id: i64, since_ago_ms: i64, told_ago_ms: Option<i64>) {
+  let present = scratch.count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1"#, vec![id.into()]).await;
+
+  if present == 0 {
+    standing_job(scratch, id, id, "running", since_ago_ms, Some("it waits for a slot of the coder role"))
+      .await;
+  }
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "wait_since" = $1, "wait_told_at" = $2 WHERE "id" = $3"#,
+      vec![
+        (agency_server::now_ms() - since_ago_ms).into(),
+        told_ago_ms.map(|ago| agency_server::now_ms() - ago).into(),
+        id.into(),
+      ],
+    )
+    .await;
+}
+
+fn waiting_kinds(peers: &crate::support::peers::Peers) -> Vec<String> {
+  peers
+    .lock()
+    .unwrap()
+    .instructed()
+    .iter()
+    .map(|told| told["kind"].as_str().unwrap_or_default().to_owned())
+    .collect()
+}
+
+#[tokio::test]
+async fn a_long_wait_is_told_first_at_fifteen_minutes_and_again_at_thirty_sixty_and_a_hundred_twenty() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+
+  peers.lock().unwrap().items.insert(91, item(91, "leased", json!({ "scope": "-910" })));
+  waiting_since(&scratch, 91, MINUTE, None).await;
+
+  assert_eq!(long_waits(scratch.db(), &vars).await.unwrap(), 0, "a wait just begun tells nothing");
+
+  // (minutes waited, minutes since it was told, whether it is due): each gap is as long as the wait had lasted
+  // when it was last told, and a wait told at 120 minutes is next due at 240.
+  for (since, told, due) in
+    [(16, None, true), (31, Some(16), true), (31, Some(1), false), (61, Some(31), true)]
+  {
+    waiting_since(&scratch, 91, since * MINUTE, told.map(|told| told * MINUTE)).await;
+    scratch.run(r#"UPDATE "jobs" SET "wait_raised_at" = 1 WHERE "id" = 91"#, vec![]).await;
+
+    let before = waiting_kinds(&peers).len();
+
+    long_waits(scratch.db(), &vars).await.unwrap();
+
+    assert_eq!(
+      waiting_kinds(&peers).len() - before,
+      usize::from(due),
+      "{since}m waiting, told {told:?}m ago"
+    );
+  }
+
+  waiting_since(&scratch, 91, 200 * MINUTE, Some(80 * MINUTE)).await;
+  scratch.run(r#"UPDATE "jobs" SET "wait_raised_at" = 1 WHERE "id" = 91"#, vec![]).await;
+
+  let before = waiting_kinds(&peers).len();
+
+  long_waits(scratch.db(), &vars).await.unwrap();
+
+  assert_eq!(waiting_kinds(&peers).len(), before, "told at 120m, the next is due at 240m");
+}
+
+#[tokio::test]
+async fn a_wait_past_the_raise_span_is_told_to_the_owner_unless_its_orderer_s_room_is_the_owner_s_own() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+
+  supervisor(scratch.db(), "supervisor-a", &[("owner_account", 5i64.into())]).await;
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.private_rooms.insert(5, -920);
+    held.items.insert(
+      92,
+      item(92, "leased", json!({ "scope": "-920", "labels": { "ordered-by": "supervisor-a" } })),
+    );
+    held.items.insert(
+      93,
+      item(93, "leased", json!({ "scope": "-930", "labels": { "ordered-by": "supervisor-a" } })),
+    );
+  }
+  waiting_since(&scratch, 92, 70 * MINUTE, Some(MINUTE)).await;
+  waiting_since(&scratch, 93, 70 * MINUTE, Some(MINUTE)).await;
+
+  assert_eq!(long_waits(scratch.db(), &vars).await.unwrap(), 1);
+  assert_eq!(
+    waiting_kinds(&peers),
+    ["job-waiting-long:93"],
+    "the owner's own room is told once, by the first line"
+  );
+  assert_eq!(
+    long_waits(scratch.db(), &vars).await.unwrap(),
+    0,
+    "and the one skipped is not looked at again"
+  );
 }

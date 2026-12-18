@@ -838,7 +838,7 @@ pub async fn tell_stuck(
       order,
     );
 
-    outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
+    outbox::owe(db, vars, Notice::instruction(notice, Keep::Once).riding()).await?;
     println!(
       "queue: item #{}'s queue {} gives leases again, owed to its orderer",
       item.id, item.queue
