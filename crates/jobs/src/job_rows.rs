@@ -137,11 +137,18 @@ pub async fn live_beside(db: &DatabaseConnection, item: i64) -> Result<Vec<Query
 }
 
 /// Whether an agent carries a job at work or under review now.
-pub async fn agent_at_work(db: &DatabaseConnection, agent: &str) -> Result<bool, Fault> {
+pub async fn agent_at_work(
+  db: &DatabaseConnection,
+  agent: &str,
+  except: Option<i64>,
+) -> Result<bool, Fault> {
   let row = one(
     db,
-    &format!(r#"SELECT count(*) AS "n" FROM "jobs" WHERE "item_agent" = $1 AND "state" IN {LIVE}"#),
-    vec![agent.into()],
+    &format!(
+      r#"SELECT count(*) AS "n" FROM "jobs"
+         WHERE "item_agent" = $1 AND "state" IN {LIVE} AND "id" <> $2"#
+    ),
+    vec![agent.into(), except.unwrap_or_default().into()],
   )
   .await?;
 
@@ -166,12 +173,13 @@ pub async fn item_jobs_ended(db: &DatabaseConnection, item: i64, since: i64) -> 
   }))
 }
 
-/// The jobs of an agent, or every agent's where none is named: those ended since `since` where it is named, else those
+/// The jobs of an agent, other than `except`, or every agent's where none is named: those ended since `since` where it is named, else those
 /// at work or under review: `worker_name`, `item_agent`.
 pub async fn of_agent(
   db: &DatabaseConnection,
   since: Option<i64>,
   agent: Option<&str>,
+  except: Option<i64>,
 ) -> Result<Vec<QueryResult>, Fault> {
   let lived = match since {
     Some(_) => r#""ended_at" >= $1"#.to_owned(),
@@ -182,9 +190,13 @@ pub async fn of_agent(
     db,
     &format!(
       r#"SELECT "worker_name", "item_agent" FROM "jobs"
-         WHERE {lived} AND (COALESCE($2, '') = '' OR "item_agent" = $2)"#
+         WHERE {lived} AND (COALESCE($2, '') = '' OR "item_agent" = $2) AND "id" <> $3"#
     ),
-    vec![since.unwrap_or_default().into(), agent.unwrap_or_default().to_owned().into()],
+    vec![
+      since.unwrap_or_default().into(),
+      agent.unwrap_or_default().to_owned().into(),
+      except.unwrap_or_default().into(),
+    ],
   )
   .await
 }

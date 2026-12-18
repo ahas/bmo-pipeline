@@ -1153,6 +1153,25 @@ pub async fn held(
     })
     .map(|(seat, _)| seat)
     .collect::<BTreeSet<String>>();
+    // The same for a stage of a job at work whose wait names the seat that asked about it: the seat is held off
+    // while a job of another item stands on it.
+    let mut waited = waited;
+
+    for wait in crate::queue::stage_waits::every(db).await.map_err(Refusal::failed)? {
+      let Some(asked) = wait.asked.as_deref() else { continue };
+
+      if wait.why.is_some()
+        && working.contains(&wait.item)
+        && crate::queue::take::waits_of(wait.waiting_for.as_deref().unwrap_or_default())
+          .iter()
+          .any(|part| part.names_seat(asked))
+        && standing_jobs
+          .iter()
+          .any(|(item, seat)| *item != wait.item && seat.as_deref() == Some(asked))
+      {
+        waited.insert(asked.to_owned());
+      }
+    }
 
     waited.into_iter().collect()
   };

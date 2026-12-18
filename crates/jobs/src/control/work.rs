@@ -4185,8 +4185,12 @@ async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEnd, String> 
         since: now_ms(),
         question: None,
         waited_at: None,
+        why: None,
+        waiting_for: None,
+        asked: None,
+        refused_at: None,
       };
-      stage_waits::write(&ground.db, &record).await?;
+      stage_waits::write_again(&ground.db, &record).await?;
 
       let why = format!("stage {key} waits for the supervisor to give it a seat");
       let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, why.clone());
@@ -4565,9 +4569,13 @@ pub(crate) async fn wait_for_branch_seat(
         since: now_ms(),
         question: None,
         waited_at: None,
+        why: None,
+        waiting_for: None,
+        asked: None,
+        refused_at: None,
       };
 
-      stage_waits::write(&ground.db, &record).await?;
+      stage_waits::write_again(&ground.db, &record).await?;
 
       let why = format!("stage {key} waits for the supervisor to give it a seat");
       let hold =

@@ -303,6 +303,30 @@ fn a_wait_keeps_every_thing_it_names_and_reads_it_back() {
   );
 }
 
+// A comma piece of several words the grammar all knows is one part per word, so the second line of an answer may
+// be written with spaces; one word it does not know keeps the piece whole.
+#[test]
+fn a_wait_names_its_things_by_spaces_as_well_as_commas() {
+  assert_eq!(
+    take::waits_of("#5221 #5217:deploy @coder-a"),
+    vec![
+      take::Wait::ItemEnd(5221),
+      take::Wait::ItemDeploy(5217),
+      take::Wait::Seat("coder-a".to_owned())
+    ]
+  );
+  assert_eq!(
+    take::waits_of("#9 , #10 #11"),
+    vec![take::Wait::ItemEnd(9), take::Wait::ItemEnd(10), take::Wait::ItemEnd(11)]
+  );
+  assert_eq!(
+    take::parts_of("#9 when it is done").len(),
+    1,
+    "a piece with an unknown word stays whole"
+  );
+  assert_eq!(take::waits_of("#9 when it is done"), Vec::new());
+}
+
 // The same label read whole, for the answer of where an item stands: every part stands in its own place in the
 // order it was written, each with the form its words are written in, the value of that form and the words
 // themselves. A part naming nothing the grammar knows is kept as one it does not rather than dropped, so the
@@ -2924,6 +2948,10 @@ fn a_stage_wait(job: i64, item: i64, key: &str) -> agency_jobs::queue::stage_wai
     since: 1,
     question: None,
     waited_at: None,
+    why: None,
+    waiting_for: None,
+    asked: None,
+    refused_at: None,
   }
 }
 
@@ -3133,31 +3161,93 @@ async fn a_start_answer_gives_a_waiting_stage_the_seat_that_asked() {
   assert_eq!(merged["labels"]["agent-implementation"], "coder-a", "{merged}");
 }
 
-// A `wait` answer leaves the stage waiting, writes no label on the item, and asks the supervisor again only once
-// the span has passed.
+// A stage wait written before an answer was kept still reads, with no answer on it.
+#[test]
+fn a_stage_wait_written_before_its_answer_was_kept_still_reads() {
+  let old = r#"{"job":1,"item":2,"key":"implementation","role":"coder","model":null,"place":"todo","account":null,
+    "node":null,"since":5,"question":null,"waited_at":7}"#;
+  let wait: agency_jobs::queue::stage_waits::StageWait = serde_json::from_str(old).expect("reads");
+
+  assert_eq!(
+    (wait.waited_at, wait.why, wait.waiting_for, wait.asked, wait.refused_at),
+    (Some(7), None, None, None, None)
+  );
+}
+
+// A restart writes the wait again; what the supervisor answered carries over, and what the new record is made of
+// replaces the rest.
 #[tokio::test]
-async fn a_wait_answer_leaves_a_stage_waiting_and_asks_again_after_its_span() {
+async fn a_restart_keeps_the_answer_a_stage_wait_holds() {
+  use agency_jobs::queue::stage_waits;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let mut wait = a_stage_wait(70, 40, "implementation");
+
+  wait.since = 5;
+  wait.waited_at = Some(9);
+  wait.why = Some("the release".to_owned());
+  wait.waiting_for = Some("#41".to_owned());
+  wait.asked = Some("coder-a".to_owned());
+  stage_waits::write(db, &wait).await.unwrap();
+
+  let mut fresh = a_stage_wait(70, 40, "implementation");
+
+  fresh.since = 99;
+  fresh.role = "reviewer".to_owned();
+  stage_waits::write_again(db, &fresh).await.unwrap();
+
+  let kept = stage_waits::read(db, 70, "implementation").await.unwrap().expect("stands");
+
+  assert_eq!((kept.since, kept.waited_at, kept.why.as_deref()), (5, Some(9), Some("the release")));
+  assert_eq!((kept.waiting_for.as_deref(), kept.asked.as_deref()), (Some("#41"), Some("coder-a")));
+  assert_eq!(kept.role, "reviewer");
+}
+
+// A stage job waiting at `item` 44 in repository w1, and the seat that asks for it, on a store with every
+// peer's item set by the caller.
+async fn waiting_stage(peers: &Peers, scratch: &Scratch, question: Option<i64>) {
+  let db = scratch.db();
+
+  seat_row(scratch, "coder-a", true).await;
+  repository(db, "w1", "/checkouts/w1", &[]).await;
+  supports(db, "w1", 1).await;
+  stage_job(scratch, 74, 44, json!({})).await;
+  peers.set(
+    44,
+    json!({ "id": 44, "state": "leased", "title": "stage job", "roomId": 5, "assigneeName": "w1" }),
+  );
+
+  let mut wait = a_stage_wait(74, 44, "verification");
+
+  wait.question = question;
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  if let Some(question) = question {
+    stand_an_ask(scratch, 44, "coder-a", question).await;
+  }
+}
+
+// A `wait` answer is judged for a stage as it is for a new item: taken, it is kept on the stage's wait and writes
+// no label; the stage is not asked about again while what it named has not come, however long it waits, and is
+// asked once all of it has.
+#[tokio::test]
+async fn a_wait_answer_keeps_a_stage_waiting_until_what_it_named_has_come() {
   let peers = Peers::default();
   let vars = stand(&peers).await;
   let scratch = Scratch::new().await;
   let db = scratch.db();
 
-  seat_row(&scratch, "coder-a", true).await;
-  stage_job(&scratch, 74, 44, json!({})).await;
-  peers.set(44, json!({ "id": 44, "state": "leased", "title": "stage job", "roomId": 5 }));
-
-  let mut wait = a_stage_wait(74, 44, "verification");
-
-  wait.question = Some(8);
-  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
-  stand_an_ask(&scratch, 44, "coder-a", 8).await;
+  waiting_stage(&peers, &scratch, Some(8)).await;
+  peers.set(45, json!({ "id": 45, "state": "open", "queueName": GLOBAL_PLACE }));
+  peers.set(46, json!({ "id": 46, "state": "open", "queueName": GLOBAL_PLACE }));
 
   let house = tempfile::TempDir::new().unwrap();
   let own = crate::support::grounds::front_on(db, house.path());
   let service = JobService::of(&vars).expect("a job service");
 
   assert!(
-    take::answered(db, &vars, &own, &service, 8, WAIT, Some("the verifier is busy"))
+    take::answered(db, &vars, &own, &service, 8, WAIT, Some("the verifier is busy\n#45 #46"))
       .await
       .expect("the answer is carried out")
   );
@@ -3165,6 +3255,11 @@ async fn a_wait_answer_leaves_a_stage_waiting_and_asks_again_after_its_span() {
   let ask = take::by_question(db, 8).await.unwrap().unwrap();
 
   assert_eq!((ask.state.as_str(), ask.outcome.as_deref()), ("waiting", Some("waiting")));
+  assert_eq!(
+    ask.why.as_deref(),
+    Some("the verifier is busy"),
+    "only the reason line is kept on the ask"
+  );
   assert!(
     peers.merged(44).is_none(),
     "a running job's lease holds its labels fixed, so none is written"
@@ -3177,29 +3272,235 @@ async fn a_wait_answer_leaves_a_stage_waiting_and_asks_again_after_its_span() {
   let waited = kept.waited_at.expect("the moment of the wait is kept");
 
   assert_eq!(kept.question, None, "the ask is closed: {kept:?}");
+  assert_eq!(kept.why.as_deref(), Some("the verifier is busy"));
+  assert_eq!(kept.waiting_for.as_deref(), Some("#45,#46"));
+  assert_eq!(kept.asked.as_deref(), Some("coder-a"));
 
   let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
-  let house = tempfile::TempDir::new().unwrap();
-  let own = crate::support::grounds::front_on(db, house.path());
-
-  take::pass(db, &vars, &own, &read, waited)
-    .await
-    .expect("the take looked within the span");
-  assert!(
-    peers.bodies("POST /questions").is_empty(),
-    "the stage is not asked about again within the span"
-  );
-
   let span = policy::queue_idle::QUEUE_IDLE.ask_again_seconds.saturating_mul(1000);
 
-  take::pass(db, &vars, &own, &read, waited + span + 1)
+  take::pass(db, &vars, &own, &read, waited + span * 3)
     .await
-    .expect("the take looked past the span");
-  assert_eq!(
-    peers.bodies("POST /questions").len(),
-    1,
-    "the stage is asked about again once the span passed"
+    .expect("the take looked well past the span");
+  assert!(
+    peers.bodies("POST /questions").is_empty(),
+    "the stage is not asked about again while it waits"
   );
+
+  peers.set(45, json!({ "id": 45, "state": "done", "queueName": GLOBAL_PLACE }));
+  take::pass(db, &vars, &own, &read, waited + span * 3)
+    .await
+    .expect("the take looked with one come");
+  assert!(peers.bodies("POST /questions").is_empty(), "one of two named is not enough");
+
+  peers.set(46, json!({ "id": 46, "state": "dropped", "queueName": GLOBAL_PLACE }));
+  take::pass(db, &vars, &own, &read, waited + span * 3)
+    .await
+    .expect("the take looked with both come");
+  assert_eq!(peers.bodies("POST /questions").len(), 1, "the stage is asked once both have come");
+
+  let freed = agency_jobs::queue::stage_waits::read(db, 74, "verification")
+    .await
+    .unwrap()
+    .expect("stands");
+
+  assert_eq!((freed.waited_at, freed.why, freed.waiting_for, freed.asked), (None, None, None, None));
+}
+
+// Each thing a stage's answer may name asks the stage again once it has come or can never come, and not before.
+#[tokio::test]
+async fn a_waiting_stage_is_asked_again_when_what_it_named_comes_or_cannot() {
+  // (what the answer named, the items of the job service, whether it is asked at once)
+  type Case<'a> = (&'a str, Vec<(i64, &'a str)>, bool);
+
+  let cases: Vec<Case> = vec![
+    ("#45", vec![(45, "open")], false),
+    ("#45", vec![(45, "dropped")], true),
+    ("#45", vec![], true),
+    ("#45:deploy", vec![(45, "merged")], true),
+    ("#45:deploy", vec![(45, "open")], false),
+    ("#45:deploy", vec![(45, "done")], true),
+    ("@coder-b", vec![], true),
+    ("20", vec![], true),
+    ("9000", vec![], false),
+  ];
+
+  for (named, items, asked) in cases {
+    let peers = Peers::default();
+    let vars = stand(&peers).await;
+    let scratch = Scratch::new().await;
+    let db = scratch.db();
+
+    waiting_stage(&peers, &scratch, None).await;
+    scratch
+      .run(
+        r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled", "place", "rest")
+           VALUES ('coder-b', 'coder', 'claude-code', 'claude-opus-5', $1, 'todo', 0)"#,
+        vec![if named == "@coder-b" && items.is_empty() { 0 } else { 1 }.into()],
+      )
+      .await;
+
+    for (number, state) in &items {
+      peers.set(*number, json!({ "id": number, "state": state, "queueName": GLOBAL_PLACE }));
+    }
+
+    let mut wait = agency_jobs::queue::stage_waits::read(db, 74, "verification").await.unwrap().unwrap();
+
+    wait.question = None;
+    wait.waited_at = Some(1);
+    wait.why = Some("later".to_owned());
+    wait.waiting_for = Some(named.to_owned());
+    wait.asked = Some("coder-a".to_owned());
+    agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+    let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+    let house = tempfile::TempDir::new().unwrap();
+    let own = crate::support::grounds::front_on(db, house.path());
+
+    take::pass(db, &vars, &own, &read, 30).await.expect("the take looked");
+    assert_eq!(peers.bodies("POST /questions").len(), usize::from(asked), "{named} {items:?}");
+  }
+}
+
+// A stage's answer is refused as a new item's is, and the refused stage rests the span before it is asked again.
+#[tokio::test]
+async fn a_refused_wait_answer_rests_a_stage_for_the_span() {
+  let cases: [(&str, &str); 5] = [
+    ("\n#45", "names why"),
+    ("later\n#44", "belongs"),
+    ("later\n#999", "does not hold"),
+    ("later\n#60", "already come"),
+    ("later", "none runs"),
+  ];
+
+  for (said, expects) in cases {
+    let peers = Peers::default();
+    let vars = stand(&peers).await;
+    let scratch = Scratch::new().await;
+    let db = scratch.db();
+
+    waiting_stage(&peers, &scratch, Some(8)).await;
+    peers.set(45, json!({ "id": 45, "state": "open", "queueName": GLOBAL_PLACE }));
+    peers.set(60, json!({ "id": 60, "state": "done", "queueName": GLOBAL_PLACE }));
+
+    let house = tempfile::TempDir::new().unwrap();
+    let own = crate::support::grounds::front_on(db, house.path());
+    let service = JobService::of(&vars).expect("a job service");
+
+    take::answered(db, &vars, &own, &service, 8, WAIT, Some(said))
+      .await
+      .expect("the answer was read");
+
+    let ask = take::by_question(db, 8).await.unwrap().unwrap();
+
+    assert_eq!(ask.outcome.as_deref(), Some("refused"), "{said}");
+    assert!(ask.why.unwrap_or_default().contains(expects), "{said}");
+
+    let kept = agency_jobs::queue::stage_waits::read(db, 74, "verification").await.unwrap().unwrap();
+    let at = kept.refused_at.expect("the refusal is kept");
+
+    assert_eq!((kept.question, kept.why, kept.waited_at), (None, None, None), "{said}");
+
+    let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+    let span = policy::queue_idle::QUEUE_IDLE.ask_again_seconds.saturating_mul(1000);
+
+    take::pass(db, &vars, &own, &read, at + span - 1)
+      .await
+      .expect("the take looked in the span");
+    assert!(peers.bodies("POST /questions").is_empty(), "{said}: the refused stage rests");
+    take::pass(db, &vars, &own, &read, at + span)
+      .await
+      .expect("the take looked past the span");
+    assert_eq!(peers.bodies("POST /questions").len(), 1, "{said}: and is asked once it has");
+  }
+}
+
+// An answer naming nothing waits for a job of the stage's repository, other than its own, to end.
+#[tokio::test]
+async fn a_stage_answer_naming_nothing_waits_for_another_job_of_its_repository() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  waiting_stage(&peers, &scratch, Some(8)).await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+                             "state", "started_at", "prompt")
+         VALUES (90, 47, 7, 'harness', 90, 'w1-w2', 'running', 0, 'work')"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "worker_name" = 'w1-w3' WHERE "id" = 74"#, vec![])
+    .await;
+
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+  let service = JobService::of(&vars).expect("a job service");
+
+  take::answered(db, &vars, &own, &service, 8, WAIT, Some("until a job ends"))
+    .await
+    .expect("the answer was read");
+  assert_eq!(take::by_question(db, 8).await.unwrap().unwrap().outcome.as_deref(), Some("waiting"));
+
+  let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &own, &read, now_ms() + 1_000).await.expect("the take looked");
+  assert!(
+    peers.bodies("POST /questions").is_empty(),
+    "nothing has ended: the stage's own job is not counted"
+  );
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'ended', "ended_at" = $1 WHERE "id" = 90"#,
+      vec![(now_ms() + 500).into()],
+    )
+    .await;
+  take::pass(db, &vars, &own, &read, now_ms() + 1_000).await.expect("the take looked");
+  assert_eq!(peers.bodies("POST /questions").len(), 1, "another job of the repository ended");
+}
+
+// An answer naming the seat that asked is judged without the stage's own job, and taken while that seat holds a
+// job of another item.
+#[tokio::test]
+async fn a_stage_answer_naming_its_own_seat_waits_for_that_seat_s_other_job() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  waiting_stage(&peers, &scratch, Some(8)).await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+                             "item_agent", "state", "started_at", "prompt")
+         VALUES (91, 48, 7, 'harness', 91, 'w1-w2', 'coder-a', 'running', 0, 'work')"#,
+      vec![],
+    )
+    .await;
+
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+  let service = JobService::of(&vars).expect("a job service");
+
+  take::answered(db, &vars, &own, &service, 8, WAIT, Some("until the seat frees\n@coder-a"))
+    .await
+    .expect("the answer was read");
+  assert_eq!(take::by_question(db, 8).await.unwrap().unwrap().outcome.as_deref(), Some("waiting"));
+
+  let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &own, &read, now_ms() + 1_000).await.expect("the take looked");
+  assert!(peers.bodies("POST /questions").is_empty(), "the seat's job stands");
+
+  scratch
+    .run(r#"UPDATE "jobs" SET "state" = 'ended', "ended_at" = 1 WHERE "id" = 91"#, vec![])
+    .await;
+  take::pass(db, &vars, &own, &read, now_ms() + 1_000).await.expect("the take looked");
+  assert_eq!(peers.bodies("POST /questions").len(), 1, "the seat's job ended");
 }
 
 // A seat promised to a moved stage asks for neither an item nor another job's stage until the job holds it, and
@@ -3261,4 +3562,46 @@ async fn a_seat_promised_to_a_moved_stage_asks_for_nothing_until_the_job_holds_i
 
   assert_eq!(asked.len(), 1, "the seat asks as usual once its request names it");
   assert_eq!(asked[0]["itemId"], 41, "the oldest stage wait of another job is asked first");
+}
+
+// A stage that was answered with its asking seat's own name holds that seat off while a job of another item stands
+// on it, and holds nothing off before the answer or once the seat's job has ended.
+#[tokio::test]
+async fn a_stage_answered_with_its_own_seat_holds_that_seat_off() {
+  let peers = Peers::default();
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  waiting_stage(&peers, &scratch, None).await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+                             "item_agent", "state", "started_at", "prompt")
+         VALUES (91, 48, 7, 'harness', 91, 'w1-w2', 'coder-a', 'running', 0, 'work')"#,
+      vec![],
+    )
+    .await;
+
+  let held_off = async || {
+    agency_jobs::watches::queue_idle::held(db, &agency_server::peers::node::NoNodeService, vec![])
+      .await
+      .unwrap()
+      .held_off
+  };
+
+  assert!(held_off().await.is_empty(), "no answer, no hold");
+
+  let mut wait = agency_jobs::queue::stage_waits::read(db, 74, "verification").await.unwrap().unwrap();
+
+  wait.waited_at = Some(1);
+  wait.why = Some("later".to_owned());
+  wait.waiting_for = Some("@coder-a".to_owned());
+  wait.asked = Some("coder-a".to_owned());
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+  assert_eq!(held_off().await, ["coder-a"]);
+
+  scratch
+    .run(r#"UPDATE "jobs" SET "state" = 'ended', "ended_at" = 1 WHERE "id" = 91"#, vec![])
+    .await;
+  assert!(held_off().await.is_empty(), "the seat's job ended");
 }

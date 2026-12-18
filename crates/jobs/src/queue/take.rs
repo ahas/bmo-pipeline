@@ -299,14 +299,24 @@ fn clock(at: i64) -> String {
     .unwrap_or_else(|| at.to_string())
 }
 
-/// Every part of a `waiting-for` label, in the order the label holds them, each with its own words. A part
+/// Every part of a `waiting-for` label, in the order the label holds them, each with its own words. A comma piece of
+/// several words that the grammar all knows is one part per word. A part
 /// naming nothing the grammar knows is kept as one it does not, so the whole of what was written can be told
 /// back as it stands; a label with no part at all names nothing.
 pub fn parts_of(held: &str) -> Vec<Part> {
   held
     .split(',')
-    .map(|part| part.trim().to_owned())
+    .map(|part| part.trim())
     .filter(|part| !part.is_empty())
+    .flat_map(|piece| {
+      let words: Vec<&str> = piece.split_whitespace().collect();
+
+      if words.len() > 1 && words.iter().all(|word| wait_in(word).is_some()) {
+        return words.into_iter().map(str::to_owned).collect::<Vec<_>>();
+      }
+
+      vec![piece.to_owned()]
+    })
     .map(|part| Part {
       wait: wait_in(&part),
       raw: part,
@@ -985,6 +995,8 @@ pub async fn pass(
 
   waits.retain(|wait| live.contains(&wait.job));
 
+  failed.extend(stages_over(db, front, &service, &mut waits, now).await);
+
   let mut open_questions: BTreeSet<i64> = standing_asks(db)
     .await
     .map_err(|why| why.detail)?
@@ -1006,9 +1018,10 @@ pub async fn pass(
       let wait_at = waits.iter().position(|wait| {
         serves_stage(agent, wait)
           && wait.question.is_none_or(|question| !open_questions.contains(&question))
+          && wait.why.is_none()
           && wait
-            .waited_at
-            .is_none_or(|waited| now - waited >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000))
+            .refused_at
+            .is_none_or(|refused| now - refused >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000))
       });
 
       if let Some(at) = wait_at {
@@ -1605,11 +1618,15 @@ pub async fn answered(
   if let Some(wait) = stage {
     return match choice {
       START => seated_stage(db, vars, front, service, &ask, &wait, now).await,
-      WAIT => waited_stage(db, &ask, &wait, said.unwrap_or_default(), now).await,
+      WAIT => {
+        let taken = waited_stage(db, vars, service, &ask, &wait, said.unwrap_or_default(), now).await?;
+
+        job_changed(front, wait.job).await;
+
+        Ok(taken)
+      }
       _ => {
-        if let Err(why) = stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await {
-          eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
-        }
+        stage_refused(db, &wait, now).await;
 
         refused(db, vars, service, &ask, "the answer gives neither start nor wait", now).await
       }
@@ -1650,38 +1667,81 @@ async fn seated_stage(
       Ok(true)
     }
     Err(refusal) => {
-      if let Err(why) = stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await {
-        eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
-      }
+      stage_refused(db, wait, now).await;
 
       refused(db, vars, service, ask, &refusal.error, now).await
     }
   }
 }
 
-/// The `wait` answer of a stage's ask taken: the stage keeps waiting and is asked about again once
-/// `ask_again_seconds` has passed. No label goes on the item, since a running job's lease holds its labels fixed.
+/// The `wait` answer of a stage's ask judged as a new item's is (`judged`): taken, the stage keeps the reason, what
+/// it names and the seat that asked, and is asked about again only once they have come (`stages_over`). No label
+/// goes on the item, since a running job's lease holds its labels fixed. Refused, the stage rests
+/// `ask_again_seconds` before it is asked about again.
 async fn waited_stage(
   db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
   ask: &Ask,
   wait: &StageWait,
   said: &str,
   now: i64,
 ) -> Result<bool, String> {
-  let why = said.trim();
+  let (why, named) = match judged(db, service, ask, None, Some(wait), said, now).await? {
+    Verdict::Refused(said) => {
+      stage_refused(db, wait, now).await;
+
+      return refused(db, vars, service, ask, &said, now).await;
+    }
+    Verdict::Taken { why, named } => (why, named),
+  };
 
   stage_wait_set(db, wait.job, &wait.key, |current| {
     current.question = None;
     current.waited_at = Some(now);
+    current.why = Some(why.clone());
+    current.waiting_for = kept(&named);
+    current.asked = Some(ask.agent.clone());
+    current.refused_at = None;
   })
   .await?;
-  carried(db, ask.id, outcome::WAITING, Some(why), now).await.map_err(|why| why.detail)?;
+  carried(db, ask.id, outcome::WAITING, Some(&why), now).await.map_err(|why| why.detail)?;
   println!(
     "queue: the {} stage of Job#{} waits, on the supervisor's answer: {why}",
     wait.key, wait.item
   );
 
   Ok(true)
+}
+
+/// A stage's ask whose answer was not taken: its question is cleared and the moment kept, so the stage rests
+/// `ask_again_seconds` before it is asked about again.
+async fn stage_refused(db: &DatabaseConnection, wait: &StageWait, now: i64) {
+  let set = stage_wait_set(db, wait.job, &wait.key, |current| {
+    current.question = None;
+    current.refused_at = Some(now);
+  })
+  .await;
+
+  if let Err(why) = set {
+    eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
+  }
+}
+
+/// The job told to the streams as changed, so a screen reads again what it waits for.
+async fn job_changed(front: &Arc<Front>, job: i64) {
+  let ground = front.ground();
+  let marks = crate::job_waits::marks(&ground.db, &[job]).await;
+  let Ok((member, _)) = crate::control::work::job(&ground.db, job).await else { return };
+  let mut members = vec![member];
+
+  if let Some(marks) = marks {
+    crate::job_waits::carry(&marks, &mut members);
+  }
+
+  for member in members {
+    crate::control::work::publish(ground, "job.changed", member);
+  }
 }
 
 /// The `start` answer carried out on the seat the ask named and no other.
@@ -1748,49 +1808,63 @@ async fn still_serves(db: &DatabaseConnection, seat: &RoleAgent, item: &Value) -
   Ok(read.iter().any(|item| serves(seat, item)))
 }
 
-/// The `wait` answer taken: its reason and what it names go on the item, and no seat asks about it until that has
-/// come. An answer naming a thing that has come already at the moment it is given, an item at its end, a seat free
-/// now or a moment past, an item that is not there, or a wait naming nothing while nothing of the item's
-/// repository or of its seat runs is refused with the sentence that says so, so an answer never loops. A named
-/// item's own jobs are not read behind this moment: an item sent back, stopped or relaunched stands open with a
-/// closed job of its own behind it, and a wait for its work has not come.
-async fn waited(
+/// What an answer `wait` comes to once judged: refused with the sentence that says why, or taken with its reason and
+/// what it names.
+enum Verdict {
+  Refused(String),
+  Taken { why: String, named: Vec<Wait> },
+}
+
+/// A `wait` answer judged by the one rule a new item's and a running job's stage share: its first line is the
+/// reason and the rest names what it waits for. An answer naming a thing that has come already at the moment it is
+/// given, an item at its end, a seat free now or a moment past, an item that is not there, or a wait naming nothing
+/// while nothing of the item's repository or of its seat runs is refused with the sentence that says so, so an
+/// answer never loops. A named item's own jobs are not read behind this moment: an item sent back, stopped or
+/// relaunched stands open with a closed job of its own behind it, and a wait for its work has not come. A `stage`
+/// is judged with its own job left out of every count, names no item of its own, and has no seat of its own to
+/// wait for the end of a job on.
+async fn judged(
   db: &DatabaseConnection,
-  vars: &BTreeMap<String, String>,
   service: &JobService,
   ask: &Ask,
   seat: Option<&RoleAgent>,
+  stage: Option<&StageWait>,
   said: &str,
   now: i64,
-) -> Result<bool, String> {
+) -> Result<Verdict, String> {
   let (why, named) = match said.split_once('\n') {
     Some((why, parts)) => (why.trim().to_owned(), waits_of(parts)),
     None => (said.trim().to_owned(), Vec::new()),
   };
 
   if why.is_empty() {
-    return refused(db, vars, service, ask, "a wait names why the item waits", now).await;
+    return Ok(Verdict::Refused("a wait names why the item waits".to_owned()));
   }
 
   let at_service = Named::Service(service);
+  let except = stage.map(|wait| wait.job);
 
   for part in &named {
-    if let Wait::ItemEnd(id) | Wait::ItemDeploy(id) = part
-      && service.item(*id).await?.is_none()
-    {
-      let said = format!("the answer named Job#{id}, which the job service does not hold");
+    if let Wait::ItemEnd(id) | Wait::ItemDeploy(id) = part {
+      if stage.is_some_and(|wait| wait.item == *id) {
+        return Ok(Verdict::Refused(format!(
+          "the answer named Job#{id}, which is the job this stage belongs to and cannot come while it waits"
+        )));
+      }
 
-      return refused(db, vars, service, ask, &said, now).await;
+      if service.item(*id).await?.is_none() {
+        return Ok(Verdict::Refused(format!(
+          "the answer named Job#{id}, which the job service does not hold"
+        )));
+      }
     }
 
     // What has come is what has come by this moment: the named item standing at its own end, a seat already
     // free, a moment already past. Its jobs are read from this moment on, as they are in the standing's look from
     // the moment the wait was given: an item whose earlier run closed and which stands open again with nothing
     // running is work still to be done, and a wait for it has not come.
-    if wait_come(db, &at_service, part, now, now, Some(ask.agent.as_str())).await? {
-      let said = format!("the answer named {}, which has already come", part.said());
-
-      return refused(db, vars, service, ask, &said, now).await;
+    if wait_come(db, &at_service, part, now, now, Some(ask.agent.as_str()), except).await? {
+      return Ok(Verdict::Refused(format!("the answer named {}, which has already come", part.said())));
     }
   }
 
@@ -1800,19 +1874,33 @@ async fn waited(
     .and_then(|item| item["assigneeName"].as_str().filter(|name| !name.is_empty()).map(str::to_owned));
 
   if named.is_empty()
-    && !running(db, repository.as_deref(), seat.map(|seat| seat.name.as_str()), None).await?
+    && !running(db, repository.as_deref(), seat.map(|seat| seat.name.as_str()), None, except).await?
   {
-    return refused(
-      db,
-      vars,
-      service,
-      ask,
+    return Ok(Verdict::Refused(
       "a wait naming nothing waits for a job of the item's repository or of its seat to end, and none runs: name \
-       what it waits for, or when it is asked about again",
-      now,
-    )
-    .await;
+       what it waits for, or when it is asked about again"
+        .to_owned(),
+    ));
   }
+
+  Ok(Verdict::Taken { why, named })
+}
+
+/// The `wait` answer taken: its reason and what it names go on the item, and no seat asks about it until that has
+/// come (`judged` says which answers are refused).
+async fn waited(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  ask: &Ask,
+  seat: Option<&RoleAgent>,
+  said: &str,
+  now: i64,
+) -> Result<bool, String> {
+  let (why, named) = match judged(db, service, ask, seat, None, said, now).await? {
+    Verdict::Refused(said) => return refused(db, vars, service, ask, &said, now).await,
+    Verdict::Taken { why, named } => (why, named),
+  };
 
   service
     .merge_labels(
@@ -1932,8 +2020,8 @@ async fn part_come(
     // Whether this is the seat the wait was asked by is what tells its own rule from the plain one, so a part
     // naming a seat is left untold where that seat could not be read.
     (Wait::Seat(_), Err(_)) => None,
-    (wait, Ok(asked)) => wait_come(db, named, wait, since, now, asked.as_deref()).await.ok(),
-    (wait, Err(_)) => wait_come(db, named, wait, since, now, None).await.ok(),
+    (wait, Ok(asked)) => wait_come(db, named, wait, since, now, asked.as_deref(), None).await.ok(),
+    (wait, Err(_)) => wait_come(db, named, wait, since, now, None, None).await.ok(),
   }
 }
 
@@ -1944,7 +2032,7 @@ async fn part_come(
 /// read as free to a plain seat-freeness check, which would refuse the answer as it is given and let it go at the
 /// next look (docs/agent-control.md, 「A seat a wait names itself asks for nothing」). A wait naming another seat
 /// keeps the plain reading: it waits for that seat to free, and any seat may take the item once it has. `named`
-/// is where a part naming an item reads it, and a read that could not be made is not the named thing gone.
+/// is where a part naming an item reads it, `except` a job not counted among the jobs of a seat, and a read that could not be made is not the named thing gone.
 async fn wait_come(
   db: &DatabaseConnection,
   named: &Named<'_>,
@@ -1952,11 +2040,12 @@ async fn wait_come(
   since: i64,
   now: i64,
   asked: Option<&str>,
+  except: Option<i64>,
 ) -> Result<bool, String> {
   match part {
     Wait::At(at) => Ok(*at <= now),
     Wait::Seat(seat) if asked.is_some_and(|asker| asker == seat.as_str()) => {
-      Ok(!seat_job_standing(db, seat).await?)
+      Ok(!seat_job_standing(db, seat, except).await?)
     }
     Wait::Seat(seat) => {
       let Some(held) = agency_server::role_agents::named(db, seat).await.map_err(|why| why.detail)? else {
@@ -1992,8 +2081,12 @@ async fn wait_come(
 
 /// Whether a job of `seat` stands: one of its rows is `starting`, `running` or `reviewing`, read by the seat name
 /// the job carries, which is not the checkout the job runs in.
-async fn seat_job_standing(db: &DatabaseConnection, seat: &str) -> Result<bool, String> {
-  crate::job_rows::agent_at_work(db, seat).await.map_err(|why| why.detail)
+async fn seat_job_standing(
+  db: &DatabaseConnection,
+  seat: &str,
+  except: Option<i64>,
+) -> Result<bool, String> {
+  crate::job_rows::agent_at_work(db, seat, except).await.map_err(|why| why.detail)
 }
 
 /// The seat whose ask carried out with a `wait` stands behind `item`'s waits now: the agent of the last such ask,
@@ -2050,7 +2143,7 @@ async fn ends_over(
 
   for item in standing.open.iter().filter(|item| item.waiting_why.is_some()) {
     let comes = match item.waiting_for.is_empty() {
-      true => running(db, item.assignee.as_deref(), item.agent.as_deref(), Some(item.changed_at))
+      true => running(db, item.assignee.as_deref(), item.agent.as_deref(), Some(item.changed_at), None)
         .await
         .map_err(|why| format!("its wait could not be read: {why}")),
       false => named_over(db, service, item, now)
@@ -2084,6 +2177,94 @@ async fn ends_over(
   (over, failed)
 }
 
+/// The stage waits answered `wait` whose wait has come, taken off their records so the same look asks about them
+/// again: a stage every thing its answer named has come for, or one whose answer named nothing and has seen a job
+/// of its repository other than its own end since the answer. A wait whose reading failed is left standing, with
+/// the sentence of why under its job's number. Each stage is judged by the rule an item's wait is (`wait_come`),
+/// from the moment it was answered and by the seat that was asked, its own job not counted.
+async fn stages_over(
+  db: &DatabaseConnection,
+  front: &Arc<Front>,
+  service: &JobService,
+  waits: &mut [StageWait],
+  now: i64,
+) -> BTreeMap<i64, Failure> {
+  let mut failed = BTreeMap::new();
+
+  for wait in waits.iter_mut() {
+    let (Some(_), Some(since)) = (&wait.why, wait.waited_at) else { continue };
+
+    match stage_come(db, service, wait, since, now).await {
+      Ok(false) => {}
+      Ok(true) => {
+        let cleared = stage_wait_set(db, wait.job, &wait.key, |current| {
+          current.waited_at = None;
+          current.why = None;
+          current.waiting_for = None;
+          current.asked = None;
+        })
+        .await;
+
+        match cleared {
+          Ok(()) => {
+            wait.waited_at = None;
+            wait.why = None;
+            wait.waiting_for = None;
+            wait.asked = None;
+            println!(
+              "queue: the {} stage of Job#{} has waited for what its answer named, and is asked about again",
+              wait.key, wait.item
+            );
+            job_changed(front, wait.job).await;
+          }
+          Err(why) => {
+            failed.insert(
+              wait.item,
+              Failure::of(Step::Wait, format!("its stage wait would not be taken off: {why}")),
+            );
+          }
+        }
+      }
+      Err(why) => {
+        failed
+          .insert(wait.item, Failure::of(Step::Wait, format!("its stage wait could not be read: {why}")));
+      }
+    }
+  }
+
+  failed
+}
+
+/// Whether what one stage's answer named has come.
+async fn stage_come(
+  db: &DatabaseConnection,
+  service: &JobService,
+  wait: &StageWait,
+  since: i64,
+  now: i64,
+) -> Result<bool, String> {
+  let named = waits_of(wait.waiting_for.as_deref().unwrap_or_default());
+
+  if named.is_empty() {
+    let repository = service
+      .item(wait.item)
+      .await?
+      .and_then(|item| item["assigneeName"].as_str().filter(|name| !name.is_empty()).map(str::to_owned));
+
+    return running(db, repository.as_deref(), None, Some(since), Some(wait.job)).await;
+  }
+
+  let at_service = Named::Service(service);
+
+  for part in &named {
+    if !wait_come(db, &at_service, part, since, now, wait.asked.as_deref(), Some(wait.job)).await? {
+      return Ok(false);
+    }
+  }
+
+  Ok(true)
+}
+
 /// Whether every thing one item's answer named has come. Its wait was given when its `waiting-why` label went onto
 /// it, which was the item's last change then, so that is the moment its own jobs are read from.
 async fn named_over(
@@ -2096,7 +2277,7 @@ async fn named_over(
   let at_service = Named::Service(service);
 
   for part in &item.waiting_for {
-    if !wait_come(db, &at_service, part, item.changed_at, now, asked.as_deref()).await? {
+    if !wait_come(db, &at_service, part, item.changed_at, now, asked.as_deref(), None).await? {
       return Ok(false);
     }
   }
@@ -2210,15 +2391,16 @@ pub async fn answer_failed(db: &DatabaseConnection, question: i64, why: &str) ->
 }
 
 /// Whether a job of the item's repository, or of `seat`, runs now — or, where `since` names a moment, ended at or
-/// after it: the whole of what a wait that names nothing waits for.
+/// after it, a job `except` not counted: the whole of what a wait that names nothing waits for.
 async fn running(
   db: &DatabaseConnection,
   repository: Option<&str>,
   seat: Option<&str>,
   since: Option<i64>,
+  except: Option<i64>,
 ) -> Result<bool, String> {
   // Where a moment is named the question is what has ended since it; where none is, what runs now.
-  let rows = crate::job_rows::of_agent(db, since, seat).await.map_err(|why| why.detail)?;
+  let rows = crate::job_rows::of_agent(db, since, seat, except).await.map_err(|why| why.detail)?;
 
   let Some(repository) = repository else { return Ok(!rows.is_empty()) };
   let of = checkout_repositories(db).await?;

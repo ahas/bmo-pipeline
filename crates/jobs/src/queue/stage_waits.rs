@@ -30,6 +30,19 @@ pub struct StageWait {
   pub question: Option<i64>,
   /// The moment the supervisor answered `wait`, none where it has not been answered so.
   pub waited_at: Option<i64>,
+  /// The reason the supervisor gave with `wait`, the first line of its answer.
+  #[serde(default)]
+  pub why: Option<String>,
+  /// What the answer named, as `take::kept` writes it; none where it named nothing.
+  #[serde(default)]
+  pub waiting_for: Option<String>,
+  /// The seat whose ask the `wait` answered, which a part naming that seat is judged against.
+  #[serde(default)]
+  pub asked: Option<String>,
+  /// The moment an answer to the ask was refused, which the stage is not asked about again until
+  /// `ask_again_seconds` after.
+  #[serde(default)]
+  pub refused_at: Option<i64>,
 }
 
 fn record_key(job: i64, key: &str) -> String {
@@ -43,6 +56,24 @@ pub async fn write(db: &impl ConnectionTrait, wait: &StageWait) -> Result<(), St
   settings::set(db, &record_key(wait.job, &wait.key), &text)
     .await
     .map_err(|why| why.detail)
+}
+
+/// The record written under its job and stage key as a restart writes it: where a record of the same job and key
+/// stands, its moment, question and answer carry over and only what the new record is made of is replaced.
+pub async fn write_again(db: &impl ConnectionTrait, wait: &StageWait) -> Result<(), String> {
+  let mut next = wait.clone();
+
+  if let Some(before) = read(db, wait.job, &wait.key).await? {
+    next.since = before.since;
+    next.question = before.question;
+    next.waited_at = before.waited_at;
+    next.why = before.why;
+    next.waiting_for = before.waiting_for;
+    next.asked = before.asked;
+    next.refused_at = before.refused_at;
+  }
+
+  write(db, &next).await
 }
 
 /// The record of the job's stage gone, where there was one.
