@@ -3092,6 +3092,9 @@ pub async fn carry_job<C: Carrier>(
   // The provider and model of a model the person owns that refused the job's last send, which marks no key of
   // theirs, so the job's next choice on it passes their personal supply over (docs/supply.md, 「Owned supply」).
   let mut owned_refused: Option<(String, String)> = None;
+  // Whether a send of this carrying went out again because it ended as though agency held no supply choice for the
+  // job (docs/supply.md, 「Running out mid-send」): once, so a credential truly closed cannot turn this into a loop.
+  let mut lost_choice_retried = false;
 
   job.keep_words(&ground.db, &prompt).await;
 
@@ -3345,6 +3348,39 @@ pub async fn carry_job<C: Carrier>(
 
     // The road the send ended on: the Claude account its walk last moved it to, where it moved.
     let ended_on = roads.last().map_or_else(|| taken.clone(), |(road, _)| road.clone());
+
+    // A person's own supply that answers as though no choice were held for it is a choice agency lost rather than a
+    // credential its provider refused: agency keeps each choice in its memory alone, so one told before the job's
+    // wait for a seat is gone when agency restarts inside that wait, and the send then goes out without the person's
+    // key. The send goes out once more on the same account, which tells agency the choice again as its seat is given.
+    // Where the credential really is closed, the choice asked again says so and the job waits for supply as it
+    // would have (docs/supply.md, 「Running out mid-send」).
+    if chosen.source.is_persons_own()
+      && !lost_choice_retried
+      && (stopped.contains(policy::roads::ROADS.reasons.none_carried.as_str())
+        || stopped.contains(policy::gateway::GATEWAY.own_key_only.as_str()))
+    {
+      lost_choice_retried = true;
+
+      noted_line(
+        ground,
+        job.id,
+        &format!(
+          "The job's own supply on {} answered as though no choice were held for it, which is how a supply choice \
+           agency lost reads: {stopped}. Its send goes out once more on that account.",
+          ended_on.words()
+        ),
+      )
+      .await;
+
+      // The send that came back let go of the words kept for the job, so the prompt it was asked with is written
+      // again for this one.
+      prompt = job.prompt.to_owned();
+      job.keep_words(&ground.db, &prompt).await;
+      last = None;
+      last_stop = None;
+      continue;
+    }
 
     // A person's own credential, or their organisation's, the provider refused passes over to the next source on the
     // same road, in a new session, and blocks no road (docs/supply.md, 「Running out mid-send」).
