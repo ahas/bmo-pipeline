@@ -1063,13 +1063,21 @@ async fn verifier_passed(
   standing: &Standing,
   words: &str,
   spent: Option<Spent>,
+  checks: &[String],
 ) -> Option<Handover> {
   let db = &ground.db;
   // Where nothing stands outside its main branch, no close send will bring a report: the verifier's own is the final
   // report, examined as the close's would be, with the checks the work named riding under it
   // (docs/job-review.md, 「The close's send」).
   let merges = !unmerged(db, id, standing.assignment).await.is_empty();
-  let kept = kept_checks(&standing.live_checks);
+  // The checks the verifier's word names are owed beside those the work named; a word naming none clears none.
+  let mut held = standing.live_checks.clone();
+
+  if !checks.is_empty() {
+    held.insert(standing.stage.unwrap_or_default(), checks.to_vec());
+  }
+
+  let kept = kept_checks(&held);
   let check = (!merges).then(|| JOB_REVIEW.check.name.clone());
   let count = standing.stages.len();
   let mut nodes = standing.nodes_in(count);
@@ -1084,7 +1092,8 @@ async fn verifier_passed(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = NULL, "review_round" = 1,
            "review_waits" = $2, "review_step" = NULL, "review_check" = $11, "review_words" = $12,
            "review_told" = $13, "owed_words" = NULL, "report" = $3, "state" = 'reviewing',
-           "review_session" = NULL, "review_nodes" = $14, {WAIT_BEGINS}, {SPENT_ADDED}
+           "review_session" = NULL, "review_nodes" = $14, "review_live_checks" = $15, {WAIT_BEGINS},
+           {SPENT_ADDED}
          WHERE "id" = $6 AND "state" IN ('starting', 'running')"#
     ),
     vec![
@@ -1111,6 +1120,7 @@ async fn verifier_passed(
         })
         .into(),
       nodes.as_ref().map(written_nodes).into(),
+      serde_json::to_string(&held).unwrap_or_default().into(),
     ],
   )
   .await;
@@ -2434,7 +2444,7 @@ pub(crate) async fn heard_said(
 
 // The checks owed once the change is live that the words running stages on named: each stage's latest whole word
 // stands, told in the order the stages ran, and a check two stages named is told once.
-fn kept_checks(kept: &BTreeMap<i64, Vec<String>>) -> Vec<String> {
+pub(crate) fn kept_checks(kept: &BTreeMap<i64, Vec<String>>) -> Vec<String> {
   let mut all: Vec<String> = Vec::new();
 
   for checks in kept.values() {
@@ -2733,7 +2743,7 @@ pub async fn reported(
       // The verifier ruled: a pass hands the close over, and a fail sends the implementation the work again
       // (docs/job-review.md, 「Stages」).
       Ran::Verdict { pass: true, .. } => {
-        return verifier_passed(ground, id, &standing, words, spent).await;
+        return verifier_passed(ground, id, &standing, words, spent, named_checks(&said)).await;
       }
       Ran::Verdict {
         pass: false,
@@ -3431,6 +3441,19 @@ pub(crate) async fn closed_or_ended<S: agent_session::Sessions + 'static>(
   ending(ground, id, standing, &JOB_REVIEW.actor).await
 }
 
+/// The checks owed once the change is live that the job keeps, under the stage whose word named them.
+pub(crate) async fn held_live_checks(
+  db: &impl ConnectionTrait,
+  id: i64,
+) -> Result<BTreeMap<i64, Vec<String>>, String> {
+  let row = one(db, r#"SELECT "review_live_checks" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map_err(|why| why.detail)?;
+  let text = row.and_then(|row| row.try_get::<Option<String>>("", "review_live_checks").ok().flatten());
+
+  kept(text, "review_live_checks")
+}
+
 /// The checks owed once the change is live that the word of the send at `stage` named, kept on the job beside
 /// those the other stages named.
 pub(crate) async fn keep_live_checks(
@@ -3439,11 +3462,7 @@ pub(crate) async fn keep_live_checks(
   stage: i64,
   checks: &[String],
 ) -> Result<(), String> {
-  let row = one(db, r#"SELECT "review_live_checks" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
-    .await
-    .map_err(|why| why.detail)?;
-  let text = row.and_then(|row| row.try_get::<Option<String>>("", "review_live_checks").ok().flatten());
-  let mut held: BTreeMap<i64, Vec<String>> = kept(text, "review_live_checks")?;
+  let mut held = held_live_checks(db, id).await?;
 
   held.insert(stage, checks.to_vec());
 
@@ -3703,11 +3722,13 @@ pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>
       _ => (Action::Pass, ""),
     };
     let named = named_checks(&told.said);
+    // Past the last stage the word has a place of its own, so it replaces no stage's checks.
+    let place = standing.stage.unwrap_or(standing.stages.len() as i64);
 
     // A pass hands the next send the report alone, so the checks its word named stay only as the job keeps them.
     if action == Action::Pass
       && !named.is_empty()
-      && let Err(why) = keep_live_checks(db, id, standing.stage.unwrap_or_default(), named).await
+      && let Err(why) = keep_live_checks(db, id, place, named).await
     {
       eprintln!("job {id}: the checks its word named were not kept: {why}");
       continue;

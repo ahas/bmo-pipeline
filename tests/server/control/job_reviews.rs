@@ -3427,13 +3427,19 @@ async fn a_report_past_the_last_stage_keeps_the_checks_its_word_named() {
   peers.lock().unwrap().items.insert(90, item(90, "leased", json!({ "roomId": -5 })));
   running_at(&scratch, "worker-50", 50, 90, &fixed_plan(), 3).await;
   checkout_of(&scratch, home.path(), "worker-50", false, false).await;
-  scratch.run(r#"UPDATE "jobs" SET "review_stage" = NULL WHERE "id" = 50"#, vec![]).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = NULL, "review_live_checks" = '{"0":["Open the page."]}'
+         WHERE "id" = 50"#,
+      vec![],
+    )
+    .await;
   said_done(&ground, 50, &[check]).await;
   agency_jobs::job_review::reported(&ground, 50, "The commit stands on main again.", None, true).await;
   agency_jobs::job_review::self_review(ground.clone(), None).await;
 
   assert_eq!(read(port, 50).await["state"], "ended");
-  assert_eq!(kept_checks(&scratch, 50).await, json!({ "0": [check] }));
+  assert_eq!(kept_checks(&scratch, 50).await, json!({ "0": ["Open the page."], "3": [check] }));
   told_of_no_check(&peers);
 }
 
@@ -4876,6 +4882,32 @@ async fn the_checks_a_running_stage_named_ride_the_final_report_where_nothing_is
     last_report(&peers, 141).as_deref(),
     Some(format!("The result passes.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {check}").as_str()),
     "the check rides the final report in the record"
+  );
+}
+
+// The checks the verifier's own word names are kept with those named before and ride its final report in the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checks_the_verifier_names_are_kept_on_the_final_record() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let earlier = "Read the new column on the live console.";
+  let verified = "Open the job page at a phone's width.";
+
+  peers.lock().unwrap().items.insert(142, item(142, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pc", 96, 142, &fixed_plan(), 2).await;
+  checkout_of(&scratch, home.path(), "worker-pc", false, false).await;
+
+  said_done(&ground, 96, &[earlier]).await;
+  agency_jobs::job_review::reported(&ground, 96, "Nothing in the repository needed to change.", None, true)
+    .await;
+  said_done(&ground, 96, &[verified]).await;
+  agency_jobs::job_review::reported(&ground, 96, "The result passes.", None, true).await;
+
+  assert_eq!(kept_checks(&scratch, 96).await, json!({ "2": [earlier], "3": [verified] }));
+  assert_eq!(
+    last_report(&peers, 142).as_deref(),
+    Some(format!("The result passes.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {earlier}\n- {verified}").as_str())
   );
 }
 

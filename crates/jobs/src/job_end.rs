@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use store::run;
 
 use crate::after_work;
+use crate::job_review::{held_live_checks, kept_checks};
 use agency_server::outbox::{Keep, Notice};
 use agency_server::peers::brain::Brain;
 use agency_server::peers::named::test_ground;
@@ -206,7 +207,15 @@ async fn tell_room(
 
   let items: Vec<i64> = member["itemId"].as_i64().filter(|item| *item > 0).into_iter().collect();
   let supervisor = orderer.ordered_by.as_deref();
-  let (body, _) = after_work::attached(brain, supervisor, &items, instruction_body(member, &orderer)).await;
+  let checks = match held_live_checks(db, id_of(member)).await {
+    Ok(held) => kept_checks(&held),
+    Err(why) => {
+      eprintln!("job {}: the checks owed once it is live were not read: {why}", id_of(member));
+      Vec::new()
+    }
+  };
+  let body = instruction_body(member, &orderer, &checks);
+  let (body, _) = after_work::attached(brain, supervisor, &items, body).await;
   let ended = Notice::instruction(body, Keep::Once);
   let mut owed = true;
 
@@ -294,9 +303,10 @@ fn id_of(member: &Value) -> i64 {
 
 /// What the room's supervisor is told: the item and how the job ended, `done` for a job that ended and `stopped`
 /// for one stopped, else its state and its outcome, and why its send ended short where a code was kept
-/// (docs/api.md, 「assignments and jobs」). The line carries no report and no lease: the report is read with the
-/// job's record and the lease with the item (docs/job-review.md, 「The job's end」).
-pub fn order(member: &Value) -> String {
+/// (docs/api.md, 「assignments and jobs」). A job that ended names the `checks` owed once its change is live. The
+/// line carries no report and no lease: the report is read with the job's record and the lease with the item
+/// (docs/job-review.md, 「The job's end」).
+pub fn order(member: &Value, checks: &[String]) -> String {
   let item = member["itemId"].as_i64().unwrap_or_default();
   let state = member["state"].as_str().unwrap_or_default();
   let outcome = member["outcome"].as_str().map(str::trim).filter(|why| !why.is_empty());
@@ -309,21 +319,31 @@ pub fn order(member: &Value) -> String {
   };
 
   // Why its send ended short, as a code, where one was kept (docs/api.md, 「assignments and jobs」).
-  match member["endCause"].as_str().filter(|cause| !cause.is_empty()) {
+  let line = match member["endCause"].as_str().filter(|cause| !cause.is_empty()) {
     Some(cause) => format!("Job#{item} {ended}: ended short, {cause}"),
     None => format!("Job#{item} {ended}"),
+  };
+
+  if state != "ended" || checks.is_empty() {
+    return line;
   }
+
+  format!("{line}; checks owed once it is live: {}", checks.join("; "))
 }
 
 /// The instruction queued for the orderer: the order, the item it names as news of the queue, the orderer's
 /// room, the receiver's choice where it names none, the supervisor that ordered the item that room was found
 /// on, and the run it was. It is a job's status notice, an order under the sort `job`.
-pub fn instruction_body(member: &Value, orderer: &agency_server::queue::orderer::Orderer) -> Value {
+pub fn instruction_body(
+  member: &Value,
+  orderer: &agency_server::queue::orderer::Orderer,
+  checks: &[String],
+) -> Value {
   let item = member["itemId"].as_i64().unwrap_or_default();
   let run = member["runId"].as_i64().filter(|run| *run != 0);
   agency_server::outbox::tagged(json!({
     "room": orderer.room,
-    "said": { "order": order(member) },
+    "said": { "order": order(member, checks) },
     "agentName": orderer.ordered_by,
     "sort": "job",
     "kind": format!("job-ended:{item}"),

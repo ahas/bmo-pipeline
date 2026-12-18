@@ -44,7 +44,10 @@ fn member(report: Option<&str>, outcome: Option<&str>) -> Value {
 // and the worker are read from the job's record and the item (docs/job-review.md, 「The job's end」).
 #[test]
 fn an_ended_job_s_order_is_one_line_naming_the_item_and_how_it_ended() {
-  let said = order(&member(Some("The change landed in commit abc123.\n\nWhat is left: a deploy."), None));
+  let said = order(
+    &member(Some("The change landed in commit abc123.\n\nWhat is left: a deploy."), None),
+    &[],
+  );
 
   assert_eq!(said, "Job#2224 done");
 
@@ -52,9 +55,26 @@ fn an_ended_job_s_order_is_one_line_naming_the_item_and_how_it_ended() {
 
   stopped["state"] = json!("stopped");
 
-  assert_eq!(order(&stopped), "Job#2224 stopped");
-  assert_eq!(order(&member(None, Some("failed"))), "Job#2224 failed");
-  assert_eq!(order(&member(None, Some("blocked"))), "Job#2224 blocked");
+  assert_eq!(order(&stopped, &[]), "Job#2224 stopped");
+  assert_eq!(order(&member(None, Some("failed")), &[]), "Job#2224 failed");
+  assert_eq!(order(&member(None, Some("blocked")), &[]), "Job#2224 blocked");
+}
+
+// The checks owed once the change is live ride the line of a job that ended, and of no other.
+#[test]
+fn an_ended_job_s_order_names_the_checks_owed_once_it_is_live() {
+  let checks = ["Read the new column.".to_owned(), "Open the page.".to_owned()];
+
+  assert_eq!(
+    order(&member(None, None), &checks),
+    "Job#2224 done; checks owed once it is live: Read the new column.; Open the page."
+  );
+
+  let mut stopped = member(None, Some("stopped"));
+
+  stopped["state"] = json!("stopped");
+
+  assert_eq!(order(&stopped, &checks), "Job#2224 stopped");
 }
 
 #[test]
@@ -66,6 +86,7 @@ fn the_instruction_names_the_item_as_queue_news_and_the_room_the_job_answers() {
       requester: Some("member".to_owned()),
       ordered_by: Some("supervisor-a".to_owned()),
     },
+    &[],
   );
 
   assert_eq!(body["room"], 90000001);
@@ -224,8 +245,9 @@ async fn an_ended_job_keeps_its_lease_through_the_close_and_its_item_never_passe
   scratch
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
-                             "started_at", "prompt")
-         VALUES (906369, 2224, 64, 'harness', 1, 'bmo-agency', 'ended', 1, 'work')"#,
+                             "started_at", "prompt", "review_live_checks")
+         VALUES (906369, 2224, 64, 'harness', 1, 'bmo-agency', 'ended', 1, 'work',
+                 '{"2":["Open the page."],"0":["Read the new column."]}')"#,
       vec![],
     )
     .await;
@@ -248,7 +270,10 @@ async fn an_ended_job_keeps_its_lease_through_the_close_and_its_item_never_passe
 
     let order = told.body["said"]["order"].as_str().unwrap();
 
-    assert_eq!(order, "Job#2224 done");
+    assert_eq!(
+      order,
+      "Job#2224 done; checks owed once it is live: Read the new column.; Open the page."
+    );
   }
 
   // The lease pass keeps renewing it while the requester has not closed the item.
@@ -542,6 +567,6 @@ fn a_job_that_ended_short_says_why() {
   looped["state"] = json!("stopped");
   looped["endCause"] = json!("loop");
 
-  assert_eq!(order(&looped), "Job#2224 stopped: ended short, loop");
-  assert_eq!(order(&member(Some("Done."), None)), "Job#2224 done");
+  assert_eq!(order(&looped, &[]), "Job#2224 stopped: ended short, loop");
+  assert_eq!(order(&member(Some("Done."), None), &[]), "Job#2224 done");
 }
