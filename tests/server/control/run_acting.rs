@@ -298,6 +298,10 @@ async fn a_run_whose_owner_holds_nothing_on_the_object_is_refused() {
   assert!(!stopped(&said), "{said:?}");
 }
 
+async fn said_done(held: &Standing) -> (u16, Value) {
+  held.call(Method::POST, "/work-done", "worker-token", json!({ "runName": "job-1" })).await
+}
+
 // A job whose holder is gone from the registers says its word for the agent its send works on: the job's own line
 // by the agent its row keeps, and the owner who edits that agent, not another's.
 #[tokio::test(flavor = "multi_thread")]
@@ -318,7 +322,6 @@ async fn a_job_whose_holder_was_deleted_says_its_word_for_the_agent_its_send_wor
       .await;
   }
 
-  let said = |held: &Standing| held.call(Method::POST, "/work-done", "worker-token", json!({ "runName": "job-1" }));
 
   held
     .scratch
@@ -328,7 +331,7 @@ async fn a_job_whose_holder_was_deleted_says_its_word_for_the_agent_its_send_wor
     )
     .await;
 
-  let refused = said(&held).await;
+  let refused = said_done(&held).await;
 
   assert_eq!((refused.0, code(&refused)), (403, Some("run-not-acting")), "{refused:?}");
 
@@ -337,7 +340,7 @@ async fn a_job_whose_holder_was_deleted_says_its_word_for_the_agent_its_send_wor
     .run(r#"UPDATE "jobs" SET "item_agent" = 'seat-of-two' WHERE "id" = 1"#, vec![])
     .await;
 
-  let accepted = said(&held).await;
+  let accepted = said_done(&held).await;
 
   assert!(!stopped(&accepted), "{accepted:?}");
 }
