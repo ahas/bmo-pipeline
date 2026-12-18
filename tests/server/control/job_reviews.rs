@@ -911,6 +911,259 @@ async fn a_job_resumed_from_past_the_verification_opens_on_it_with_the_live_chec
   );
 }
 
+// One entry of an item's review record, written under the ref of the job `job` whose review kept it.
+#[allow(clippy::too_many_arguments)]
+fn push_review(
+  peers: &Peers,
+  item: i64,
+  job: i64,
+  kind: &str,
+  stage: i64,
+  actor: &str,
+  labels: Value,
+  body: &str,
+) {
+  let mut held = peers.lock().unwrap();
+  let entries = held.reviews.entry(item).or_default();
+  let at = entries.len() as i64 + 1;
+
+  entries.push(json!({
+    "id": at, "itemId": item, "kind": kind, "body": body, "actorName": actor,
+    "ref": format!("job:{job}"), "stage": stage, "round": at, "labels": labels,
+  }));
+}
+
+// The verifier's failed verdict, already the whole instruction the implementation was handed on.
+const VERIFIER_REJECTION: &str = "The verifier checked the change and it does not pass:\n\n\
+The guard test is missing.\n\nMend what it found in this checkout, commit every change, and end this send with \
+your report naming the commits.";
+
+// A job resumed at the implementation is handed, under the word that it goes on, the verifier's rejection its
+// stopped job left unmended, so it mends what the verification sent back before it says its step is done
+// (docs/job-review.md, 「A stopped job resumed」).
+#[tokio::test]
+async fn a_resumed_implementation_is_handed_the_rejection_its_stopped_job_left_unmended() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 70, 71, 120, 2).await;
+  push_review(
+    &peers,
+    120,
+    70,
+    "report",
+    2,
+    "worker-r",
+    json!({ "ran_on": "whole" }),
+    "The guard is mended.",
+  );
+  push_review(
+    &peers,
+    120,
+    70,
+    "report",
+    3,
+    "verifier",
+    json!({}),
+    "The verification found the guard still wrong.",
+  );
+  push_review(&peers, 120, 70, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+
+  let opening = agency_jobs::job_review::opened(&ground, 71)
+    .await
+    .expect("the review opens on the implementation");
+  let words = &policy::job_review::JOB_REVIEW;
+
+  assert!(
+    opening.contains("The guard reads the old field."),
+    "the investigation's report is handed over: {opening}"
+  );
+  assert!(
+    opening.contains("The guard test is missing."),
+    "the verifier's rejection is handed over whole: {opening}"
+  );
+
+  let resumed_at = opening
+    .find(&words.resumed_stage.replace("{job}", "70"))
+    .expect("the word that the stage goes on");
+  let rejected_at = opening.find("The guard test is missing.").expect("the rejection");
+  assert!(
+    resumed_at < rejected_at,
+    "the rejection stands after the word that the stage goes on: {opening}"
+  );
+}
+
+// The sendings back are read along the whole chain of jobs a resumed job took up, not only the one just before it:
+// a job resumed twice is handed the rejection the first job left, though the job taken up in between stopped before
+// it reported (docs/job-review.md, 「A stopped job resumed」).
+#[tokio::test]
+async fn a_job_resumed_twice_is_handed_the_rejection_the_first_job_left() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let now = now_ms();
+  let stages = serde_json::to_string(&fixed_plan()).unwrap();
+
+  repository(scratch.db(), "worker-r", "/checkouts/worker-r", &[]).await;
+  // A stopped at the implementation with a rejection; B took A up and stopped before it reported; C takes B up.
+  for (id, from) in [(100i64, None), (101, Some(100))] {
+    scratch
+      .run(
+        r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+             "state", "started_at", "prompt", "item_agent", "review_stages", "review_stage", "review_finding",
+             "resumed_from")
+           VALUES ($1, 130, 0, 'harness', $1, 'worker-r', 'stopped', $2, '# Mend the guard', 'worker-01', $3, 2,
+             'The guard reads the old field.', $4)"#,
+        vec![id.into(), now.into(), stages.clone().into(), from.into()],
+      )
+      .await;
+  }
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent", "resumed_from")
+         VALUES (102, 130, 0, 'harness', 102, 'worker-r', 'starting', $1, '# Mend the guard', 'worker-01', 101)"#,
+      vec![now.into()],
+    )
+    .await;
+  push_review(&peers, 130, 100, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+
+  let opening = agency_jobs::job_review::opened(&ground, 102)
+    .await
+    .expect("the review opens on the implementation");
+
+  assert!(
+    opening.contains("The guard test is missing."),
+    "the rejection the first job left is handed across the chain: {opening}"
+  );
+}
+
+// A rejection the work ran on past is no longer owed: the last point the work went on to a later stage — here a
+// report that ran on whole — stands behind it, so it is not handed to the resumed stage again.
+#[tokio::test]
+async fn a_rejection_the_work_ran_on_past_is_not_handed_over_again() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 103, 104, 131, 2).await;
+  push_review(&peers, 131, 103, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+  push_review(
+    &peers,
+    131,
+    103,
+    "report",
+    2,
+    "worker-r",
+    json!({ "ran_on": "whole" }),
+    "The guard test is added and the work ran on.",
+  );
+
+  let opening = agency_jobs::job_review::opened(&ground, 104)
+    .await
+    .expect("the review opens on the implementation");
+
+  assert!(
+    !opening.contains("The guard test is missing."),
+    "the rejection the work ran on past is not handed again: {opening}"
+  );
+}
+
+// A report that did not run on whole settles nothing: a rejection followed by a report that named no such word is
+// still owed to the resumed stage.
+#[tokio::test]
+async fn a_rejection_followed_by_a_report_that_ran_on_no_further_is_handed_over() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 105, 106, 132, 2).await;
+  push_review(&peers, 132, 105, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+  push_review(
+    &peers,
+    132,
+    105,
+    "report",
+    3,
+    "verifier",
+    json!({}),
+    "The verification found the guard still wrong.",
+  );
+
+  let opening = agency_jobs::job_review::opened(&ground, 106)
+    .await
+    .expect("the review opens on the implementation");
+
+  assert!(
+    opening.contains("The guard test is missing."),
+    "the rejection still owed is handed over: {opening}"
+  );
+}
+
+// The supervisor's own sending back is handed to the resumed stage in the words it first went out on.
+#[tokio::test]
+async fn a_resumed_implementation_is_handed_the_supervisor_s_rejection_in_its_own_words() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 107, 108, 133, 2).await;
+  push_review(
+    &peers,
+    133,
+    107,
+    "rejection",
+    2,
+    "bmo",
+    json!({ "check": "the report" }),
+    "Name the commit the guard test stands in.",
+  );
+
+  let opening = agency_jobs::job_review::opened(&ground, 108)
+    .await
+    .expect("the review opens on the implementation");
+  let heading = policy::job_review::JOB_REVIEW
+    .rejection_ask
+    .split('\n')
+    .next()
+    .unwrap_or_default()
+    .to_owned();
+
+  assert!(
+    opening.contains(&heading),
+    "the supervisor's rejection is told in its own words: {opening}"
+  );
+  assert!(opening.contains("Name the commit the guard test stands in."), "{opening}");
+}
+
+// The stage the verifier rules on reads the record to judge, not to mend: resumed, it is handed no unmended
+// rejection under the word that it goes on.
+#[tokio::test]
+async fn a_resumed_verification_is_handed_no_unmended_rejection() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 109, 110, 134, 3).await;
+  push_review(&peers, 134, 109, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+
+  let opening = agency_jobs::job_review::opened(&ground, 110)
+    .await
+    .expect("the review opens on the verification");
+
+  assert!(
+    !opening.contains("The guard test is missing."),
+    "the verification stage is handed no unmended rejection: {opening}"
+  );
+}
+
 // A checkout of the repository `name`, standing on `work/<item>` with one commit adding a file of `lines` lines of
 // about a hundred bytes each, the first and last line carrying `name`.
 async fn changed_repository(

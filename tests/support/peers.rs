@@ -647,6 +647,16 @@ fn respond(
         .parse()
         .unwrap_or_default();
       let entries = held.reviews.get(&item).cloned().unwrap_or_default();
+      // The job service keeps each entry under the job whose review wrote it and reads a job's record by that ref
+      // alone, so the stand-in answers a read carrying a `ref` with only that job's entries: a test that reads one
+      // job's record cannot pass on another job's entries.
+      let entries = match query.get("ref") {
+        Some(reference) => entries
+          .into_iter()
+          .filter(|entry| entry["ref"].as_str() == Some(reference.as_str()))
+          .collect(),
+        None => entries,
+      };
 
       axum::Json(json!({ "items": entries, "more": false })).into_response()
     }

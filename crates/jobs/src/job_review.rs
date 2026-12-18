@@ -439,6 +439,91 @@ async fn orderer_said(ground: &Ground, id: i64, item: i64) -> Result<String, Str
   Ok(fill_marks(&JOB_REVIEW.orderer_said, &[("words", &said.join("\n\n"))]))
 }
 
+// The sendings back a resumed job's earlier jobs left unmended, told to the stage that goes on from them so it mends
+// what was sent back before it says its step is done (docs/job-review.md, 「A stopped job resumed」). Read along the
+// chain of jobs this one took up again, oldest first, each by its own ref; the sendings back that stand after the
+// last point the work went on to a later stage — a pass, or a report that ran on whole — are the ones still owed, in
+// the order they came, told in the words each went out on. Nothing where this job took none up, or none stands
+// unmended, or the deployment names no job service; an error where a record cannot be read.
+async fn unmended_sendings(ground: &Ground, id: i64, item: i64) -> Result<String, String> {
+  let Some(service) = service_of(ground.vars()) else {
+    return Ok(String::new());
+  };
+  // The jobs this one is resumed from, this job first, walked back to the first that took none up.
+  let mut chain = Vec::new();
+  let mut job = id;
+  while !chain.contains(&job) {
+    chain.push(job);
+    let Some(row) =
+      one(&ground.db, r#"SELECT "resumed_from" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+        .await
+        .map_err(|why| format!("job {job}: the job it is resumed from could not be read: {why}"))?
+    else {
+      break;
+    };
+    let Some(from) = row
+      .try_get::<Option<i64>>("", "resumed_from")
+      .map_err(|why| format!("job {job}: the job it is resumed from could not be read: {why}"))?
+    else {
+      break;
+    };
+    job = from;
+  }
+  // A job that took none up has no earlier job to owe a sending back to.
+  if chain.len() < 2 {
+    return Ok(String::new());
+  }
+  // Each job's record, read by its own ref, oldest first, joined into one line.
+  let mut entries = Vec::new();
+  for job in chain.iter().rev() {
+    let page = service
+      .call(
+        reqwest::Method::GET,
+        &format!("/items/{item}/reviews?ref={}&limit=500", reference(*job)),
+        None,
+      )
+      .await
+      .map_err(|why| {
+        format!("item {item}: the sendings back its job's review kept could not be read: {why}")
+      })?;
+    entries.extend(page["items"].as_array().into_iter().flatten().cloned());
+  }
+  // The last point the work went on to a later stage: a pass, or a report that ran on whole. What was sent back
+  // after it was never carried out, so it stands owed to the stage that goes on.
+  let owed_from = entries
+    .iter()
+    .rposition(|entry| {
+      entry["kind"] == "pass" || (entry["kind"] == "report" && entry["labels"].get("ran_on").is_some())
+    })
+    .map_or(0, |at| at + 1);
+  let said = entries[owed_from..].iter().filter_map(sent_back_words).collect::<Vec<_>>().join("\n\n");
+
+  Ok(match said.is_empty() {
+    true => String::new(),
+    false => format!("\n\n{said}"),
+  })
+}
+
+// One entry of the review's record, in the words it first went out on where it sent the work back; nothing where the
+// entry is no sending back: not a rejection, nor a correction that only rewrote the report.
+fn sent_back_words(entry: &Value) -> Option<String> {
+  let body = entry["body"].as_str().map(str::trim).filter(|body| !body.is_empty())?;
+  let labels = &entry["labels"];
+
+  match entry["kind"].as_str()? {
+    "correction" if labels.get("corrects").and_then(Value::as_str) != Some("report") => {
+      Some(fill_marks(&JOB_REVIEW.correction_ask, &[("words", body)]))
+    }
+    "rejection" if labels.get("check").is_some() => Some(match labels.get("uncommitted") {
+      Some(_) => fill_marks(&JOB_REVIEW.uncommitted_ask, &[("found", body)]),
+      None => fill_marks(&JOB_REVIEW.rejection_ask, &[("words", body)]),
+    }),
+    // The verifier's sending back, whose body is already the whole instruction the work was handed on.
+    "rejection" => Some(body.to_owned()),
+    _ => None,
+  }
+}
+
 fn step_of(standing: &Standing, stage: i64) -> &str {
   usize::try_from(stage - 1)
     .ok()
@@ -1671,6 +1756,13 @@ async fn opening(
     let step = match standing.resumed_from {
       Some(from) => fill_marks(&JOB_REVIEW.resumed_stage, &[("job", &from.to_string())]),
       None => fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]),
+    };
+    // A stage that goes on from a stopped job is handed, under the word that it goes on, the sendings back its
+    // earlier jobs left unmended, so it mends what was sent back before it says its step is done; the stage the
+    // verifier rules on reads the record itself and is handed none (docs/job-review.md, 「A stopped job resumed」).
+    let step = match standing.resumed_from.filter(|_| examiner != Some(Examiner::Verifier)) {
+      Some(_) => format!("{step}{}", unmended_sendings(ground, id, standing.item).await?),
+      None => step,
     };
     let step = asked_on(&pipeline, stage, standing.stages.len(), step);
 
