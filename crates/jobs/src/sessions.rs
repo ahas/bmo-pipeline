@@ -141,8 +141,14 @@ impl Sessions for JobSessions {
     delegated!(self.send(send))
   }
 
-  async fn push(&self, session: &SessionId, words: &str, files: &[String]) -> Result<Aside, Fault> {
-    delegated!(self.push(session, words, files))
+  async fn push(
+    &self,
+    session: &SessionId,
+    words: &str,
+    files: &[String],
+    answers: &[i64],
+  ) -> Result<Aside, Fault> {
+    delegated!(self.push(session, words, files, answers))
   }
 
   async fn read_state(&self, session: &SessionId, model: Option<&str>) -> Result<State, Fault> {
@@ -460,10 +466,17 @@ impl Sessions for AgencySessions {
   }
 
   // Asked once: words asked again after a cut could reach the program twice.
-  async fn push(&self, session: &SessionId, words: &str, files: &[String]) -> Result<Aside, Fault> {
+  async fn push(
+    &self,
+    session: &SessionId,
+    words: &str,
+    files: &[String],
+    answers: &[i64],
+  ) -> Result<Aside, Fault> {
     let body = SendWords {
       words: words.to_owned(),
       files: Some(files.to_vec()),
+      answers: answers.to_vec(),
     };
     let input = self.client.create_sessions_words(&session.0, &body).await.map_err(faulted)?;
 
