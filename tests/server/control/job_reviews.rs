@@ -6515,10 +6515,9 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
   assert_eq!(kept_session(&scratch, 143).await, None);
 }
 
-// The orderer's pass of a part whose send did not say its step is done goes on in the part's session too, and a
-// restart before that send went out carries it on the session the job keeps.
+// The orderer's pass of a part whose send did not say its step is done goes on in the part's session too.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_part_the_orderer_passes_on_keeps_its_session_and_a_restart_sends_it_on_that_session() {
+async fn a_part_the_orderer_passes_on_keeps_its_session() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let ground = ground(&scratch, home.path());
@@ -6539,10 +6538,39 @@ async fn a_part_the_orderer_passes_on_keeps_its_session_and_a_restart_sends_it_o
   assert!(!kept.contains("The job prompt line"), "{kept}");
   assert!(kept_session(&scratch, 144).await.is_some());
 
-  // A restart carries the words the row kept on the session the row kept, never a fresh one.
   assert!(kept_session(&scratch, 144).await.unwrap().contains("left-1"));
 
   until_state(port, 144, "stopped").await;
+}
+
+// A restart before the second part's send went out carries it on the session the job keeps, with the words the row
+// kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_before_a_part_s_send_went_out_sends_it_on_the_session_the_job_keeps() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  parted_at(&scratch, "worker-ps6", 147, 147, 3).await;
+  seated(&scratch, 147).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "owed_words" = 'Do part two in the session left.' WHERE "id" = 147"#,
+      vec![],
+    )
+    .await;
+
+  let sessions = StandIn::answering(&[("Part two is done.", "left-2")]);
+
+  assert_eq!(work::resume_launches(&ground, Some(sessions.clone())).await, 1);
+
+  let sends = super::job_branches::sent(&sessions, 1).await;
+
+  assert!(sends[0].1.contains("Do part two in the session left."), "{sends:?}");
+
+  let carried = sessions.sends();
+
+  assert_eq!(carried[0].1.as_deref(), Some("left-1"), "{carried:?}");
 }
 
 // What the investigation named for the parts stands on the job and goes on to a job resumed at a later stage.
