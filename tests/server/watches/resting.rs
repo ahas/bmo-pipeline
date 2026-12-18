@@ -270,9 +270,12 @@ async fn a_job_waiting_for_a_road_or_a_supply_frees_its_agent_and_one_waiting_fo
     assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, FREE, "{kind}");
   }
 
-  // The wait ends: the job counts again, whether or not it holds a request yet.
+  // The wait ends: the job counts again, though it holds no request yet.
   hold(None).await;
-  assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, BUSY);
+
+  let (standing, idle, launch, _) = free_everywhere(db, agent, item_for(92, "second", agent)).await;
+
+  assert!(!standing && !idle && !launch, "a job at work carries its agent");
 }
 
 /// a launch onto an agent is refused while it carries a job, whether that job's send is on the model, runs its

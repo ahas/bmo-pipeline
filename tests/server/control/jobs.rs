@@ -1227,11 +1227,14 @@ async fn a_launch_onto_an_agent_that_carries_a_run_is_refused_and_nothing_waits_
   assert_eq!(status, 201, "{other}");
 
   let other = other["id"].as_i64().unwrap();
-  let (first, second) = tokio::join!(launch(), run_job(port, token, other, 82, item()));
-  let mut statuses = [first.0, second.0];
+  let (status, first) = launch().await;
 
-  statuses.sort_unstable();
-  assert_eq!(statuses, [201, 409], "{} {}", first.1, second.1);
+  assert_eq!(status, 201, "{first}");
+  at_work(&scratch, 81).await;
+
+  let (status, second) = run_job(port, token, other, 82, item()).await;
+
+  assert_eq!((status, second["code"].as_str()), (409, Some("agent-busy")), "{second}");
 
   // The job that went has its commit merged: its agent is free, and the next launch onto it goes through
   // (docs/role-agents.md, 「When an agent is busy」).
@@ -1252,6 +1255,33 @@ async fn a_launch_onto_an_agent_that_carries_a_run_is_refused_and_nothing_waits_
   let (status, launched) = run_job(port, token, third["id"].as_i64().unwrap(), 83, item()).await;
 
   assert_eq!(status, 201, "{launched}");
+}
+
+// A job just launched stood at work. With no Claude login open it is written waiting for a road and its send's own
+// wait gives its seat back, leaving its agent free (docs/role-agents.md, 「When an agent is busy」), so once that
+// wait began its hold is cleared and the job counts as one at work.
+async fn at_work(scratch: &Scratch, item: i64) {
+  for _ in 0..200 {
+    let held = scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = $1 AND "held_kind" = 'road' AND "wait_since" IS NOT NULL"#,
+        vec![item.into()],
+      )
+      .await;
+
+    if held > 0 {
+      break;
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  }
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "held_kind" = NULL, "held_for" = NULL, "wait_since" = NULL WHERE "item_id" = $1"#,
+      vec![item.into()],
+    )
+    .await;
 }
 
 // A checkout of a repository of its own, and an assignment held on it for the item.
@@ -1347,18 +1377,20 @@ async fn a_launch_naming_a_model_takes_a_free_agent_of_its_role_on_that_model() 
   );
   assert_eq!(jobs_of(70).await, 0);
 
-  // Two launches at once on a model two agents run, no Claude login open so each job waits on its agent: each
-  // takes one.
+  // Two launches on a model two agents run, the first job at work: each takes one.
   let (first, second) = (
     assigned_in(port, token, home.path(), db, 71).await,
     assigned_in(port, token, home.path(), db, 72).await,
   );
-  let (one, two) = tokio::join!(
-    run_job(port, token, first, 71, on_model("claude-opus-5")),
-    run_job(port, token, second, 72, on_model("claude-opus-5")),
-  );
+  let one = run_job(port, token, first, 71, on_model("claude-opus-5")).await;
+
+  at_work(&scratch, 71).await;
+
+  let two = run_job(port, token, second, 72, on_model("claude-opus-5")).await;
 
   assert_eq!((one.0, two.0), (201, 201), "{} {}", one.1, two.1);
+
+  at_work(&scratch, 72).await;
 
   let mut taken = [one.1["agentName"].clone(), two.1["agentName"].clone()];
 

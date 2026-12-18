@@ -869,9 +869,17 @@ async fn a_job_waiting_for_a_road_gives_its_seat_back_and_goes_out_as_the_road_o
       tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let state = dispatch::request(&ground.db, &held.token).await.unwrap().unwrap().state;
+    // The hold is written first and the seat is given back right after it.
+    loop {
+      let state = dispatch::request(&ground.db, &held.token).await.unwrap().unwrap().state;
 
-    assert_ne!(state, "active", "the wait gave the seat back");
+      if state != "active" {
+        break;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     assert!(
       agency_server::agent_capacity::carried(&ground.db, Some(&agent))
         .await
