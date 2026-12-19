@@ -3939,9 +3939,65 @@ async fn an_unsaid_answer_past_the_most_sendings_back_is_put_to_the_supervisor()
   told_of_no_check(&peers);
 }
 
-// An answer that says no change to the code can make the work pass is the orderer's to settle.
+// Says for the job's send that its work is blocked on `why`, at no part and no node.
+async fn say_blocked(ground: &Ground, job: i64, why: &str) {
+  let none = Vec::new;
+
+  agency_jobs::job_review::say_done(ground, job, None, none(), none(), none(), Some(why.to_owned()), None)
+    .await
+    .expect("the blocked word is kept");
+}
+
+// One blocked question stands, addressed to the supervisor alone with nothing that would settle it unanswered, no
+// send goes out, and nothing was counted as sent back.
+async fn asked_as_blocked(scratch: &Scratch, peers: &Peers, job: i64, item: i64, texts: &[&str]) {
+  {
+    let held = peers.lock().unwrap();
+    let asked: Vec<_> = held
+      .calls
+      .iter()
+      .filter(|call| call.method.as_str() == "POST" && call.path == "/questions")
+      .collect();
+
+    assert_eq!(asked.len(), 1, "one question is put");
+
+    let body = &asked[0].body;
+
+    assert_eq!(
+      [&body["supervisorOnly"], &body["addressee"], &body["choices"]],
+      [
+        &json!(true),
+        &json!("supervisor"),
+        &json!([&policy::job_review::JOB_REVIEW.blocked_go_on, &policy::job_review::JOB_REVIEW.take_it]),
+      ]
+    );
+    assert!(body.get("recommendation").is_none() && body.get("waitMs").is_none(), "{body}");
+
+    let text = body["text"].as_str().unwrap_or_default();
+
+    assert!(texts.iter().all(|part| text.contains(part)), "{text}");
+
+    let entries = &held.reviews[&item];
+
+    assert!(entries.iter().all(|entry| entry["kind"] != "rejection"), "{entries:?}");
+  }
+
+  let counted = scratch
+    .count(
+      r#"SELECT "rejections" FROM "jobs" WHERE "id" = $1 AND "state" = 'reviewing'
+           AND "review_question" IS NOT NULL"#,
+      vec![job.into()],
+    )
+    .await;
+
+  assert_eq!(counted, 0, "no sending back is counted");
+  assert_eq!(owed_send(scratch, job).await[0], Value::Null, "no send goes out");
+  told_of_no_check(peers);
+}
+
+// An answer that says the work is blocked is put to the supervisor as a question, never sent back.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answer_saying_the_work_cannot_pass_goes_to_the_orderer() {
+async fn an_answer_saying_the_work_is_blocked_is_asked_of_the_supervisor() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
@@ -3958,25 +4014,11 @@ async fn an_answer_saying_the_work_cannot_pass_goes_to_the_orderer() {
       vec![],
     )
     .await;
-  agency_jobs::job_review::say_done(
-    &ground,
-    49,
-    None,
-    Vec::new(),
-    Vec::new(),
-    Vec::new(),
-    Some("The package it needs is not installed.".to_owned()),
-    None,
-  )
-  .await
-  .expect("the word that the work cannot pass is kept");
-  agency_jobs::job_review::reported(&ground, 49, "It cannot pass here.", None, true).await;
+  say_blocked(&ground, 49, "The package it needs is not installed.").await;
+  agency_jobs::job_review::reported(&ground, 49, "It cannot go on here.", None, true).await;
   agency_jobs::job_review::self_review(ground.clone(), None).await;
 
-  let order = last_order(&peers).expect("the orderer told");
-
-  assert!(order.starts_with("Job#89 review: job 49, "), "{order}");
-  assert_eq!(owed_send(&scratch, 49).await[0], Value::Null, "no send goes out");
+  asked_as_blocked(&scratch, &peers, 49, 89, &["is not installed", "It cannot go on here."]).await;
 }
 
 // An answer whose send said the work is done passes it, which ends the job on its report
@@ -7513,89 +7555,61 @@ async fn a_job_keeping_only_its_stage_number_goes_on_from_the_node_of_that_stage
   );
 }
 
-// A verification that finds no change to the code can make the work pass says so, and the work goes to the orderer
-// at once with what stands in its way, never back to its implementation to come round again (docs/job-review.md,
-// 「Stages」).
+// A send at any stage that says its work is blocked is asked of the supervisor at once, whoever examines: the work
+// stays at its stage with nothing sent back and no edge of the plan taken (docs/job-review.md, 「Stages」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_verification_that_finds_the_work_cannot_pass_hands_it_to_the_orderer_at_once() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+async fn a_blocked_report_at_any_stage_asks_the_supervisor_and_counts_nothing() {
+  for (job, item_id, stage) in [(97, 137, 4), (98, 138, 3)] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+    let worker = format!("worker-{job}");
 
-  peers.lock().unwrap().items.insert(137, item(137, "leased", json!({ "roomId": -5 })));
-  running_at(&scratch, "worker-pt8", 97, 137, &part_plan(), 4).await;
-  checkout_of(&scratch, home.path(), "worker-pt8", false, false).await;
+    peers.lock().unwrap().items.insert(item_id, item(item_id, "leased", json!({ "roomId": -5 })));
+    running_at(&scratch, &worker, job, item_id, &part_plan(), stage).await;
+    checkout_of(&scratch, home.path(), &worker, false, false).await;
 
-  agency_jobs::job_review::say_done(
-    &ground,
-    97,
-    None,
-    Vec::new(),
-    Vec::new(),
-    Vec::new(),
-    Some("The nodes answer images:false, so the live check cannot pass whatever the code does.".to_owned()),
-    None,
-  )
-  .await
-  .expect("the verification's word is kept");
-  agency_jobs::job_review::reported(&ground, 97, "The live check cannot pass on these nodes.", None, true)
-    .await;
+    let nodes = stands_nodes(&scratch, job).await;
 
-  assert_eq!(
-    stands(&scratch, 97).await,
-    json!({ "stage": 4, "waits": null, "step": null }),
-    "the work stays at its verification, examined by the orderer, and is not sent back"
-  );
+    say_blocked(&ground, job, "The nodes cannot read pictures.").await;
+    agency_jobs::job_review::reported(&ground, job, "The live check cannot pass.", None, true).await;
 
-  let row = store::one(
-    scratch.db(),
-    r#"SELECT "state", "review_check", "review_words" FROM "jobs" WHERE "id" = 97"#,
-    vec![],
-  )
-  .await
-  .unwrap()
-  .unwrap();
-  let words = row.try_get::<Option<String>>("", "review_words").unwrap().unwrap_or_default();
-
-  assert_eq!(row.try_get::<String>("", "state").unwrap(), "reviewing");
-  assert!(
-    row.try_get::<Option<String>>("", "review_check").unwrap().is_some(),
-    "a check is owed the orderer"
-  );
-  assert!(words.contains("images:false, so the live check cannot pass"), "{words}");
-  assert!(
-    words.contains("The live check cannot pass on these nodes."),
-    "the report rides under it: {words}"
-  );
+    asked_as_blocked(&scratch, &peers, job, item_id, &["cannot read pictures", "The live check cannot pass."])
+      .await;
+    assert_eq!(stands(&scratch, job).await, json!({ "stage": stage, "waits": null, "step": null }));
+    assert_eq!(stands_nodes(&scratch, job).await, nodes, "no edge is taken");
+  }
 }
 
-// Only the verification rules on the work, so a word from any other stage that the work cannot pass is refused,
-// and that stage puts what stands in its way to its supervisor instead (docs/job-review.md, 「Stages」).
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_verification_says_the_work_cannot_pass() {
+async fn a_blocked_question_that_cannot_be_put_is_told_to_the_orderer() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
 
-  peers.lock().unwrap().items.insert(138, item(138, "leased", json!({ "roomId": -5 })));
-  running_at(&scratch, "worker-pt9", 98, 138, &part_plan(), 3).await;
-  checkout_of(&scratch, home.path(), "worker-pt9", false, false).await;
+  {
+    let mut held = peers.lock().unwrap();
 
-  let refused = agency_jobs::job_review::say_done(
-    &ground,
-    98,
-    None,
-    Vec::new(),
-    Vec::new(),
-    Vec::new(),
-    Some("The nodes cannot read pictures.".to_owned()),
-    None,
-  )
-  .await
-  .expect_err("an implementation does not rule that its work cannot pass");
+    held.items.insert(139, item(139, "leased", json!({ "roomId": -5 })));
+    held.failing.insert("/questions".to_owned());
+  }
 
-  assert_eq!(refused.code.as_deref(), Some("not-verification"), "{}", refused.error);
-  assert!(refused.error.contains("bmo job ask"), "{}", refused.error);
+  running_at(&scratch, "worker-99", 99, 139, &part_plan(), 3).await;
+  checkout_of(&scratch, home.path(), "worker-99", false, false).await;
+  say_blocked(&ground, 99, "A key is missing.").await;
+  agency_jobs::job_review::reported(&ground, 99, "Nothing runs without it.", None, true).await;
+
+  let order = last_order(&peers).expect("the orderer told");
+
+  assert!(order.starts_with("Job#139 review: job 99, "), "{order}");
+  assert_eq!(owed_send(&scratch, 99).await[0], Value::Null, "no send goes out");
+}
+
+async fn stands_nodes(scratch: &Scratch, job: i64) -> Option<String> {
+  store::one(scratch.db(), r#"SELECT "review_nodes" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+    .await
+    .unwrap()
+    .and_then(|row| row.try_get::<Option<String>>("", "review_nodes").unwrap())
 }
 
 // The verification stands after the last part and checks the whole: its pass owes the close
@@ -7658,6 +7672,7 @@ async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
     assert_eq!(refused.code.as_deref(), Some("not-this-part"), "{}", refused.error);
     assert!(refused.error.contains("part 1 of 2, Mend the guard"), "{}", refused.error);
     assert!(refused.error.contains("--did-part 1"), "{}", refused.error);
+    assert!(refused.error.contains("--blocked"), "{}", refused.error);
   }
 
   let words =
@@ -7683,6 +7698,19 @@ async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
     "the supervisor is told what was found: {}",
     last_entry(&peers, 160)
   );
+}
+
+// A blocked word says its part is not done, so a part's send says it with no number.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_s_send_says_it_is_blocked_with_no_part_number() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(161, item(161, "leased", json!({ "roomId": -5 })));
+  parted_at(&scratch, "worker-pt11", 161, 161, 2).await;
+  checkout_of(&scratch, home.path(), "worker-pt11", false, false).await;
+  say_blocked(&ground, 161, "A key is missing.").await;
 }
 
 // A part that changes no file is done all the same: its send names the part's number and the work goes on.

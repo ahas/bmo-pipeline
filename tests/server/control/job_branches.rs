@@ -836,6 +836,42 @@ async fn a_failed_branch_stops_the_other_and_takes_its_fail_edge_then_asks() {
   sessions.release("job-84-branch-review_b", "B was cut short.");
 }
 
+// A branch that says its work is blocked stops the other and asks the supervisor at once: its `fail` edge is not
+// taken and nothing is counted as sent back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_branch_asks_without_taking_its_fail_edge() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-fb", 85).await;
+  let sessions = StandIn::holding();
+
+  forked_out(&ground, &sessions, 85).await;
+  sent(&sessions, 2).await;
+
+  let why = Some("A key is missing.".to_owned());
+
+  say_done(&ground, 85, Some("review_a"), vec![], vec![], vec![], why, None).await.unwrap();
+  sessions.release("job-85-branch-review_a", "A cannot go on.");
+  asked(&scratch, 85).await;
+
+  let at = row(&scratch, 85).await;
+
+  assert_eq!(
+    [&at["state"], &at["stage"], &at["waits"]],
+    [&json!("reviewing"), &json!(2), &Value::Null]
+  );
+  assert_eq!(states(&at), ["done", "running", "waiting", "waiting", "waiting"], "{at}");
+  assert_eq!(at["nodes"]["review_a"]["loops"], json!(0), "{at}");
+
+  let count = r#"SELECT "rejections" FROM "jobs" WHERE "id" = $1"#;
+
+  assert_eq!(scratch.count(count, vec![85.into()]).await, 0);
+  assert!(cancelled(&scratch, 85, "review_b").await);
+  assert_eq!(branch_seats(&scratch, 85).await, 0);
+  assert_eq!(sessions.runs().len(), 2, "no send goes back along the edge");
+  sessions.release("job-85-branch-review_b", "B was cut short.");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ends_every_branch_and_a_move_waits_for_the_join() {
   let scratch = Scratch::new().await;

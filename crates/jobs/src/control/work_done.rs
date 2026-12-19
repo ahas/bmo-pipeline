@@ -237,13 +237,13 @@ impl Route for SayDone {
 
     if blocked.as_deref().is_some_and(str::is_empty) {
       return Err(bad(
-        "a word that the work cannot pass says what stands outside the code in its way".to_owned(),
+        "a blocked word says what blocks the work and the answer needed".to_owned(),
       ));
     }
 
     if blocked.is_some() && !(live_checks.is_empty() && parts.is_empty()) {
       return Err(bad(
-        "a word that the work cannot pass names no check owed once live and no part".to_owned(),
+        "a blocked word names no check owed once live and no part".to_owned(),
       ));
     }
 

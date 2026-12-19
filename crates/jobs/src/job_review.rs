@@ -787,13 +787,11 @@ enum Ran {
   /// The step is done whole and the pipeline forks behind it: the branches `nodes` has under way go out side by
   /// side.
   Fork { stages: Vec<String>, nodes: Progress },
-  /// The verifier ruled on the change and no `pass` edge takes the work on: whether it passes, what the job's
-  /// checkouts hold that does not, and what stands outside the code where it said no change to the code can make it
-  /// pass.
+  /// The verifier ruled on the change and no `pass` edge takes the work on: whether it passes, and what the job's
+  /// checkouts hold that does not.
   Verdict {
     pass: bool,
     found: Vec<String>,
-    blocked: Option<String>,
   },
   /// The work is not whole, or the way on is not agency's to take: what was found, told with the report.
   Short(Vec<String>),
@@ -842,10 +840,6 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   if step.examiner == Examiner::Verifier {
     let found = open_work(ground, id, standing).await;
     let pass = matches!(said, Said::Stands { .. }) && found.is_empty();
-    let blocked = match said {
-      Said::Blocked { why } => Some(why.clone()),
-      _ => None,
-    };
 
     outcome = Outcome::Pass;
 
@@ -857,11 +851,7 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
     });
 
     if !(pass && leads_on) {
-      return Ran::Verdict {
-        pass,
-        found,
-        blocked,
-      };
+      return Ran::Verdict { pass, found };
     }
   }
 
@@ -869,7 +859,7 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   let calls_tool = pipeline_graph::node_at(&pipeline, stage, standing.stages.len())
     .is_some_and(|node| node.kind == NodeKind::Tool);
 
-  if calls_tool && matches!(said, Said::Unsaid | Said::Blocked { .. }) {
+  if calls_tool && matches!(said, Said::Unsaid) {
     return Ran::Short(Vec::new());
   }
 
@@ -878,8 +868,9 @@ async fn runs_on(ground: &Ground, id: i64, standing: &Standing, said: &Said, car
   match said {
     Said::Stands { .. } => {}
     Said::Moved => found.push(JOB_REVIEW.run_on_moved.clone()),
-    // Only a verification says its work cannot pass, so no other stage's send stands on that word.
-    Said::Unsaid | Said::Blocked { .. } => found.push(JOB_REVIEW.run_on_unsaid.clone()),
+    Said::Unsaid => found.push(JOB_REVIEW.run_on_unsaid.clone()),
+    // A blocked send is put to the supervisor before anything asks whether it runs on.
+    Said::Blocked { .. } => {}
   }
 
   found.extend(open_work(ground, id, standing).await);
@@ -1362,7 +1353,6 @@ async fn verifier_failed(
   standing: &Standing,
   words: &str,
   spent: Option<Spent>,
-  blocked: Option<String>,
 ) -> Option<Handover> {
   // The verification checks the whole work once, after the last implementation, so its `fail` edge leads back to
   // that part (docs/job-review.md, 「Parts」).
@@ -1370,14 +1360,6 @@ async fn verifier_failed(
   let mut nodes = standing.nodes_in(count)?;
   let pipeline = standing.pipeline();
   let went = pipeline_graph::next(&pipeline, &mut nodes, count, Outcome::Fail);
-
-  // Work that no change to its code can make pass goes to the orderer at once: sent back, it would only come round
-  // again to the same finding until the rounds ran out (docs/job-review.md, 「Stages」).
-  if let Some(why) = blocked {
-    let told = fill_marks(&JOB_REVIEW.verifier_blocked, &[("why", &why), ("words", words)]);
-
-    return verifier_examined(ground, id, standing, &told, spent, false).await;
-  }
 
   let implementation = match went {
     Next::Loop { stage } => stage,
@@ -1522,7 +1504,7 @@ async fn verifier_examined(
 ) -> Option<Handover> {
   let db = &ground.db;
   let moved = examined(standing, words);
-  let written = examined_row(db, id, &moved, words, spent).await;
+  let written = examined_row(db, id, &moved, words, spent, Said::Unsaid).await;
 
   cost_written(db, id, spent, written, "the verifier's failed report was not handed to the orderer")
     .await?;
@@ -1534,8 +1516,15 @@ async fn verifier_examined(
 /// `standing` as it stands at the check a failed report `words` that sends no work back comes to.
 pub(crate) fn examined(standing: &Standing, words: &str) -> Standing {
   Standing {
-    check: Some(JOB_REVIEW.check.name.clone()),
     rejections: standing.rejections + 1,
+    ..at_check(standing, words)
+  }
+}
+
+/// `standing` as it stands at the check of the report `words`, nothing counted.
+pub(crate) fn at_check(standing: &Standing, words: &str) -> Standing {
+  Standing {
+    check: Some(JOB_REVIEW.check.name.clone()),
     words: Some(told_with(words, &standing.found)),
     ..standing.clone()
   }
@@ -1548,6 +1537,7 @@ pub(crate) async fn examined_row(
   moved: &Standing,
   words: &str,
   spent: Option<Spent>,
+  said: Said,
 ) -> Result<u64, store::Fault> {
   run(
     db,
@@ -1568,7 +1558,7 @@ pub(crate) async fn examined_row(
       spent.as_ref().and_then(|spent| spent.output_tokens).into(),
       spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
       spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
-      Told::now(Heard::Report, Said::Unsaid).into(),
+      Told::now(Heard::Report, said).into(),
       moved.rejections.into(),
       moved.stage.into(),
       moved.kept_nodes().into(),
@@ -2699,7 +2689,7 @@ pub const CHECK_OWED: &str = "job-review:";
 /// owner's word (docs/job-review.md, 「The checks」).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum Heard {
+pub(crate) enum Heard {
   Report,
   Answer,
   Ruling,
@@ -2870,7 +2860,7 @@ pub(crate) enum Said {
   Stands {
     live_checks: Vec<String>,
   },
-  /// A verification's word that no change to the code makes the work pass, and what stands in its way.
+  /// The word that work is left which only the supervisor can unblock: what blocks it and the answer needed.
   Blocked {
     why: String,
   },
@@ -2896,18 +2886,6 @@ pub async fn say_done(
   let pipeline = standing.pipeline();
   let under_way =
     node.or_else(|| stage_key(&pipeline, standing.stage.unwrap_or_default(), standing.stages.len()));
-
-  // Only the verification rules on the work, so only it says the work cannot pass whatever its code does.
-  if blocked.is_some() && under_way != Some("verification") {
-    return Err(refused(
-      StatusCode::CONFLICT,
-      "not-verification",
-      format!(
-        "job {id} is not at its verification, so it does not rule that its work cannot pass: put what stands in \
-         the work's way to your supervisor with `bmo job ask`, or say the word without --blocked"
-      ),
-    ));
-  }
 
   // Only the investigation divides the work: the parts are what its report hands every implementation after it.
   let start = pipeline_graph::start(&pipeline).map(|node| node.key.as_str());
@@ -2935,9 +2913,10 @@ pub async fn say_done(
   }
 
   // A part's send says which part it carried out, before anything of its checkouts is looked at: a part that changes
-  // no file is done all the same, and a part whose word names another is not the one the send was handed.
-  let handed = match (node, standing.step.as_deref() == Some(CLOSE)) {
-    (None, false) => standing.stage.and_then(|stage| part_handed(&standing, stage)),
+  // no file is done all the same, and a part whose word names another is not the one the send was handed. A blocked
+  // word says its part is not done, so it carries no part's number.
+  let handed = match (node, standing.step.as_deref() == Some(CLOSE), &blocked) {
+    (None, false, None) => standing.stage.and_then(|stage| part_handed(&standing, stage)),
     _ => None,
   };
 
@@ -2951,8 +2930,8 @@ pub async fn say_done(
         "not-this-part",
         format!(
           "this send was handed part {index} of {count}, {part}, and the word names {said}: carry out part {index}, \
-           commit what it changes, and say it again with --did-part {index}; where you cannot carry it out, do not \
-           say the work is done and report what stands in the way"
+           commit what it changes, and say it again with --did-part {index}; where only a decision of your \
+           supervisor's lets it go on, say `bmo job done --blocked '<what blocks it and the answer needed>'`"
         ),
       ));
     }
@@ -3332,11 +3311,19 @@ pub async fn reported(
   let said = heard_said(db, id, &standing, None).await;
   let asked = standing.step.as_deref() == Some(QUESTION);
   let heard = if asked { Heard::Answer } else { Heard::Report };
+  let blocked = match &said {
+    Said::Blocked { why } => Some(why.clone()),
+    _ => None,
+  };
   // Where the report ends at a review node: the stage that ended, whose entry the report is written under, and the
   // review stage the row moves to.
   let mut review: Option<Standing> = None;
 
-  if !asked {
+  if !asked && blocked.is_some() {
+    standing.found = uncommitted(&held_checkouts(db, id, standing.assignment).await).await;
+    standing.check = Some(JOB_REVIEW.check.name.clone());
+    standing.words = Some(told_with(words, &standing.found));
+  } else if !asked {
     // A stage whose work is not examined runs on where its send ended whole over work that stands where the step
     // belongs: its report is written, its task done and the next stage handed over, with no check owed and nobody
     // told. Where it cannot, what was found is told of it with its report
@@ -3370,14 +3357,10 @@ pub async fn reported(
       Ran::Verdict { pass: true, .. } => {
         return verifier_passed(ground, id, &standing, words, spent, named_checks(&said)).await;
       }
-      Ran::Verdict {
-        pass: false,
-        found,
-        blocked,
-      } => {
+      Ran::Verdict { pass: false, found } => {
         standing.found = found;
 
-        return verifier_failed(ground, id, &standing, words, spent, blocked).await;
+        return verifier_failed(ground, id, &standing, words, spent).await;
       }
       Ran::Fork { stages, nodes } => {
         return forked(ground, id, standing, words, spent, (stages, nodes), &said).await;
@@ -3518,8 +3501,11 @@ pub async fn reported(
   )
   .await;
 
-  // Where agency examines the work itself, no orderer is told of the check (`self_review` takes it up).
-  if orderer_examines(&ground.db).await {
+  // A blocked word is asked of the supervisor whoever examines. Where agency examines the work itself, no orderer
+  // is told of the check (`self_review` takes it up).
+  if let Some(why) = blocked {
+    put_blocked(ground, id, &standing, &why, &written_words, heard).await;
+  } else if orderer_examines(&ground.db).await {
     tell_check(&ground.db, ground.vars(), id, &standing, heard, &said).await;
   }
 
@@ -4303,7 +4289,8 @@ pub async fn owed_sends(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>)
 /// whose send said with `bmo job done` that the work is done pass it, the checks they named owed once it is live
 /// kept on the job, and the owner's ruling passes it too. A report whose send did not say it is answered with the
 /// policy's question; an answer whose send did not say it goes back to the job with that question, and is put to
-/// the owner once the work was sent back its most. An answer saying the work cannot pass goes to the orderer.
+/// the owner once the work was sent back its most. Words saying the work is blocked whose question could not be put
+/// go to the orderer.
 /// Nothing is read off the words themselves.
 pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>) {
   let db = &ground.db;
@@ -4334,9 +4321,9 @@ pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>
     let Ok(told) = serde_json::from_str::<Told>(&told) else { continue };
     let Ok(standing) = standing(db, id).await else { continue };
 
-    if let (Heard::Answer, Said::Blocked { .. }) = (&told.heard, &told.said) {
+    if let Said::Blocked { .. } = told.said {
       tell_check(db, ground.vars(), id, &standing, told.heard, &told.said).await;
-      println!("job {id}: its send said the work cannot pass, so its orderer examines the answer");
+      println!("job {id}: its send said its work is blocked, so its orderer examines it");
       continue;
     }
 
@@ -4916,6 +4903,35 @@ async fn repository_name(db: &DatabaseConnection, worker: &str, path: &std::path
   }
 }
 
+/// The question of a send that said its work is blocked, put to the supervisor alone with no recommendation and no
+/// wait, so only an answer settles it (docs/job-review.md, 「The owner's word」). Where it cannot be put, the
+/// orderer is told of the check.
+pub(crate) async fn put_blocked(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  why: &str,
+  words: &str,
+  heard: Heard,
+) {
+  let text = fill_marks(
+    &JOB_REVIEW.blocked_question,
+    &[("why", why), ("words", words), ("job", &id.to_string())],
+  );
+  let question = json!({
+    "supervisorOnly": true,
+    "choices": [JOB_REVIEW.blocked_go_on, JOB_REVIEW.take_it],
+  });
+
+  if let Err(refusal) = asked(ground, &JOB_REVIEW.actor, id, standing, words, text, question).await {
+    eprintln!("job {id}: its blocked work was not put to the supervisor: {}", refusal.error);
+
+    let said = Said::Blocked { why: why.to_owned() };
+
+    tell_check(&ground.db, ground.vars(), id, standing, heard, &said).await;
+  }
+}
+
 // The work put to the owner: the escalation written and the owner's question asked on the item.
 async fn escalated(
   ground: &Ground,
@@ -4923,6 +4939,34 @@ async fn escalated(
   id: i64,
   standing: &Standing,
   text: &str,
+) -> Result<i64, Refused> {
+  let ask = fill_marks(
+    &JOB_REVIEW.question_text,
+    &[
+      ("words", text),
+      ("job", &id.to_string()),
+      ("rejections", &standing.rejections.to_string()),
+    ],
+  );
+  let question = json!({
+    "choices": [JOB_REVIEW.send_back, JOB_REVIEW.take_it],
+    "recommendation": { "answer": JOB_REVIEW.take_it, "why": JOB_REVIEW.take_it_why },
+    "waitMs": JOB_REVIEW.owner_wait_seconds * 1000,
+  });
+
+  asked(ground, agent, id, standing, text, ask, question).await
+}
+
+// A question of the review put on the job's item to its supervisor, `ask` its words and `question` what it says
+// beside them, `text` entered as the escalation; the job waits on it from here.
+async fn asked(
+  ground: &Ground,
+  agent: &str,
+  id: i64,
+  standing: &Standing,
+  text: &str,
+  ask: String,
+  mut question: Value,
 ) -> Result<i64, Refused> {
   let check = standing.check.clone().unwrap_or_default();
   // The escalation goes to the supervisor, which settles it or puts it to the owner in its own words; it never goes
@@ -4936,23 +4980,11 @@ async fn escalated(
         .to_owned(),
     ));
   };
-  let ask = fill_marks(
-    &JOB_REVIEW.question_text,
-    &[
-      ("words", text),
-      ("job", &id.to_string()),
-      ("rejections", &standing.rejections.to_string()),
-    ],
-  );
-  let question = json!({
-    "askerName": JOB_REVIEW.actor,
-    "itemId": standing.item,
-    "addressee": "supervisor",
-    "text": under(head(ground.vars(), standing.item, standing.stage, &standing.stages).await, ask),
-    "choices": [JOB_REVIEW.send_back, JOB_REVIEW.take_it],
-    "recommendation": { "answer": JOB_REVIEW.take_it, "why": JOB_REVIEW.take_it_why },
-    "waitMs": JOB_REVIEW.owner_wait_seconds * 1000,
-  });
+  question["askerName"] = json!(JOB_REVIEW.actor);
+  question["itemId"] = json!(standing.item);
+  question["addressee"] = json!("supervisor");
+  question["text"] =
+    json!(under(head(ground.vars(), standing.item, standing.stage, &standing.stages).await, ask));
   let upstream = |why| refused(StatusCode::BAD_GATEWAY, "upstream-failed", why);
   let number = match waiting_question(&service, &question).await.map_err(upstream)? {
     Some(number) => number,

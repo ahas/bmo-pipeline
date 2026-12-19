@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 
 use crate::agency::RunStops;
 use crate::control::work::{self, Branch, Ended, SPENT_ADDED};
-use crate::job_review::{self, Handover, Said, Standing, TakenSeat, TakenSeats, WAIT_BRANCHES};
+use crate::job_review::{self, Handover, Heard, Said, Standing, TakenSeat, TakenSeats, WAIT_BRANCHES};
 use crate::job_review_moves as moves;
 use crate::pipeline_graph::{self, Next, NodeProgress, Outcome, Progress, State};
 use crate::seats;
@@ -596,6 +596,13 @@ async fn ended<S: Sessions + 'static>(
     return None;
   };
   let said = job_review::heard_said(&ground.db, id, &standing, Some(key)).await;
+
+  if let Said::Blocked { why } = &said {
+    blocked(&ground, id, &standing, key, &words, why).await;
+
+    return None;
+  }
+
   let outcome = match (&said, node.kind) {
     (Said::Stands { .. }, NodeKind::Check) if answered => Outcome::Pass,
     (Said::Stands { .. }, NodeKind::Work | NodeKind::Instruction | NodeKind::Tool) if answered => {
@@ -726,10 +733,7 @@ async fn failed(ground: &Ground, id: i64, standing: &Standing, key: &str, words:
     return None;
   }
 
-  let beside: Vec<(String, Option<String>)> = pipeline_graph::under_way(&pipeline, &nodes)
-    .into_iter()
-    .map(|node| (node.key.clone(), nodes.nodes[&node.key].seat.clone()))
-    .collect();
+  let beside = under_way_seats(&pipeline, &nodes);
   let written = match rejection {
     Some(rejection) => {
       pipeline_graph::branch_ended(&pipeline, &mut nodes, count, key, Outcome::Fail);
@@ -743,47 +747,17 @@ async fn failed(ground: &Ground, id: i64, standing: &Standing, key: &str, words:
         _ => words.to_owned(),
       };
 
-      // The failed branch stays the node under way, so a send the supervisor asks for works it; the rest wait.
-      for (other, _) in &beside {
-        if other != key {
-          nodes.wait(other);
-        }
-      }
-
-      if let Some(join) = pipeline_graph::join_of(&pipeline, key) {
-        nodes.wait(&join.key);
-      }
-
+      wait_beside(&pipeline, &mut nodes, key, &beside);
       at_branch.nodes = Some(nodes);
 
       let moved = job_review::examined(&at_branch, &words);
 
-      job_review::examined_row(&held, id, &moved, &words, None)
+      job_review::examined_row(&held, id, &moved, &words, None, Said::Unsaid)
         .await
         .map(|_| Ruled::Put(Box::new(moved)))
     }
   };
-  let written = match written {
-    Ok(ruled) => {
-      // Before the writing stands, so a branch whose send ends on reading it finds itself stopped already.
-      cancel_beside(ground, id, key, &beside).await;
-      held.commit().await.map(|()| ruled).map_err(|why| why.to_string())
-    }
-    Err(why) => Err(why.detail),
-  };
-  let ruled = match written {
-    Ok(ruled) => ruled,
-    Err(why) => {
-      eprintln!("job {id}: the failure of its branch {key} was not written: {why}");
-      return None;
-    }
-  };
-
-  println!("job {id}: its branch {key} failed, so its join waits for no branch");
-
-  for (branch, seat) in beside {
-    give_back(ground, id, &branch, seat, "released: a branch of its fork failed").await;
-  }
+  let ruled = stopped_beside(ground, id, key, held, written, beside).await?;
 
   match ruled {
     Ruled::Back(rejection) => Some(job_review::sent_back(ground, id, &at_branch, words, rejection).await),
@@ -793,6 +767,116 @@ async fn failed(ground: &Ground, id: i64, standing: &Standing, key: &str, words:
       None
     }
   }
+}
+
+// The branch at `key` said its work is blocked: the fork's other branches are stopped as on a failure, no edge is
+// taken and nothing counted, and the question goes to the supervisor at the branch's stage.
+async fn blocked(ground: &Ground, id: i64, standing: &Standing, key: &str, words: &str, why: &str) {
+  let pipeline = standing.pipeline();
+  let mut at_branch = standing.clone();
+
+  at_branch.stage = pipeline_graph::stage_of(&pipeline, key, standing.stages.len());
+
+  let (held, mut nodes) = match under_branches(&ground.db, id).await {
+    Ok(Some((held, nodes, _))) => (held, nodes),
+    Ok(None) => return,
+    Err(why) => {
+      eprintln!("job {id}: the blocked word of its branch {key} was not kept: {why}");
+      return;
+    }
+  };
+
+  if nodes.nodes.get(key).is_none_or(|at| at.state != State::Running) {
+    return;
+  }
+
+  let beside = under_way_seats(&pipeline, &nodes);
+
+  wait_beside(&pipeline, &mut nodes, key, &beside);
+  at_branch.nodes = Some(nodes);
+
+  let moved = job_review::at_check(&at_branch, words);
+  let said = Said::Blocked { why: why.to_owned() };
+  let written = job_review::examined_row(&held, id, &moved, words, None, said).await;
+
+  if stopped_beside(ground, id, key, held, written, beside).await.is_none() {
+    return;
+  }
+
+  let labels = job_review::head_labels(&ground.db, id, &at_branch).await;
+
+  job_review::entry_at(
+    ground.vars(),
+    id,
+    &at_branch,
+    at_branch.stage,
+    "report",
+    words,
+    &at_branch.worker,
+    labels,
+  )
+  .await;
+  moves::moved(&ground.db, id, moves::HANDED, "agency", at_branch.stage, at_branch.round).await;
+  job_review::put_blocked(ground, id, &moved, why, words, Heard::Report).await;
+
+  if let Ok((member, _)) = work::job(&ground.db, id).await {
+    work::publish(ground, "job.changed", member);
+  }
+}
+
+fn under_way_seats(pipeline: &Pipeline, nodes: &Progress) -> Vec<(String, Option<String>)> {
+  pipeline_graph::under_way(pipeline, nodes)
+    .into_iter()
+    .map(|node| (node.key.clone(), nodes.nodes[&node.key].seat.clone()))
+    .collect()
+}
+
+// The branch at `key` stays the node under way, so a send the supervisor asks for works it; the rest wait.
+fn wait_beside(pipeline: &Pipeline, nodes: &mut Progress, key: &str, beside: &[(String, Option<String>)]) {
+  for (other, _) in beside {
+    if other != key {
+      nodes.wait(other);
+    }
+  }
+
+  if let Some(join) = pipeline_graph::join_of(pipeline, key) {
+    nodes.wait(&join.key);
+  }
+}
+
+// The job's row, `written` under its lock as the fork's end by the branch at `key`: the branches beside it are
+// stopped and their seats given back. None where the writing did not stand.
+async fn stopped_beside<T>(
+  ground: &Ground,
+  id: i64,
+  key: &str,
+  held: DatabaseTransaction,
+  written: Result<T, store::Fault>,
+  beside: Vec<(String, Option<String>)>,
+) -> Option<T> {
+  let written = match written {
+    Ok(written) => {
+      // Before the writing stands, so a branch whose send ends on reading it finds itself stopped already.
+      cancel_beside(ground, id, key, &beside).await;
+      held.commit().await.map(|()| written).map_err(|why| why.to_string())
+    }
+    Err(why) => Err(why.detail),
+  };
+  let written = match written {
+    Ok(written) => written,
+    Err(why) => {
+      eprintln!("job {id}: the end of its fork at branch {key} was not written: {why}");
+      return None;
+    }
+  };
+
+  println!("job {id}: its branch {key} ended its fork, so its join waits for no branch");
+
+  for (branch, seat) in beside {
+    give_back(ground, id, &branch, seat, "released: a branch ended its fork").await;
+  }
+
+  Some(written)
 }
 
 // Where the job's row was written to go once a branch failed: back along its `fail` edge, or to its supervisor at
