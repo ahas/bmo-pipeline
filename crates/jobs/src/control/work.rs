@@ -5349,6 +5349,9 @@ struct OnSession<'a, S: Sessions> {
   // Whether the session the send continues is not gone on in: the send opens a new one on the handoff that session
   // writes when asked.
   leaves: bool,
+  // The tokens the session the send continues held when its last send ended, read for the first send of a part
+  // only; none where it was not asked or no figure was kept (docs/job-review.md, 「Parts」).
+  held: Option<i64>,
   // The branch of the job's fork the send works, none for a send of the job's own line.
   branch: Option<&'a Branch>,
 }
@@ -5838,11 +5841,11 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     // asked for its handoff first, noted on the item, and the send opens a new one carrying the job's prompt and
     // its review so far, opened on that handoff (docs/sessions.md, 「The handoff a job's session leaves」).
     let effort = parts.mapping.effort.as_deref();
-    let resume = self
-      .resume
-      .as_ref()
-      .filter(|resumed| !self.leaves && resumed.on(taken, effort))
-      .map(|resumed| resumed.session.clone());
+    let continued_on = self.resume.as_ref().filter(|resumed| !self.leaves && resumed.on(taken, effort));
+    let resume = match continued_on {
+      Some(resumed) if !self.lacks_room(id, taken, &parts).await => Some(resumed.session.clone()),
+      _ => None,
+    };
 
     if let (Some(left), None) = (&self.resume, &resume) {
       return self.opened_on_handoff(id, taken, &parts, prompt, left).await;
@@ -5902,6 +5905,40 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     }
 
     carried
+  }
+}
+
+impl<S: Sessions + Send + Sync> OnSession<'_, S> {
+  // Whether the session the send would continue is too full for the model it stands on: what it held is above
+  // `part_room_share` of the window less the answer the send reserves. A size or a window that is not known goes
+  // on in the session (docs/job-review.md, 「Parts」).
+  async fn lacks_room(&self, id: i64, taken: &Road, parts: &WorkParts) -> bool {
+    let Some(held) = self.held else { return false };
+    let ground = self.ground;
+    let model = match agency_server::lines::standing::gateway_model(
+      ground,
+      &ground.machine(),
+      &taken.provider,
+      &taken.model,
+      None,
+    )
+    .await
+    {
+      Ok(Some(model)) => model,
+      Ok(None) => return false,
+      Err(why) => {
+        eprintln!("job {id}: the window of its road could not be read: {why:?}");
+        return false;
+      }
+    };
+    let ceiling = parts
+      .mapping
+      .answer_tokens
+      .and_then(|tokens| i64::try_from(tokens).ok())
+      .unwrap_or(model.answer_tokens);
+    let room = (model.context_tokens - ceiling).max(0);
+
+    held as f64 > JOB_REVIEW.part_room_share * room as f64
   }
 }
 
@@ -6160,6 +6197,25 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
   }
 }
 
+// The tokens the job's last send left in its session, as its run in the ledger kept them; none where the job has
+// no run, the run kept no figure or the record cannot be read.
+async fn session_held(ground: &Ground, id: i64) -> Option<i64> {
+  let row = one(
+    &ground.db,
+    r#"SELECT r."context_tokens" FROM "jobs" AS j JOIN "runs" AS r ON r."id" = j."run_id" WHERE j."id" = $1"#,
+    vec![id.into()],
+  )
+  .await;
+
+  match row {
+    Ok(row) => row.and_then(|row| row.try_get::<Option<i64>>("", "context_tokens").ok().flatten()),
+    Err(why) => {
+      eprintln!("job {id}: the size of its session could not be read: {why}");
+      None
+    }
+  }
+}
+
 /// The handoff of the session a job's last send answered on, `left`, asked one more send on its own road and
 /// under the job's run (docs/sessions.md, 「The handoff a job's session leaves」): what that session answered,
 /// else the last lines the job's run logged.
@@ -6186,7 +6242,24 @@ pub(crate) async fn asked_handoff<S: Sessions>(
     effort: left.effort.clone(),
     thinking: None,
     thinking_budget: None,
-    answer_tokens: None,
+    // The ask is answered in a small share of the room a nearly full session has left, never above the
+    // model's own ceiling.
+    answer_tokens: match agency_server::lines::standing::gateway_model(
+      ground,
+      &ground.machine(),
+      &left.provider,
+      &left.model,
+      None,
+    )
+    .await
+    {
+      Ok(Some(model)) => Some(JOB_HANDOFF.answer_tokens.min(model.answer_tokens)),
+      Ok(None) => None,
+      Err(why) => {
+        eprintln!("job {id}: the model's answer ceiling could not be read: {why:?}");
+        None
+      }
+    },
     advisor: None,
     subagent_model: None,
   };
@@ -6367,6 +6440,7 @@ pub async fn launched<S: Sessions + Send + Sync>(
   // than the part before, or runs on another seat, opens a new session on the handoff the part before leaves
   // (docs/job-review.md, 「Parts」).
   let mut leaves = false;
+  let mut held = None;
   let (prompt, resume, carried) = match send {
     // A first send launched again after agency's restart goes out with the words it kept, its reference and its
     // review's opening already in them.
@@ -6423,6 +6497,10 @@ pub async fn launched<S: Sessions + Send + Sync>(
 
         leaves = first_of_stage && send.resume.is_some() && part.as_ref().is_some_and(|part| part.moves);
 
+        if first_of_stage && send.resume.is_some() && part.is_some() {
+          held = session_held(ground, id).await;
+        }
+
         let carried = match (&send.resume, &part) {
           (None, Some(_)) => log_handoff_ahead(ground, id, &member, &carried).await,
           _ => carried,
@@ -6455,6 +6533,7 @@ pub async fn launched<S: Sessions + Send + Sync>(
     walked: Vec::new(),
     chosen: None,
     leaves,
+    held,
     branch: None,
   };
 
@@ -6571,6 +6650,7 @@ pub(crate) async fn launched_branch<S: Sessions + Send + Sync>(
     walked: Vec::new(),
     chosen: None,
     leaves: false,
+    held: None,
     branch: Some(branch),
   };
 
