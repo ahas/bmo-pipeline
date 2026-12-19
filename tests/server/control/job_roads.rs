@@ -1637,6 +1637,10 @@ async fn a_job_whose_agent_s_road_cannot_answer_for_a_clear_reason_goes_on_on_it
     "the job's row names the road it stands on now"
   );
   assert!(
+    cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("claude-opus-4-6")),
+    "the agent's cursor moves with the job onto the other model's road"
+  );
+  assert!(
     peers
       .lock()
       .unwrap()
@@ -2702,7 +2706,7 @@ async fn agent_on_two_logins(scratch: &Scratch, cursor_second: bool) -> String {
 
 async fn cursor_on(scratch: &Scratch, agent: &str, login: Option<&str>) {
   let mark = login
-    .map(|login| json!({ "provider": "claude-code", "account": login, "model": ITEM_MODEL }).to_string());
+    .map(|login| json!({ "provider": "claude-code", "model": ITEM_MODEL, "account": login }).to_string());
 
   scratch
     .run(
@@ -2763,7 +2767,7 @@ async fn a_job_walks_its_agent_s_list_once_from_the_login_the_cursor_stood_on() 
   crate::support::grounds::standalone(&home.path().join("data"));
   let ground = two_logins(&scratch, home.path()).await;
 
-  agent_on_two_logins(&scratch, true).await;
+  let agent = agent_on_two_logins(&scratch, true).await;
   rests(&scratch, "second").await;
 
   let mut moved = Ends {
@@ -2777,6 +2781,7 @@ async fn a_job_walks_its_agent_s_list_once_from_the_login_the_cursor_stood_on() 
 
   scratch.run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:second'"#, vec![]).await;
   scratch.run(r#"UPDATE "jobs" SET "standing_road" = NULL WHERE "id" = 7"#, vec![]).await;
+  cursor_on(&scratch, &agent, Some("second")).await;
 
   let mut refused = Tiring {
     scratch: &scratch,
@@ -2877,4 +2882,124 @@ async fn a_job_standing_on_a_fallback_login_goes_on_past_it_when_its_send_is_blo
     ["second", "default"]
   );
   assert_eq!(outcome, None, "the job did not end blocked");
+}
+
+async fn cursor_of(scratch: &Scratch, agent: &str) -> Option<String> {
+  store::one(
+    scratch.db(),
+    r#"SELECT "road_in_use" FROM "role_agents" WHERE "name" = $1"#,
+    vec![agent.into()],
+  )
+  .await
+  .unwrap()
+  .unwrap()
+  .try_get("", "road_in_use")
+  .unwrap()
+}
+
+// The cursor stood on the first login, which rests: the job goes on to the second and its agent's cursor goes with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cursor_moves_to_the_next_login_when_the_job_leaves_the_one_it_stood_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+  let agent = agent_on_two_logins(&scratch, false).await;
+
+  rests(&scratch, "default").await;
+
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
+    sends: vec![],
+  };
+  carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
+
+  assert_eq!(carrier.sends[0].0.account.as_deref(), Some("second"));
+  assert!(cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("second")));
+}
+
+// The cursor stood on the second login, which rests: the job goes back to the first and the cursor goes with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cursor_moves_back_to_the_first_login_when_the_job_leaves_the_second() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+  let agent = agent_on_two_logins(&scratch, true).await;
+
+  rests(&scratch, "second").await;
+
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
+    sends: vec![],
+  };
+  carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
+
+  assert_eq!(carrier.sends[0].0.account.as_deref(), Some("default"));
+  assert!(cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("default")));
+}
+
+// A job that left a road for a question nobody answers leaves the cursor where it stands while that road is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cursor_stays_when_the_job_left_an_open_road_for_a_question() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+  let agent = agent_on_two_logins(&scratch, false).await;
+
+  rests(&scratch, "default").await;
+
+  let mut first = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "One.")]),
+    sends: vec![],
+  };
+  carry_job(&ground, &job(), &mut first).await.unwrap().expect("an end");
+  scratch
+    .run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:default'"#, vec![])
+    .await;
+
+  let mut next = Ends {
+    ends: VecDeque::from([blocked(), SendEnd::answered("job-7", "Two.")]),
+    sends: vec![],
+  };
+  carry_job(&ground, &job(), &mut next).await.unwrap().expect("an end");
+
+  assert_eq!(
+    next.sends.iter().map(|send| send.0.account.clone().unwrap()).collect::<Vec<_>>(),
+    ["second", "default"]
+  );
+  assert!(
+    cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("second")),
+    "the road it left is open, so the cursor stays"
+  );
+}
+
+// A job that goes out on another road than its cursor's only because its model asks for it moves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cursor_stays_when_the_job_starts_on_another_road_for_its_model() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+  let agent = agent_on_two_logins(&scratch, true).await;
+
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET
+           "fallbacks" = '[{"provider":"claude-code","account":"second","model":"other-model"}]',
+           "road_in_use" = '{"provider":"claude-code","account":"second","model":"other-model"}'
+         WHERE "name" = $1"#,
+      vec![agent.clone().into()],
+    )
+    .await;
+
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
+    sends: vec![],
+  };
+  carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
+
+  assert_eq!(carrier.sends[0].0.account.as_deref(), Some("default"));
+  assert!(cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("other-model")));
 }

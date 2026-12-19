@@ -3160,6 +3160,10 @@ pub async fn carry_job<C: Carrier>(
     Some(road) => Some(road.clone()),
     None => roads_of_job(ground, job, role).await?.into_iter().next(),
   };
+  // Whether the job moved onto another road of its agent in this carrying and has not gone out on it yet, with the
+  // road it left for a clear reason, where it left one: the agent's cursor follows the job once its send goes out.
+  let mut moved_off = false;
+  let mut left_road: Option<agency_server::order::Entry> = None;
   // Why the job moved onto its fallback, kept for the road the next send goes out on.
   let mut fell_back_why: Option<String> = None;
   let mut left: Vec<Closed> = vec![];
@@ -3232,6 +3236,8 @@ pub async fn carry_job<C: Carrier>(
           standing_written(ground, job.id, &fallback, false).await;
         }
         origin_kept = false;
+        moved_off = true;
+        left_road = on_fallback.clone();
 
         prompt = crate::job_handoff::ahead(
           &crate::job_handoff::road_stopped(ground, job.id).await.text,
@@ -3252,6 +3258,8 @@ pub async fn carry_job<C: Carrier>(
       // roads」). A fallback whose provider answered that it cannot serve now is waited for on its block instead,
       // the session it had kept.
       if !answered_it_cannot_serve && on_fallback.is_some() && on_fallback != own_road {
+        moved_off = true;
+        left_road = on_fallback.clone().filter(|_| clear);
         on_fallback = own_road.clone();
         origin = match &own_road {
           Some(road) => Some(road.clone()),
@@ -3290,6 +3298,7 @@ pub async fn carry_job<C: Carrier>(
         None => roads_of_job(ground, job, role).await?.into_iter().next(),
       };
       left.clear();
+      left_road = None;
       last = None;
       last_stop = None;
       continue;
@@ -3362,6 +3371,10 @@ pub async fn carry_job<C: Carrier>(
     {
       standing_written(ground, job.id, road, true).await;
       origin_kept = true;
+    }
+
+    if std::mem::take(&mut moved_off) {
+      cursor_follows(ground, job, &entry, left_road.take().as_ref()).await;
     }
 
     let carried = Box::pin(carrier.carry(&taken, &entry, &prompt));
@@ -4036,6 +4049,63 @@ async fn roads_of_job(
         .unwrap_or_default(),
     ),
     None => unnamed_roads(ground, job, role).await,
+  }
+}
+
+/// The road an agent runs on moves with a job that went out on another road of its list than the one the cursor stands
+/// on, once the cursor's road is spent: the road the job just left for a clear reason, a road that answers it is
+/// closed for one, or a block for one that stands on it (docs/role-agents.md, 「An agent's roads」). A cursor whose road
+/// still answers stays, so a job that left a road for a question nobody answers moves nothing.
+async fn cursor_follows(
+  ground: &Ground,
+  job: &Carried<'_>,
+  going: &agency_server::order::Entry,
+  left: Option<&agency_server::order::Entry>,
+) {
+  let name = match (job.agent(ground).await, job.branch) {
+    (Some(name), _) => name,
+    (None, Some(_)) => return,
+    (None, None) => match kept_seat(ground, job.id).await {
+      Ok(Some(seat)) => match seat.seat {
+        Some(name) => name,
+        None => return,
+      },
+      _ => return,
+    },
+  };
+  let Ok(Some(agent)) = agency_server::role_agents::named(&ground.db, &name).await else {
+    return;
+  };
+  let Some(cursor) = agent.road() else { return };
+
+  if same_road(&cursor, going) || !agent.roads().iter().any(|listed| same_road(listed, going)) {
+    return;
+  }
+
+  let spent = match left {
+    Some(left) if same_road(left, &cursor) => true,
+    _ => {
+      let carrying = agency_server::supply::seat_logins(ground, &agent).await;
+      let closed = match road::for_job_on(ground, Some(&agent.role), &cursor, &[], carrying).await {
+        Ok(resolution) => resolution.going().is_none() && resolution.clear(),
+        Err(_) => false,
+      };
+
+      closed || dispatch::clear_block(ground, &cursor).await.is_some()
+    }
+  };
+
+  if !spent {
+    return;
+  }
+
+  if let Ok(true) =
+    agency_server::role_agents::road_moved(&ground.db, &name, agent.road_in_use.as_ref(), going).await
+  {
+    println!(
+      "job {}: the road the agent {name} runs on moves from {}/{} to {}/{} with it",
+      job.id, cursor.provider, cursor.model, going.provider, going.model
+    );
   }
 }
 
