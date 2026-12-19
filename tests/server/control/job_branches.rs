@@ -842,21 +842,21 @@ async fn a_failed_branch_stops_the_other_and_takes_its_fail_edge_then_asks() {
 async fn a_blocked_branch_asks_without_taking_its_fail_edge() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
-  let ground = forking(&scratch, home.path(), forked(), "worker-fb", 85).await;
+  let ground = forking(&scratch, home.path(), forked(), "worker-fb", 107).await;
   let sessions = StandIn::holding();
 
-  forked_out(&ground, &sessions, 85).await;
+  forked_out(&ground, &sessions, 107).await;
   sent(&sessions, 2).await;
 
   let why = Some("A key is missing.".to_owned());
 
-  say_done(&ground, 85, Some("review_a"), vec![], vec![], vec![], why, None)
+  say_done(&ground, 107, Some("review_a"), vec![], vec![], vec![], why, None)
     .await
     .unwrap();
-  sessions.release("job-85-branch-review_a", "A cannot go on.");
-  asked(&scratch, 85).await;
+  sessions.release("job-107-branch-review_a", "A cannot go on.");
+  asked(&scratch, 107).await;
 
-  let at = row(&scratch, 85).await;
+  let at = row(&scratch, 107).await;
 
   assert_eq!(
     [&at["state"], &at["stage"], &at["waits"]],
@@ -867,11 +867,11 @@ async fn a_blocked_branch_asks_without_taking_its_fail_edge() {
 
   let count = r#"SELECT "rejections" FROM "jobs" WHERE "id" = $1"#;
 
-  assert_eq!(scratch.count(count, vec![85.into()]).await, 0);
-  assert!(cancelled(&scratch, 85, "review_b").await);
-  assert_eq!(branch_seats(&scratch, 85).await, 0);
+  assert_eq!(scratch.count(count, vec![107.into()]).await, 0);
+  assert!(cancelled(&scratch, 107, "review_b").await);
+  assert_eq!(branch_seats(&scratch, 107).await, 0);
   assert_eq!(sessions.runs().len(), 2, "no send goes back along the edge");
-  sessions.release("job-85-branch-review_b", "B was cut short.");
+  sessions.release("job-107-branch-review_b", "B was cut short.");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -4968,8 +4968,8 @@ async fn asked(
   mut question: Value,
 ) -> Result<i64, Refused> {
   let check = standing.check.clone().unwrap_or_default();
-  // The escalation goes to the supervisor, which settles it or puts it to the owner in its own words; it never goes
-  // before the owner as the review wrote it. It carries the choice the work needs, so its due time settles it.
+  // The question goes to the supervisor, which settles it or puts it to the owner in its own words; it never goes
+  // before the owner as the review wrote it.
   let Some(service) = JobService::of_supervisor(ground.vars()) else {
     return Err(refused(
       StatusCode::BAD_GATEWAY,
