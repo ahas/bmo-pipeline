@@ -3287,7 +3287,7 @@ async fn a_report_ending_at_a_review_node_stands_the_job_at_its_check() {
 
   peers.lock().unwrap().items.insert(171, item(171, "leased", json!({ "roomId": -5 })));
   interleaved_at(&scratch, "worker-rv1", 71, 171, 2, 0).await;
-  said_done(&ground, 71, &[]).await;
+  said_done_part(&ground, 71, 1).await;
   agency_jobs::job_review::reported(&ground, 71, "The road in is written.", None, true).await;
 
   let member = read(port, 71).await;
@@ -3336,7 +3336,7 @@ async fn a_reworked_part_reaches_its_review_node_in_the_first_round() {
   scratch
     .run(r#"UPDATE "jobs" SET "review_round" = 2, "rejections" = 1 WHERE "id" = 79"#, vec![])
     .await;
-  said_done(&ground, 79, &[]).await;
+  said_done_part(&ground, 79, 1).await;
   agency_jobs::job_review::reported(&ground, 79, "The road in is mended.", None, true).await;
 
   let member = read(port, 79).await;
@@ -3385,7 +3385,7 @@ async fn a_rejection_at_a_review_node_sends_the_part_back_to_its_implementation(
 
   peers.lock().unwrap().items.insert(173, item(173, "leased", json!({ "roomId": -5 })));
   interleaved_at(&scratch, "worker-rv3", 73, 173, 2, 0).await;
-  said_done(&ground, 73, &[]).await;
+  said_done_part(&ground, 73, 1).await;
   agency_jobs::job_review::reported(&ground, 73, "The road in is written.", None, true).await;
 
   let (status, member) = review(port, agent, 73, "reject", Some("The road in has no test.")).await;
@@ -3414,7 +3414,7 @@ async fn a_pass_at_a_review_node_hands_the_next_part_over() {
 
   peers.lock().unwrap().items.insert(174, item(174, "leased", json!({ "roomId": -5 })));
   interleaved_at(&scratch, "worker-rv4", 74, 174, 2, 0).await;
-  said_done(&ground, 74, &[]).await;
+  said_done_part(&ground, 74, 1).await;
   agency_jobs::job_review::reported(&ground, 74, "The road in is written.", None, true).await;
 
   let (status, member) = review(port, agent, 74, "pass", None).await;
@@ -3446,7 +3446,7 @@ async fn a_rejection_past_the_most_of_a_review_node_s_edge_is_put_to_the_supervi
     .items
     .insert(175, item(175, "leased", json!({ "scope": "-1750" })));
   interleaved_at(&scratch, "worker-rv5", 75, 175, 2, 2).await;
-  said_done(&ground, 75, &[]).await;
+  said_done_part(&ground, 75, 1).await;
   agency_jobs::job_review::reported(&ground, 75, "The road in is written.", None, true).await;
 
   let (status, member) = review(port, agent, 75, "reject", Some("The road in still has no test.")).await;
@@ -3510,7 +3510,7 @@ async fn a_question_at_a_review_node_is_carried_and_a_tool_stage_takes_none() {
 
   peers.lock().unwrap().items.insert(177, item(177, "leased", json!({ "roomId": -5 })));
   interleaved_at(&scratch, "worker-rv7", 77, 177, 2, 0).await;
-  said_done(&ground, 77, &[]).await;
+  said_done_part(&ground, 77, 1).await;
   agency_jobs::job_review::reported(&ground, 77, "The road in is written.", None, true).await;
 
   let (status, member) = review(port, agent, 77, "ask", Some("Why this road?")).await;
@@ -3876,6 +3876,7 @@ async fn an_answer_saying_the_work_cannot_pass_goes_to_the_orderer() {
     Vec::new(),
     Vec::new(),
     Some("The package it needs is not installed.".to_owned()),
+    None,
   )
   .await
   .expect("the word that the work cannot pass is kept");
@@ -4114,6 +4115,7 @@ async fn the_close_s_send_says_it_merged_and_names_no_check() {
     vec!["Read the live column.".to_owned()],
     Vec::new(),
     Vec::new(),
+    None,
     None,
   )
   .await
@@ -4469,6 +4471,22 @@ async fn said_done(ground: &Arc<Ground>, job: i64, live_checks: &[&str]) {
   said_done_in(ground, job, live_checks, &[]).await;
 }
 
+// The same, naming the part of the work the send carried out, as `--did-part` does.
+async fn said_done_part(ground: &Arc<Ground>, job: i64, part: i64) {
+  agency_jobs::job_review::say_done(
+    ground,
+    job,
+    None,
+    Vec::new(),
+    Vec::new(),
+    Vec::new(),
+    None,
+    Some(part),
+  )
+  .await
+  .expect("the word that the part is done is kept");
+}
+
 // The same, naming the parts the investigation divided the work into.
 async fn said_done_in(ground: &Arc<Ground>, job: i64, live_checks: &[&str], parts: &[&str]) {
   agency_jobs::job_review::say_done(
@@ -4478,6 +4496,7 @@ async fn said_done_in(ground: &Arc<Ground>, job: i64, live_checks: &[&str], part
     live_checks.iter().map(|check| (*check).to_owned()).collect(),
     parts.iter().map(|part| (*part).to_owned()).collect(),
     Vec::new(),
+    None,
     None,
   )
   .await
@@ -4735,7 +4754,7 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
   checkout_of(&scratch, home.path(), "worker-o", false, true).await;
 
   let refused =
-    agency_jobs::job_review::say_done(&ground, 64, None, Vec::new(), Vec::new(), Vec::new(), None)
+    agency_jobs::job_review::say_done(&ground, 64, None, Vec::new(), Vec::new(), Vec::new(), None, None)
       .await
       .expect_err("work left outside a commit is not said to be done");
 
@@ -6396,6 +6415,22 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
   assert!(handed.words.contains("part 1 of 2"), "{}", handed.words);
   assert!(handed.words.contains("Mend the guard"), "{}", handed.words);
   assert!(handed.words.contains("The work divides in two."), "{}", handed.words);
+  assert!(
+    !handed.words.contains(policy::job_review::JOB_REVIEW.next_stage.trim()),
+    "a part is told its part, not that the stage before is done: {}",
+    handed.words
+  );
+  assert!(
+    handed.words.find("The work divides in two.") < handed.words.find("this send is part 1 of them"),
+    "the plan stands before the part: {}",
+    handed.words
+  );
+  assert!(
+    handed.words.contains("--did-part <the part's number>")
+      && handed.words.trim_end().ends_with("what stands in the way."),
+    "the part's number is asked for last: {}",
+    handed.words
+  );
 
   let member = read(port, 90).await;
 
@@ -6471,7 +6506,7 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
   }
 
   parted_at(&scratch, "worker-ps1", 141, 141, 2).await;
-  said_done(&ground, 141, &[]).await;
+  said_done_part(&ground, 141, 1).await;
 
   let handed = agency_jobs::job_review::reported(&ground, 141, "Part one is done.", None, true)
     .await
@@ -6484,6 +6519,12 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
   assert!(!handed.words.contains("The job prompt line"), "{}", handed.words);
   assert!(!handed.words.contains("The finding is the guard."), "{}", handed.words);
   assert!(!handed.words.contains("Part one is done."), "{}", handed.words);
+  assert!(
+    handed.words.contains("this send is part 2 of them: Mend its test")
+      && handed.words.trim_end().ends_with("what stands in the way."),
+    "the continued part is told its part and asked to name it: {}",
+    handed.words
+  );
   assert!(kept_session(&scratch, 141).await.is_some(), "the session stays on the job");
 
   // The investigation runs on to the first part in a session of its own.
@@ -6505,7 +6546,7 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
 
   // The last part runs on to the verification in a session of its own.
   parted_at(&scratch, "worker-ps3", 143, 143, 3).await;
-  said_done(&ground, 143, &[]).await;
+  said_done_part(&ground, 143, 2).await;
 
   let handed = agency_jobs::job_review::reported(&ground, 143, "Part two is done.", None, true)
     .await
@@ -6761,7 +6802,7 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
     dev_nodes(("done", 1, 0), ("running", 1, 0), ("waiting", 0, 0))
   );
 
-  said_done(&ground, 99, &[]).await;
+  said_done_part(&ground, 99, 1).await;
 
   let handed = agency_jobs::job_review::reported(&ground, 99, "Part one is built.", None, true)
     .await
@@ -6775,7 +6816,7 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
     dev_nodes(("done", 1, 0), ("running", 2, 0), ("waiting", 0, 0))
   );
 
-  said_done(&ground, 99, &[]).await;
+  said_done_part(&ground, 99, 2).await;
 
   let handed = agency_jobs::job_review::reported(&ground, 99, "Part two is built.", None, true)
     .await
@@ -6922,6 +6963,7 @@ async fn a_verification_that_finds_the_work_cannot_pass_hands_it_to_the_orderer_
     Vec::new(),
     Vec::new(),
     Some("The nodes answer images:false, so the live check cannot pass whatever the code does.".to_owned()),
+    None,
   )
   .await
   .expect("the verification's word is kept");
@@ -6976,6 +7018,7 @@ async fn only_the_verification_says_the_work_cannot_pass() {
     Vec::new(),
     Vec::new(),
     Some("The nodes cannot read pictures.".to_owned()),
+    None,
   )
   .await
   .expect_err("an implementation does not rule that its work cannot pass");
@@ -7005,6 +7048,154 @@ async fn the_verification_s_pass_after_the_last_part_owes_the_close() {
     json!({ "stage": null, "waits": "close", "step": null }),
     "the whole passed, so the close is owed"
   );
+}
+
+// A part's send that names no part or another than its own is refused, whatever the checkouts hold: a commit in a
+// lent checkout does not make part one the part its send was handed, and the send that ends without the word stays at
+// the part and is told to the supervisor (docs/job-review.md, 「Parts」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(160, item(160, "leased", json!({ "roomId": -5 })));
+  parted_at(&scratch, "worker-pt10", 160, 160, 2).await;
+  checkout_of(&scratch, home.path(), "worker-pt10", false, false).await;
+
+  // The only commit is in a lent checkout, which is not the part the send was handed.
+  let lent = checkout_of(&scratch, home.path(), "lent-pt10", true, false).await;
+
+  repository(scratch.db(), "lent-pt10", &lent, &[]).await;
+  let now = now_ms();
+  scratch
+    .run(
+      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+           "changed_at")
+         VALUES (4010, $1, 'job:160', 'lent-pt10', 'held', $2, $2)"#,
+      vec![160.into(), now.into()],
+    )
+    .await;
+
+  for said in [None, Some(2)] {
+    let refused =
+      agency_jobs::job_review::say_done(&ground, 160, None, Vec::new(), Vec::new(), Vec::new(), None, said)
+        .await
+        .expect_err("a word that names no part or another than the send's own is refused");
+
+    assert_eq!(refused.code.as_deref(), Some("not-this-part"), "{}", refused.error);
+    assert!(refused.error.contains("part 1 of 2, Mend the guard"), "{}", refused.error);
+    assert!(refused.error.contains("--did-part 1"), "{}", refused.error);
+  }
+
+  let words =
+    agency_jobs::job_review::reported(&ground, 160, "Part one is in the lent checkout.", None, true).await;
+
+  assert!(words.is_none(), "no stage was handed over");
+  assert_eq!(
+    stands(&scratch, 160).await["stage"],
+    json!(2),
+    "the work stays at the part and does not go on to the next"
+  );
+  assert!(
+    last_entry(&peers, 160).contains(&policy::job_review::JOB_REVIEW.run_on_unsaid),
+    "the supervisor is told what was found: {}",
+    last_entry(&peers, 160)
+  );
+}
+
+// A part that changes no file is done all the same: its send names the part's number and the work goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_changes_no_file_is_done_by_naming_its_number() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(161, item(161, "leased", json!({ "roomId": -5 })));
+  parted_at(&scratch, "worker-pt11", 161, 161, 2).await;
+
+  said_done_part(&ground, 161, 1).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 161, "Part one needed no change.", None, true)
+    .await
+    .expect("the part ran on to the next");
+
+  assert!(handed.words.contains("part 2 of 2"), "{}", handed.words);
+  assert_eq!(stands(&scratch, 161).await["stage"], json!(3));
+}
+
+// A number said by a send that was handed no part is refused, so the word is said again without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_said_by_a_send_that_was_handed_no_part_is_refused() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(162, item(162, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pt12", 162, 162, &fixed_plan(), 2).await;
+
+  let refused = agency_jobs::job_review::say_done(
+    &ground,
+    162,
+    None,
+    Vec::new(),
+    Vec::new(),
+    Vec::new(),
+    None,
+    Some(1),
+  )
+  .await
+  .expect_err("a send of no part names none");
+
+  assert_eq!(refused.code.as_deref(), Some("no-part"), "{}", refused.error);
+}
+
+// The rework a failed verification sends the work back with may mend any part, so its send is handed no part and
+// says its word with no number.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_after_a_failed_verification_names_no_part() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(163, item(163, "leased", json!({ "roomId": -5 })));
+  parted_at(&scratch, "worker-pt13", 163, 163, 3).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_nodes" = $2 WHERE "id" = $1"#,
+      vec![
+        163.into(),
+        dev_nodes(("done", 1, 0), ("running", 2, 0), ("failed", 1, 1)).to_string().into(),
+      ],
+    )
+    .await;
+
+  said_done(&ground, 163, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 163, "The guard is mended.", None, true)
+    .await
+    .expect("the rework ran on to the verification");
+
+  assert!(handed.words.contains("stage 4 of 4"), "{}", handed.words);
+
+  // A number is refused there, since the send was handed no part.
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_stage" = 3 WHERE "id" = $1"#, vec![163.into()])
+    .await;
+  let refused = agency_jobs::job_review::say_done(
+    &ground,
+    163,
+    None,
+    Vec::new(),
+    Vec::new(),
+    Vec::new(),
+    None,
+    Some(2),
+  )
+  .await
+  .expect_err("a rework of a failed verification names no part");
+
+  assert_eq!(refused.code.as_deref(), Some("no-part"), "{}", refused.error);
 }
 
 // A part may commit in a checkout lent to the job, and the verification passes on that commit: every checkout the
@@ -7237,7 +7428,7 @@ async fn a_job_whose_kept_live_checks_cannot_be_read_is_refused_naming_the_colum
     .await;
 
   let refused =
-    agency_jobs::job_review::say_done(&ground, 101, None, Vec::new(), Vec::new(), Vec::new(), None)
+    agency_jobs::job_review::say_done(&ground, 101, None, Vec::new(), Vec::new(), Vec::new(), None, None)
       .await
       .expect_err("a job whose live checks cannot be read is refused");
 

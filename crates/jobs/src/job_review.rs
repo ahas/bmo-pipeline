@@ -687,6 +687,70 @@ fn rework_on(pipeline: &Pipeline, stage: Option<i64>, count: usize, words: Strin
   }
 }
 
+/// The part a send of stage `stage` is handed: its number counted from 1, how many parts the work has, and its
+/// words. A send is a part's where the work is divided into two or more parts, its stage is a run of a repeated work
+/// node, and no verification has sent the work back: that rework goes to the last part's stage but may mend any part,
+/// so it is handed none (docs/job-review.md, 「Parts」).
+pub(crate) fn part_handed(standing: &Standing, stage: i64) -> Option<(usize, usize, String)> {
+  if standing.parts.len() < 2 {
+    return None;
+  }
+
+  let pipeline = standing.pipeline();
+  let slot = pipeline_graph::slot_at(&pipeline, stage, standing.stages.len())?;
+
+  if slot.node.kind != NodeKind::Work || slot.node.repeat.is_none() {
+    return None;
+  }
+
+  let sent_back = standing.nodes.as_ref().is_some_and(|progress| {
+    pipeline
+      .node
+      .iter()
+      .filter(|node| node.kind == NodeKind::Check)
+      .any(|node| progress.nodes.get(&node.key).is_some_and(|at| at.loops > 0))
+  });
+
+  if sent_back {
+    return None;
+  }
+
+  let part = standing.parts.get(slot.part.checked_sub(1)?)?;
+
+  Some((slot.part, standing.parts.len(), part.clone()))
+}
+
+// The words of the step a stage handed over is told: where the stage is a part's, which part is its own and that the
+// rest of the plan is other sends' work, else that the stage before it is done.
+fn handed_step(standing: &Standing, stage: i64) -> String {
+  match part_handed(standing, stage) {
+    Some((index, count, part)) => fill_marks(
+      &JOB_REVIEW.next_part,
+      &[("index", &index.to_string()), ("count", &count.to_string()), ("part", &part)],
+    ),
+    None => fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]),
+  }
+}
+
+// The words closed with what a part's send is asked to name when it says its step is done, its part again and the
+// number of the part it carried out; words of a stage that is no part's stand as they are.
+fn part_asked(standing: &Standing, stage: i64, words: String) -> String {
+  match part_handed(standing, stage) {
+    Some((_, _, part)) => format!("{words}{}", fill_marks(&JOB_REVIEW.part_done_ask, &[("part", &part)])),
+    None => words,
+  }
+}
+
+// A rework of the supervisor's, with a part's word asked for where the stage it works is a part's.
+fn rework_asked(standing: &Standing, stage: Option<i64>, words: String) -> String {
+  let words = rework_on(&standing.pipeline(), stage, standing.stages.len(), words);
+
+  match stage {
+    Some(stage) => part_asked(standing, stage, words),
+    None => words,
+  }
+}
+
 /// What the end of a stage's send came to where the stage may be one that is not examined
 /// (docs/job-review.md, 「A stage that is not examined runs on」).
 enum Ran {
@@ -1776,7 +1840,7 @@ async fn opening(
     };
     let step = match standing.resumed_from {
       Some(from) => fill_marks(&JOB_REVIEW.resumed_stage, &[("job", &from.to_string())]),
-      None => fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]),
+      None => handed_step(standing, stage),
     };
     // A stage that goes on from a stopped job is handed, under the word that it goes on, the sendings back its
     // earlier jobs left unmended, so it mends what was sent back before it says its step is done; the stage the
@@ -1785,7 +1849,7 @@ async fn opening(
       Some(_) => format!("{step}{}", unmended_sendings(ground, id, standing.item).await?),
       None => step,
     };
-    let step = asked_on(&pipeline, stage, standing.stages.len(), step);
+    let step = part_asked(standing, stage, asked_on(&pipeline, stage, standing.stages.len(), step));
 
     return Ok(under(head, format!("{content}\n\n{step}")));
   }
@@ -1918,8 +1982,9 @@ pub(crate) async fn stage_words(ground: &Ground, standing: &Standing, stage: i64
 // The head, the content and the step of a stage handed over, with no prompt of the job before them.
 async fn stage_said(ground: &Ground, standing: &Standing, stage: i64, content: &str) -> String {
   let head = head(ground.vars(), standing.item, Some(stage), &standing.stages).await;
-  let step = fill_marks(&JOB_REVIEW.next_stage, &[("step", step_of(standing, stage))]);
+  let step = handed_step(standing, stage);
   let step = asked_on(&standing.pipeline(), stage, standing.stages.len(), step);
+  let step = part_asked(standing, stage, step);
   let body = match content.trim().is_empty() {
     true => step,
     false => format!("{content}\n\n{step}"),
@@ -2451,6 +2516,7 @@ pub(crate) enum Said {
 /// worker's word that the work is done」): refused while a checkout the job holds keeps files no commit took, else
 /// kept with where each checkout stands and the checks owed once the change is live, for the send's end to take.
 /// The word of a branch's send names its `node` and is kept apart. Answers where each checkout stands.
+#[allow(clippy::too_many_arguments)]
 pub async fn say_done(
   ground: &Ground,
   id: i64,
@@ -2459,6 +2525,7 @@ pub async fn say_done(
   parts: Vec<String>,
   part_repositories: Vec<String>,
   blocked: Option<String>,
+  did_part: Option<i64>,
 ) -> Result<BTreeMap<String, String>, Refused> {
   let standing = standing(&ground.db, id).await?;
 
@@ -2501,6 +2568,41 @@ pub async fn say_done(
        again without --live-check"
         .to_owned(),
     ));
+  }
+
+  // A part's send says which part it carried out, before anything of its checkouts is looked at: a part that changes
+  // no file is done all the same, and a part whose word names another is not the one the send was handed.
+  let handed = match (node, standing.step.as_deref() == Some(CLOSE)) {
+    (None, false) => standing.stage.and_then(|stage| part_handed(&standing, stage)),
+    _ => None,
+  };
+
+  match (handed, did_part) {
+    (Some((index, _, _)), Some(said)) if i64::try_from(index) == Ok(said) => {}
+    (Some((index, count, part)), said) => {
+      let said = said.map_or_else(|| "no part".to_owned(), |number| format!("part {number}"));
+
+      return Err(refused(
+        StatusCode::CONFLICT,
+        "not-this-part",
+        format!(
+          "this send was handed part {index} of {count}, {part}, and the word names {said}: carry out part {index}, \
+           commit what it changes, and say it again with --did-part {index}; where you cannot carry it out, do not \
+           say the work is done and report what stands in the way"
+        ),
+      ));
+    }
+    (None, Some(number)) => {
+      return Err(refused(
+        StatusCode::CONFLICT,
+        "no-part",
+        format!(
+          "job {id}'s send was handed no part of the work, so it names none: say the word again without \
+           --did-part {number}"
+        ),
+      ));
+    }
+    (None, None) => {}
   }
 
   let found = uncommitted(&held_checkouts(&ground.db, id, standing.assignment).await).await;
@@ -3330,7 +3432,7 @@ async fn acted(
       standing.round += 1;
       standing.check = None;
       let words = fill_marks(&JOB_REVIEW.correction_ask, &[("words", text)]);
-      let words = rework_on(&standing.pipeline(), standing.stage, standing.stages.len(), words);
+      let words = rework_asked(&standing, standing.stage, words);
 
       carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
 
@@ -3359,7 +3461,7 @@ async fn acted(
           standing.round += 1;
           standing.check = None;
           let words = fill_marks(&JOB_REVIEW.rejection_ask, &[("words", text)]);
-          let words = rework_on(&pipeline, standing.stage, count, words);
+          let words = rework_asked(&standing, standing.stage, words);
 
           carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
 
@@ -3386,7 +3488,7 @@ async fn acted(
       standing.round += 1;
       standing.check = None;
       let words = fill_marks(&JOB_REVIEW.rejection_ask, &[("words", text)]);
-      let words = rework_on(&standing.pipeline(), standing.stage, standing.stages.len(), words);
+      let words = rework_asked(&standing, standing.stage, words);
 
       carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
 

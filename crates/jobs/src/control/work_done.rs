@@ -268,6 +268,7 @@ impl Route for SayDone {
       parts.clone(),
       part_repositories.clone(),
       blocked.clone(),
+      ask.did_part,
     )
     .await?;
     let said = WorkDone {

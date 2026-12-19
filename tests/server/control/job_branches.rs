@@ -263,7 +263,7 @@ async fn forking_over(
 
 // The job's first stage ended whole, and the branches it forked into sent out on `sessions`.
 async fn forked_out(ground: &Arc<Ground>, sessions: &Arc<StandIn>, job: i64) {
-  say_done(ground, job, None, vec![], vec![], vec![], None).await.unwrap();
+  say_done(ground, job, None, vec![], vec![], vec![], None, None).await.unwrap();
 
   let handed = reported(ground, job, "Investigated: the finding.", None, true)
     .await
@@ -288,7 +288,7 @@ pub(super) async fn sent(sessions: &StandIn, count: usize) -> Vec<(String, Strin
 
 // The send of the branch `key` says its step is done and ends with `words`.
 async fn finish(ground: &Ground, sessions: &StandIn, job: i64, key: &str, words: &str) {
-  say_done(ground, job, Some(key), vec![], vec![], vec![], None).await.unwrap();
+  say_done(ground, job, Some(key), vec![], vec![], vec![], None, None).await.unwrap();
   sessions.release(&format!("job-{job}-branch-{key}"), words);
 }
 
@@ -733,7 +733,7 @@ async fn a_job_whose_checkout_stands_on_a_node_does_not_fork() {
   scratch
     .run(r#"UPDATE "repositories" SET "node" = 'far' WHERE "name" = 'worker-nd'"#, vec![])
     .await;
-  say_done(&ground, 83, None, vec![], vec![], vec![], None).await.unwrap();
+  say_done(&ground, 83, None, vec![], vec![], vec![], None, None).await.unwrap();
 
   assert!(reported(&ground, 83, "Investigated.", None, true).await.is_none());
 
@@ -811,7 +811,7 @@ async fn a_failed_branch_stops_the_other_and_takes_its_fail_edge_then_asks() {
   assert!(!cancelled(&scratch, 84, "review_b").await, "the stop is taken back once the send ended");
   assert_eq!(row(&scratch, 84).await["nodes"], at["nodes"], "a stopped branch's end changes nothing");
 
-  say_done(&ground, 84, None, vec![], vec![], vec![], None).await.unwrap();
+  say_done(&ground, 84, None, vec![], vec![], vec![], None, None).await.unwrap();
   sessions.release("job-84", "Investigated again.");
 
   let mut runs: Vec<String> = sent(&sessions, 5).await.into_iter().skip(3).map(|(run, _)| run).collect();
@@ -910,7 +910,7 @@ async fn a_failed_branch_sent_back_goes_past_the_join_with_every_report() {
       vec![],
     )
     .await;
-  say_done(&ground, 86, None, vec![], vec![], vec![], None).await.unwrap();
+  say_done(&ground, 86, None, vec![], vec![], vec![], None, None).await.unwrap();
 
   let handed = reported(&ground, 86, "B read it after all.", None, true).await.expect("past the join");
 
@@ -966,7 +966,7 @@ fn kept_report(peers: &Peers, pipeline: &Pipeline, job: i64, key: &str, words: &
 
 // The end of the send of the branch `key` as agency's pickup hands it, its step said done.
 async fn picked_up(ground: &Ground, job: i64, key: &str, words: &str) {
-  say_done(ground, job, Some(key), vec![], vec![], vec![], None).await.unwrap();
+  say_done(ground, job, Some(key), vec![], vec![], vec![], None, None).await.unwrap();
 
   let end = SendEnd::answered(format!("job-{job}-branch-{key}"), words);
   let moment = Moment::PickedUpEnded {
@@ -1168,7 +1168,7 @@ async fn a_tool_node_calls_its_tool_and_the_instruction_after_it_is_handed_what_
   let sessions = StandIn::holding();
 
   seated(&scratch, 101).await;
-  say_done(&ground, 101, None, vec![], vec![], vec![], None).await.unwrap();
+  say_done(&ground, 101, None, vec![], vec![], vec![], None, None).await.unwrap();
 
   let handed = reported(&ground, 101, "Investigated: the finding.", None, true)
     .await
@@ -1234,7 +1234,7 @@ async fn a_tool_that_fails_puts_its_stage_to_the_supervisor_with_why() {
     let sessions = StandIn::holding();
 
     seated(&scratch, job).await;
-    say_done(&ground, job, None, vec![], vec![], vec![], None).await.unwrap();
+    say_done(&ground, job, None, vec![], vec![], vec![], None, None).await.unwrap();
 
     let handed = reported(&ground, job, "Investigated: the finding.", None, true)
       .await
