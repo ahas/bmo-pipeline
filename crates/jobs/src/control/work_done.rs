@@ -236,15 +236,11 @@ impl Route for SayDone {
     let blocked = ask.blocked.as_deref().map(str::trim).map(str::to_owned);
 
     if blocked.as_deref().is_some_and(str::is_empty) {
-      return Err(bad(
-        "a blocked word says what blocks the work and the answer needed".to_owned(),
-      ));
+      return Err(bad("a blocked word says what blocks the work and the answer needed".to_owned()));
     }
 
     if blocked.is_some() && !(live_checks.is_empty() && parts.is_empty()) {
-      return Err(bad(
-        "a blocked word names no check owed once live and no part".to_owned(),
-      ));
+      return Err(bad("a blocked word names no check owed once live and no part".to_owned()));
     }
 
     let ground = call.ground();

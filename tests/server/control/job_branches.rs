@@ -850,7 +850,9 @@ async fn a_blocked_branch_asks_without_taking_its_fail_edge() {
 
   let why = Some("A key is missing.".to_owned());
 
-  say_done(&ground, 85, Some("review_a"), vec![], vec![], vec![], why, None).await.unwrap();
+  say_done(&ground, 85, Some("review_a"), vec![], vec![], vec![], why, None)
+    .await
+    .unwrap();
   sessions.release("job-85-branch-review_a", "A cannot go on.");
   asked(&scratch, 85).await;
 

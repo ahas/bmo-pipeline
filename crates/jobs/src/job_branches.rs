@@ -796,7 +796,9 @@ async fn blocked(ground: &Ground, id: i64, standing: &Standing, key: &str, words
   at_branch.nodes = Some(nodes);
 
   let moved = job_review::at_check(&at_branch, words);
-  let said = Said::Blocked { why: why.to_owned() };
+  let said = Said::Blocked {
+    why: why.to_owned(),
+  };
   let written = job_review::examined_row(&held, id, &moved, words, None, said).await;
 
   if stopped_beside(ground, id, key, held, written, beside).await.is_none() {

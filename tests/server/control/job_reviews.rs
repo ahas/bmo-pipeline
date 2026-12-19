@@ -7565,7 +7565,11 @@ async fn a_blocked_report_at_any_stage_asks_the_supervisor_and_counts_nothing() 
     let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
     let worker = format!("worker-{job}");
 
-    peers.lock().unwrap().items.insert(item_id, item(item_id, "leased", json!({ "roomId": -5 })));
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5 })));
     running_at(&scratch, &worker, job, item_id, &part_plan(), stage).await;
     checkout_of(&scratch, home.path(), &worker, false, false).await;
 
@@ -7574,8 +7578,14 @@ async fn a_blocked_report_at_any_stage_asks_the_supervisor_and_counts_nothing() 
     say_blocked(&ground, job, "The nodes cannot read pictures.").await;
     agency_jobs::job_review::reported(&ground, job, "The live check cannot pass.", None, true).await;
 
-    asked_as_blocked(&scratch, &peers, job, item_id, &["cannot read pictures", "The live check cannot pass."])
-      .await;
+    asked_as_blocked(
+      &scratch,
+      &peers,
+      job,
+      item_id,
+      &["cannot read pictures", "The live check cannot pass."],
+    )
+    .await;
     assert_eq!(stands(&scratch, job).await, json!({ "stage": stage, "waits": null, "step": null }));
     assert_eq!(stands_nodes(&scratch, job).await, nodes, "no edge is taken");
   }

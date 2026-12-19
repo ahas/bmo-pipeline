@@ -789,10 +789,7 @@ enum Ran {
   Fork { stages: Vec<String>, nodes: Progress },
   /// The verifier ruled on the change and no `pass` edge takes the work on: whether it passes, and what the job's
   /// checkouts hold that does not.
-  Verdict {
-    pass: bool,
-    found: Vec<String>,
-  },
+  Verdict { pass: bool, found: Vec<String> },
   /// The work is not whole, or the way on is not agency's to take: what was found, told with the report.
   Short(Vec<String>),
   /// The node behind the one that ended is a review node: the job stands at stage `next` of the plan `stages`, its
@@ -4926,7 +4923,9 @@ pub(crate) async fn put_blocked(
   if let Err(refusal) = asked(ground, &JOB_REVIEW.actor, id, standing, words, text, question).await {
     eprintln!("job {id}: its blocked work was not put to the supervisor: {}", refusal.error);
 
-    let said = Said::Blocked { why: why.to_owned() };
+    let said = Said::Blocked {
+      why: why.to_owned(),
+    };
 
     tell_check(&ground.db, ground.vars(), id, standing, heard, &said).await;
   }
