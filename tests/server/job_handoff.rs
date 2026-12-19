@@ -1489,3 +1489,172 @@ async fn a_part_whose_session_size_is_not_known_goes_on_in_it() {
 
   assert_eq!(sends.len(), 1, "{sends:?}");
 }
+
+const REFUSED_FOR_SIZE: &str = "prompt of 397005 tokens plus an output limit of 128000 tokens exceeds this server's \
+                                context of 524288 tokens";
+
+// The second part's send, where the sends listed in `failing` end as failed (`None` answers), given the session
+// the part before left, if any: the sends the backend saw, the job's end, the notes the item holds and the words
+// the job keeps.
+async fn second_part_refused(
+  id: i64,
+  said: Option<&str>,
+  left: bool,
+  failing: Vec<Option<&str>>,
+  answers: &[(&str, &str)],
+) -> (Vec<(String, Option<String>, String)>, Option<String>, Vec<Value>, Option<String>) {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = seeded_with(scratch.db(), home.path(), &vars).await;
+
+  parted_job(&scratch, home.path(), id, &["area", "area"], "worker-01", false).await;
+
+  let left = match left {
+    true => Some(left_on_the_road(&ground, "left-1").await),
+    false => None,
+  };
+
+  if let Some(words) = said {
+    let job = agency_jobs::job_words::named(scratch.db(), id).await.unwrap().unwrap();
+
+    agency_jobs::job_words::say(
+      scratch.db(),
+      &agency_server::peers::gate::NoGate,
+      &job,
+      words,
+      "owner",
+      None,
+    )
+    .await
+    .unwrap();
+  }
+
+  let sessions = StandIn::answering(answers);
+
+  sessions
+    .failing
+    .lock()
+    .unwrap()
+    .extend(failing.into_iter().map(|words| words.map(str::to_owned)));
+
+  let ended = launched(
+    &ground,
+    Some(sessions.clone()),
+    id,
+    Some(ReviewSend {
+      words: "Do part two now.".to_owned(),
+      resume: left,
+      fresh: false,
+    }),
+  )
+  .await
+  .unwrap()
+  .expect("the send's end");
+  let notes = peers.lock().unwrap().notes.get(&(id * 10)).cloned().unwrap_or_default();
+  let row = store::one(
+    scratch.db(),
+    r#"SELECT "owed_words", "review_session" FROM "jobs" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  (
+    sessions.sends(),
+    ended.1,
+    notes,
+    row.try_get::<Option<String>>("", "review_session").unwrap(),
+  )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_refused_for_the_size_of_its_session_asks_it_for_its_handoff_and_goes_on_in_a_new_session() {
+  let (sends, outcome, notes, _) = second_part_refused(
+    71,
+    None,
+    true,
+    vec![Some(REFUSED_FOR_SIZE)],
+    &[("Done: part one. Left: part two.", "left-1"), ("Part two is done.", "next-1")],
+  )
+  .await;
+
+  assert_eq!(sends.len(), 3, "{sends:?}");
+  assert_eq!((sends[0].1.as_deref(), sends[0].2.as_str()), (Some("left-1"), "Do part two now."));
+  assert_eq!(
+    (sends[1].1.as_deref(), sends[1].2.as_str()),
+    (Some("left-1"), JOB_HANDOFF.instruction.as_str()),
+    "the session the send was refused on is asked for its handoff"
+  );
+  assert_eq!(sends[2].1, None, "the send goes on in a new session");
+  assert!(sends[2].2.contains("Done: part one. Left: part two."), "{}", sends[2].2);
+  assert!(sends[2].2.contains("The investigation found the guard in area.rs."), "{}", sends[2].2);
+  assert!(sends[2].2.contains("Do part two now."), "{}", sends[2].2);
+  assert_eq!(sends[2].2.matches("Done: part one.").count(), 1, "no handoff stands on another");
+  assert_eq!(
+    notes.len(),
+    2,
+    "the job's own opening note, then the handoff the refused session wrote: {notes:?}"
+  );
+  assert_eq!(notes[1]["labels"]["source"], "session");
+  assert_ne!(outcome.as_deref(), Some("failed"), "the job answers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_refused_for_size_on_a_fresh_session_goes_on_in_a_new_one_opened_on_the_log_s_handoff() {
+  let (sends, outcome, notes, _) =
+    second_part_refused(72, None, false, vec![Some(REFUSED_FOR_SIZE)], &[("Part two is done.", "next-1")])
+      .await;
+
+  assert_eq!(sends.len(), 2, "{sends:?}");
+  assert_eq!((sends[0].1.as_deref(), sends[1].1.as_deref()), (None, None));
+  assert!(sends[1].2.contains(&JOB_HANDOFF.why.context_full), "{}", sends[1].2);
+  assert!(sends[1].2.contains("Do part two now."), "{}", sends[1].2);
+  assert_eq!(notes.len(), 2, "{notes:?}");
+  assert!(notes[1]["text"].as_str().unwrap().contains(&JOB_HANDOFF.why.context_full), "{notes:?}");
+  assert_ne!(outcome.as_deref(), Some("failed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_whose_new_sessions_are_all_refused_for_size_fails_after_the_most_the_policy_names() {
+  let refusals = vec![Some(REFUSED_FOR_SIZE); JOB_HANDOFF.full_sessions_most + 2];
+  let (sends, outcome, _, _) = second_part_refused(73, None, false, refusals, &[]).await;
+
+  assert_eq!(sends.len(), 1 + JOB_HANDOFF.full_sessions_most, "{sends:?}");
+  assert_eq!(outcome.as_deref(), Some("failed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_refused_for_a_malformed_request_still_fails_at_once() {
+  let (sends, outcome, notes, _) = second_part_refused(
+    74,
+    None,
+    true,
+    vec![Some("API Error: 400 the request is malformed")],
+    &[("Done: part one.", "left-1")],
+  )
+  .await;
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(outcome.as_deref(), Some("failed"));
+  assert_eq!(notes.len(), 1, "no handoff is asked for: {notes:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_kept_for_the_job_reaches_the_new_session_its_refused_send_was_followed_by() {
+  let (sends, outcome, _, _) = second_part_refused(
+    75,
+    Some("Also check the other branch."),
+    true,
+    vec![Some(REFUSED_FOR_SIZE)],
+    &[("Done: part one.", "left-1"), ("Part two is done.", "next-1")],
+  )
+  .await;
+
+  assert_eq!(sends.len(), 3, "{sends:?}");
+  assert!(sends[0].2.contains("Also check the other branch."), "{}", sends[0].2);
+  assert!(sends[2].2.contains("Also check the other branch."), "{}", sends[2].2);
+  assert_ne!(outcome.as_deref(), Some("failed"));
+}

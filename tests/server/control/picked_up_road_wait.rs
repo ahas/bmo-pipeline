@@ -160,6 +160,32 @@ async fn a_picked_up_send_the_gateway_had_no_table_for_waits_for_its_road() {
 }
 
 #[tokio::test]
+async fn a_picked_up_send_refused_for_the_size_of_its_session_keeps_its_job_running_and_blocks_no_road() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = ground_on(&scratch, home.path(), &closed_port().await);
+
+  running_job(&scratch).await;
+  job_send_ended(
+    &ground,
+    41,
+    SendEnd::failed(
+      "job-41",
+      "prompt of 397005 tokens plus an output limit of 128000 tokens exceeds this server's context of 524288 tokens",
+      None,
+    ),
+  )
+  .await;
+
+  let (state, outcome, words, closed) = read_job(&scratch).await;
+
+  assert_eq!((state.as_str(), outcome), ("running", None), "the job goes on rather than ending");
+  assert!(closed, "the send's run is closed in the ledger");
+  assert_eq!(words.as_deref(), Some(CARRIED), "the words of the send stay kept");
+  assert!(road::block_until(&ground, &registered_road()).await.is_none(), "the road answered");
+}
+
+#[tokio::test]
 async fn a_picked_up_send_whose_request_was_refused_still_ends_failed() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();

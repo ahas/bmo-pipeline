@@ -18,6 +18,9 @@ pub struct StandIn {
   pub sent: Mutex<Vec<Send>>,
   pub answers: Mutex<VecDeque<(String, String)>>,
   pub prefix: Mutex<Option<String>>,
+  /// The sends that end as failed with the words given, in order, each ahead of the answers: a send finding none
+  /// here, or none for it, answers as `answers` say.
+  pub failing: Mutex<VecDeque<Option<String>>>,
   /// A job whose stage is marked moved as the first send handed is going out, so the move lands on a send at work.
   pub moving: Mutex<Option<(sea_orm::DatabaseConnection, i64)>>,
   /// Where set, a send stands until `release` names the run it went out in, and answers with those words.
@@ -151,6 +154,10 @@ impl Sessions for StandIn {
 
     if moved {
       return Ok(SendEnd::of("job-run", Outcome::Reprepared));
+    }
+
+    if let Some(words) = self.failing.lock().unwrap().pop_front().flatten() {
+      return Ok(SendEnd::failed("job-run", words, None));
     }
 
     let (words, session) = self

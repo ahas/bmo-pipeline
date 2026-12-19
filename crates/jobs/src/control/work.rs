@@ -1952,7 +1952,9 @@ pub async fn job_send_ended(ground: &Ground, id: i64, end: agent_session::SendEn
   };
   noted_cause(ground, id, &end).await;
 
-  if waits_for_road(ground, id, ledger, &end).await {
+  if waits_for_road(ground, id, ledger, &end).await
+    || goes_on_in_new_session(ground, id, ledger, &end).await
+  {
     return;
   }
 
@@ -1986,13 +1988,57 @@ pub(crate) async fn branch_send_taken_up(
     )
   });
 
-  if let_go(&end) || unserved {
+  if let_go(&end) || unserved || road::context_refused(&end) {
     closed(ground, ledger, agency_server::run_sweep::CUT, None, send_spent(&end)).await;
 
     return Err(LET_GO.to_owned());
   }
 
   Ok(Some(ended_of(ground, ledger, end).await))
+}
+
+// A job's send picked up across agency's restart that the model refused for the size of its session ends no job:
+// its run is closed as failed, the words of the send stay kept and the job goes out again on the session it keeps,
+// which the carrying moves to a new one on a handoff where it is refused again. No road is blocked, since the road
+// answered. A job asked to stop or called off ends as its send did. Answers whether the job goes on.
+async fn goes_on_in_new_session(
+  ground: &Ground,
+  id: i64,
+  ledger: i64,
+  end: &agent_session::SendEnd,
+) -> bool {
+  if !road::context_refused(end)
+    || agency_server::queue::stops::job_stop_reason(&ground.db, id)
+      .await
+      .ok()
+      .flatten()
+      .is_some()
+    || called_off(ground, id).await
+  {
+    return false;
+  }
+
+  let carried = match kept_owed_words(&ground.db, id).await {
+    Some(words) => words,
+    None => match job(&ground.db, id).await {
+      Ok((_, prompt)) => prompt,
+      Err(_) => return false,
+    },
+  };
+  let line = "The model refused the job's send for the size of its session, so the job goes out again.";
+
+  noted_line(ground, id, line).await;
+  eprintln!("job {id}: {line}");
+  closed(ground, ledger, "failed", None, send_spent(end)).await;
+  keep_owed_words(&ground.db, id, Some(&carried)).await;
+
+  if let Some(sessions) = sessions::of_ground(ground) {
+    let continues = keeps_a_session(&ground.db, id).await;
+
+    tokio::spawn(go_again(sessions.ground(), Some(sessions), id, continues, Carrying::of(id)));
+  }
+
+  true
 }
 
 // A job's send picked up across agency's restart that ended on its road unable to serve now — the connection
@@ -5352,6 +5398,11 @@ struct OnSession<'a, S: Sessions> {
   // The tokens the session the send continues held when its last send ended, read for the first send of a part
   // only; none where it was not asked or no figure was kept (docs/job-review.md, 「Parts」).
   held: Option<i64>,
+  // The handoff of a session the model refused for its size, which every send of this carrying opens its new
+  // session on, ahead of the words it carries (docs/job-review.md, 「Parts」).
+  handed: Option<String>,
+  // The session the send last tried continued, kept for the handoff it is asked for where that send is refused.
+  went_on: Option<agency_server::job_listener::Resumed>,
   // The branch of the job's fork the send works, none for a send of the job's own line.
   branch: Option<&'a Branch>,
 }
@@ -5805,9 +5856,88 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
   }
 
   async fn carry(&mut self, taken: &Road, entry: &Entry, prompt: &str) -> Result<SendEnd, String> {
+    let id = self.member["id"].as_i64().unwrap_or_default();
+    let walked = self.walked.clone();
+    let mut sessions_opened = 0;
+    let mut end = self.carry_once(taken, entry, prompt).await;
+
+    // A send the model refused for the size of its session goes on in a new session opened on a handoff, the same
+    // road kept, a bounded number of times (docs/job-review.md, 「Parts」).
+    loop {
+      let Ok(refused) = &end else { return end };
+
+      if !road::context_refused(refused)
+        || sessions_opened >= JOB_HANDOFF.full_sessions_most
+        || send_off(self.ground, id, self.branch).await
+      {
+        return end;
+      }
+
+      sessions_opened += 1;
+      self.opened_after_refusal(id, prompt).await;
+      self.walked = walked.clone();
+      end = self.carry_once(taken, entry, prompt).await;
+    }
+  }
+}
+
+impl<S: Sessions + Send + Sync> OnSession<'_, S> {
+  // What a send does once its session was refused for its size: the session's handoff asked where the send
+  // continued one, else composed from the job's run log, noted on the item and in the job's log, and kept so the
+  // new session, and a restart before it goes out, opens on it.
+  async fn opened_after_refusal(&mut self, id: i64, prompt: &str) {
+    let ground = self.ground;
+    let handoff = match self.went_on.take() {
+      Some(left) => asked_handoff(ground, self.sessions.as_ref(), self.member, &left).await,
+      None => crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.context_full).await,
+    };
+    let line = "The model refused the send for the size of its session, so the job goes on in a new session \
+                opened on a handoff.";
+
+    self.noted(id, &handoff).await;
+    noted_line(ground, id, line).await;
+    eprintln!("job {id}: {line}");
+
+    self.resume = None;
+
+    if self.branch.is_none() {
+      let carried = self.carried.as_deref().unwrap_or(prompt);
+
+      if let Err(why) = run(
+        &ground.db,
+        r#"UPDATE "jobs" SET "review_session" = NULL WHERE "id" = $1"#,
+        vec![id.into()],
+      )
+      .await
+      {
+        eprintln!("job {id}: the session it leaves was not dropped: {why}");
+      }
+
+      keep_owed_words(&ground.db, id, Some(&crate::job_handoff::ahead(&handoff.text, carried))).await;
+    }
+
+    self.handed = Some(handoff.text);
+  }
+}
+
+impl<S: Sessions + Send + Sync> OnSession<'_, S> {
+  // One try of a send on the road taken, in the job's session where it can be continued and in a new one
+  // otherwise.
+  async fn carry_once(&mut self, taken: &Road, entry: &Entry, prompt: &str) -> Result<SendEnd, String> {
     let ground = self.ground;
     let member = self.member;
     let id = member["id"].as_i64().unwrap_or_default();
+    self.went_on = None;
+    // Where a session was refused for its size, the new one opens on its handoff ahead of the words the send
+    // carries, never behind another handoff.
+    let (prompt, carried) = match (&self.handed, &self.carried) {
+      (Some(handoff), Some(carried)) => {
+        (prompt.to_owned(), Some(crate::job_handoff::ahead(handoff, carried)))
+      }
+      (Some(handoff), None) => (crate::job_handoff::ahead(handoff, prompt), None),
+      (None, carried) => (prompt.to_owned(), carried.clone()),
+    };
+    let prompt = prompt.as_str();
     let mut parts = role_work_parts(
       ground,
       self.role,
@@ -5854,7 +5984,7 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     // A fresh session opens on the job's prompt, so it carries the checkout's bundle read now, under the title
     // and above the handoff (docs/worker-bench.md, 「Preamble」).
     let item = member["itemId"].as_i64().unwrap_or_default();
-    let fresh = match (&resume, &self.carried) {
+    let fresh = match (&resume, &carried) {
       (None, Some(carried)) => {
         Some(crate::control::preamble::bundled(ground, self.worker, item, carried).await)
       }
@@ -5863,13 +5993,13 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
     let prompt = fresh.as_deref().unwrap_or(prompt);
     // Where the session's record is gone the send opens a new one on what it carries, its run log standing for
     // the handoff the session can no longer write.
-    let gone = match (&resume, &self.carried) {
+    let gone = match (&resume, &carried) {
       (Some(_), Some(_)) => {
         Some(crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.record_gone).await)
       }
       _ => None,
     };
-    let instead = match (&gone, &self.carried) {
+    let instead = match (&gone, &carried) {
       (Some(handoff), Some(carried)) => {
         let opening = crate::job_handoff::ahead(&handoff.text, carried);
 
@@ -5877,6 +6007,7 @@ impl<S: Sessions + Send + Sync> Carrier for OnSession<'_, S> {
       }
       _ => None,
     };
+    self.went_on = resume.is_some().then(|| self.resume.clone()).flatten();
     let continued = Continued {
       session: resume.clone(),
       instead,
@@ -6166,8 +6297,9 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       }
     };
 
-    // A send whose road stopped answering goes out again on the next, which carries the kept words again.
-    if road::stopped_answering(&end, JOB_WORK_KEY).is_some() {
+    // A send whose road stopped answering, or whose session the model refused for its size, goes out again, which
+    // carries the kept words again.
+    if road::stopped_answering(&end, JOB_WORK_KEY).is_some() || road::context_refused(&end) {
       kept.left(&ground.db).await;
     } else {
       kept.taken(&ground.db, id, &parts.name).await;
@@ -6534,6 +6666,8 @@ pub async fn launched<S: Sessions + Send + Sync>(
     chosen: None,
     leaves,
     held,
+    handed: None,
+    went_on: None,
     branch: None,
   };
 
@@ -6651,6 +6785,8 @@ pub(crate) async fn launched_branch<S: Sessions + Send + Sync>(
     chosen: None,
     leaves: false,
     held: None,
+    handed: None,
+    went_on: None,
     branch: Some(branch),
   };
 
