@@ -4687,6 +4687,58 @@ async fn a_job_taken_up_at_the_implementation_is_asked_for_no_parts() {
   assert!(!opening.contains(review.done_ask.trim()), "no supervisor reads its report: {opening}");
 }
 
+// A job resumed from one that stopped at the rework of a failed verification keeps the verification's loops, so its
+// send is handed no part either: the word with no number is kept and a number is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_resumed_at_the_rework_of_a_failed_verification_names_no_part() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(164, item(164, "leased", json!({ "roomId": -5 })));
+  parted_at(&scratch, "worker-pt14", 164, 164, 3).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'stopped', "review_nodes" = $2 WHERE "id" = $1"#,
+      vec![
+        164.into(),
+        dev_nodes(("done", 1, 0), ("running", 2, 0), ("failed", 1, 1)).to_string().into(),
+      ],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent", "resumed_from")
+         VALUES (165, 164, 0, 'harness', 165, 'worker-pt14', 'starting', $1, '# Mend the guard', 'worker-01', 164)"#,
+      vec![now_ms().into()],
+    )
+    .await;
+
+  agency_jobs::job_review::opened(&ground, 165)
+    .await
+    .expect("the review opens on the rework");
+
+  assert_eq!(stands(&scratch, 165).await["stage"], json!(3));
+
+  let refused = agency_jobs::job_review::say_done(
+    &ground,
+    165,
+    None,
+    Vec::new(),
+    Vec::new(),
+    Vec::new(),
+    None,
+    Some(2),
+  )
+  .await
+  .expect_err("a resumed rework names no part");
+
+  assert_eq!(refused.code.as_deref(), Some("no-part"), "{}", refused.error);
+
+  said_done(&ground, 165, &[]).await;
+}
+
 // Where the send did not say the step is done the orderer is told at once, with what was found, and the report keeps
 // the worker's own words; a report ending on the old run-on mark says nothing of it.
 #[tokio::test]
@@ -7058,6 +7110,7 @@ async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
 
   peers.lock().unwrap().items.insert(160, item(160, "leased", json!({ "roomId": -5 })));
   parted_at(&scratch, "worker-pt10", 160, 160, 2).await;
@@ -7096,6 +7149,15 @@ async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
     stands(&scratch, 160).await["stage"],
     json!(2),
     "the work stays at the part and does not go on to the next"
+  );
+
+  let stood = read(port, 160).await;
+
+  assert_eq!(stood["state"], json!("reviewing"), "{stood}");
+  assert_eq!(
+    stood["review"]["check"],
+    json!("promises"),
+    "the report is owed its examination: {stood}"
   );
   assert!(
     last_entry(&peers, 160).contains(&policy::job_review::JOB_REVIEW.run_on_unsaid),
