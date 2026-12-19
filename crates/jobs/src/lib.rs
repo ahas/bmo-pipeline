@@ -29,6 +29,7 @@ pub mod pipeline_store;
 pub mod seats;
 pub mod sessions;
 pub mod words;
+pub mod work_check_store;
 
 pub mod control {
   pub mod borrowings;
@@ -46,6 +47,7 @@ pub mod control {
   pub mod support_growth;
   pub mod words;
   pub mod work;
+  pub mod work_checks;
   pub mod work_done;
 }
 

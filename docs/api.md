@@ -43,6 +43,26 @@ the release that take-up makes is not waited on, since the routes are served aft
 where their environment names it, as
 `bmo-testbed cargo test --config 'env.AGENCY_JOB_SLOTS="http"' -p bmo-pipeline --test main` does.
 
+## Work checks
+
+The checks run when a coder says the work is done (agency's docs/job-review.md, 「The worker's word that the work is
+done」). A check is a row the policy seeds once by its name and the owner then rewrites or removes; one that was
+removed is not given back. A command runs on the platform's machine, so the routes write only for a platform
+administrator: a service's call carrying an `Owner-Key` that the account service's relations answer `admin` on the
+platform, else 403 `forbidden`. Reading is judged as the pipeline's other routes are.
+
+| Route | Does | Refused |
+| --- | --- | --- |
+| `GET /work-checks` | `{checks}`: every check by name, with `name`, `label`, `command`, `words`, `repositories`, `once`, `enabled`, `timeoutSeconds` and `updatedAt`. | |
+| `POST /work-checks` | A whole check: answered 201 with it. | 400 on a value out of bounds; 403 `forbidden`; 409 `work-check-exists`. |
+| `PUT /work-checks/{name}` | A check's content without its name, written over the whole of it. | 400; 403 `forbidden`; 404 `no-work-check`. |
+| `DELETE /work-checks/{name}` | The check stops standing; answered 204. | 403 `forbidden`; 404 `no-work-check`. |
+
+A refusal 400 names the field. The name matches the policy's `name_pattern` and stays as it was made. The label, the
+command and the words are not empty and within the policy's `label_most`, `command_most` and `words_most`;
+`timeoutSeconds` is from 1 to `timeout_most`; each of `repositories` is a repository the store holds, written by the
+name it has now, and none is every repository.
+
 ## Pipelines
 
 A job runs on a pipeline: a graph of nodes and the edges between them. The store keeps every pipeline by name and

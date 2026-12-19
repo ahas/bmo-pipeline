@@ -21,6 +21,7 @@ dependencies = [
  "harness-machine",
  "herdr",
  "policy",
+ "regex",
  "reqwest",
  "sea-orm",
  "serde",
