@@ -431,6 +431,13 @@ async fn told(
 
       let orderer = question_orderer(service, vars, data).await?;
 
+      // A blocked job's question waits quietly: only the supervisor answers it, and it is told of on its own span.
+      if data["supervisorOnly"].as_bool() == Some(true)
+        && crate::job_review::blocked_due(db, vars, question, &orderer).await?
+      {
+        return Ok(());
+      }
+
       crate::job_review::question_due(db, vars, question).await?;
       outbox::owe(db, vars, Notice::instruction(job_notices::question_due(data, &orderer), Keep::Once))
         .await?;
@@ -480,7 +487,13 @@ async fn told(
         }
       }
 
-      crate::job_review::ruled(db, vars, data).await;
+      let ground = front.ground().clone();
+      let sessions = crate::sessions::of_front(front);
+
+      if !crate::job_review::answered_blocked(ground, sessions, data).await {
+        crate::job_review::ruled(db, vars, data).await;
+      }
+
       outbox::let_go(db, vars, &format!("{QUESTION_OWED}{question}")).await?;
       println!("queue: question #{question} answered, its instruction let go");
 

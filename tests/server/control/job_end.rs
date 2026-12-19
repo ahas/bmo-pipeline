@@ -356,6 +356,28 @@ async fn a_stopped_job_takes_back_the_permission_it_never_used_before_its_lease_
   );
 }
 
+// A question the job's review still waited on is taken back as the job ends.
+#[tokio::test]
+async fn an_ended_job_withdraws_the_question_it_waited_on() {
+  let scratch = Scratch::new().await;
+  let (address, heard) = served().await;
+  let mut stopped = member(None, Some("stopped"));
+
+  stopped["state"] = json!("stopped");
+  stopped["review"] = json!({ "question": 7 });
+
+  delivered_with(scratch.db(), &peers(&address), &NoBrain, &stopped).await;
+
+  let heard = heard.lock().unwrap();
+  let change = heard
+    .calls
+    .iter()
+    .find(|call| call.method == Method::PATCH && call.path == "/questions/7")
+    .expect("the question is changed");
+
+  assert_eq!(change.body, json!({ "state": "withdrawn" }));
+}
+
 #[tokio::test]
 async fn an_ended_job_takes_back_its_permission_and_keeps_its_lease() {
   let scratch = Scratch::new().await;

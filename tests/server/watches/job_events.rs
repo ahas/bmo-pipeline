@@ -1020,6 +1020,52 @@ async fn a_question_past_its_due_time_taken_again_owes_its_parked_job_s_notice_a
   );
 }
 
+// A blocked job's question past its due time tells nobody: the job gives its checkout up, and its question is told
+// of again only once it has stood a whole retell span since it was asked or last told of.
+#[tokio::test]
+async fn a_blocked_question_past_its_due_time_is_told_again_only_once_a_span() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let span = policy::job_review::JOB_REVIEW.blocked_retell_seconds * 1000;
+
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+           "started_at", "prompt", "review_check", "review_question", "review_since")
+         VALUES (5, 95, 1, 'runner', 1, 'w1', 'reviewing', 1000, 'the work', 'promises', 31, $1)"#,
+      vec![agency_server::now_ms().into()],
+    )
+    .await;
+  settings::set(db, CURSOR_KEY, "70").await.unwrap();
+
+  let due = |id| event(id, "question.due", json!({ "id": 31, "itemId": 95, "supervisorOnly": true }));
+  let told = || {
+    let held = peers.lock().unwrap();
+
+    held.instructed().iter().map(|told| told["kind"].clone()).collect::<Vec<_>>()
+  };
+
+  peers.lock().unwrap().events = vec![due(71), due(72)];
+  pass(db, &vars).await.unwrap();
+
+  assert_eq!(told(), Vec::<Value>::new(), "inside the span nobody is told");
+
+  let parked = r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 5 AND "review_parked""#;
+
+  assert_eq!(scratch.count(parked, vec![]).await, 1);
+
+  let asked = agency_server::now_ms() - span - 1000;
+
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_since" = $1 WHERE "id" = 5"#, vec![asked.into()])
+    .await;
+  peers.lock().unwrap().events = vec![due(73), due(74)];
+  pass(db, &vars).await.unwrap();
+
+  assert_eq!(told(), [json!("question-awaits-answer:31")], "past the span it is told once");
+}
+
 #[tokio::test]
 async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_and_reaches_its_send() {
   use agency_server::door::aside;

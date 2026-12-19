@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use store::{all, one, run};
 
 use crate::job_branches;
+use crate::watches::job_events::QUESTION_OWED;
 use crate::watches::{closes, deploy_flush};
 use crate::work_checks;
 use agency_server::job_facts::{CLOSE, kept};
@@ -34,7 +35,7 @@ use agency_server::outbox::instruction;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::places::Ground;
 use agency_server::queue::holds::JOB_HOLDER;
-use agency_server::queue::orderer::JobService;
+use agency_server::queue::orderer::{JobService, Orderer};
 use agency_server::road::Road;
 use agency_server::run_ledger::Spent;
 
@@ -431,7 +432,9 @@ async fn orderer_said(ground: &Ground, id: i64, item: i64, after: Option<i64>) -
     .as_array()
     .into_iter()
     .flatten()
-    .filter(|entry| matches!(entry["kind"].as_str(), Some("rejection" | "correction")))
+    .filter(|entry| {
+      matches!(entry["kind"].as_str(), Some("rejection" | "correction")) || answers_blocked(entry)
+    })
     .filter(|entry| entry["actorName"].as_str().is_some_and(|actor| actor != JOB_REVIEW.actor))
     .filter_map(|entry| {
       let words = entry["body"].as_str().map(str::trim).filter(|body| !body.is_empty())?;
@@ -531,6 +534,11 @@ async fn unmended_sendings(ground: &Ground, id: i64, item: i64) -> Result<String
   })
 }
 
+// Whether an entry of the review's record is the supervisor's answer to a blocked job's question.
+fn answers_blocked(entry: &Value) -> bool {
+  entry["kind"] == "ruling" && entry["labels"].get("blocked").is_some()
+}
+
 // One entry of the review's record, in the words it first went out on where it sent the work back; nothing where the
 // entry is no sending back: not a rejection, nor a correction that only rewrote the report.
 fn sent_back_words(entry: &Value) -> Option<String> {
@@ -547,6 +555,9 @@ fn sent_back_words(entry: &Value) -> Option<String> {
     }),
     // The verifier's sending back, whose body is already the whole instruction the work was handed on.
     "rejection" => Some(body.to_owned()),
+    "ruling" if answers_blocked(entry) => {
+      Some(fill_marks(&JOB_REVIEW.blocked_answered, &[("words", body)]))
+    }
     _ => None,
   }
 }
@@ -4646,7 +4657,7 @@ async fn carried_out<S: agent_session::Sessions + 'static>(
     r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3, "rejections" = $4,
          "review_waits" = $5, "review_step" = $6,
          "review_check" = CASE WHEN $6 = 'question' THEN "review_check" END, "owed_words" = $7,
-         "review_nodes" = $9
+         "review_nodes" = $9, "review_question" = NULL
        WHERE "id" = $8"#,
     vec![
       serde_json::to_string(&standing.stages).unwrap_or_default().into(),
@@ -5072,26 +5083,7 @@ pub async fn question_due(
     return Ok(());
   };
 
-  if !standing.parked {
-    if let Err(why) = run(
-      db,
-      r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1 WHERE "id" = $2 AND "state" IN ('held', 'running')"#,
-      vec![agency_server::now_ms().into(), standing.assignment.into()],
-    )
-    .await
-    {
-      eprintln!("job {id}: its checkout was not given up: {}", why.detail);
-      return Ok(());
-    }
-
-    let _ = run(db, r#"UPDATE "jobs" SET "review_parked" = true WHERE "id" = $1"#, vec![id.into()]).await;
-    println!(
-      "job {id}: gave its checkout {} up while the owner's question #{question} waits",
-      standing.worker
-    );
-  }
-
-  if Receiver::of(vars).is_none() {
+  if !parked_on(db, id, &standing, question).await || Receiver::of(vars).is_none() {
     return Ok(());
   }
 
@@ -5118,6 +5110,166 @@ pub async fn question_due(
     .map_err(|why| format!("job {id}: its checkout given up was not owed: {why}"))
 }
 
+// The checkout and seat of the job `id` given up while `question` waits. False where they could not be.
+async fn parked_on(db: &DatabaseConnection, id: i64, standing: &Standing, question: i64) -> bool {
+  if standing.parked {
+    return true;
+  }
+
+  if let Err(why) = run(
+    db,
+    r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1 WHERE "id" = $2 AND "state" IN ('held', 'running')"#,
+    vec![agency_server::now_ms().into(), standing.assignment.into()],
+  )
+  .await
+  {
+    eprintln!("job {id}: its checkout was not given up: {}", why.detail);
+    return false;
+  }
+
+  let _ = run(db, r#"UPDATE "jobs" SET "review_parked" = true WHERE "id" = $1"#, vec![id.into()]).await;
+  println!(
+    "job {id}: gave its checkout {} up while its question #{question} waits",
+    standing.worker
+  );
+
+  true
+}
+
+/// A blocked job's question past its due time (docs/job-review.md, 「The owner's word」): the job gives its checkout
+/// up and nobody is told, until the question has stood a whole retell span since it was asked or last told of, when
+/// its own notice is told again. When it was last told of is that notice's mark. False where no job waits on the
+/// question.
+pub async fn blocked_due(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  question: i64,
+  orderer: &Orderer,
+) -> Result<bool, String> {
+  let Some(id) = waiting_on(db, question).await else {
+    return Ok(false);
+  };
+  let Ok(standing) = standing(db, id).await else {
+    return Ok(true);
+  };
+
+  parked_on(db, id, &standing, question).await;
+
+  let since = one(db, r#"SELECT "review_since" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map_err(|why| why.detail)?
+    .and_then(|row| row.try_get::<Option<i64>>("", "review_since").ok().flatten());
+  let Some(since) = since else {
+    return Ok(true);
+  };
+  let key = format!("{QUESTION_OWED}{question}");
+  let told = outbox::owed(db, &key)
+    .await?
+    .remove("")
+    .and_then(|owed| owed.mark.parse::<i64>().ok())
+    .unwrap_or(since);
+  let now = agency_server::now_ms();
+
+  if now - told < JOB_REVIEW.blocked_retell_seconds * 1000 {
+    return Ok(true);
+  }
+
+  let order = fill_marks(
+    &JOB_REVIEW.blocked_waiting,
+    &[
+      ("item", &standing.item.to_string()),
+      ("job", &id.to_string()),
+      ("question", &question.to_string()),
+      ("minutes", &((now - since) / 60_000).to_string()),
+    ],
+  );
+  let body = instruction(
+    "question-awaits-answer",
+    question,
+    orderer,
+    format!("The job of Job#{} still waits on question #{question}", standing.item),
+    order,
+  );
+
+  outbox::owe(db, vars, Notice::instruction(body, Keep::Kept).marked(now.to_string()))
+    .await
+    .map_err(|why| format!("job {id}: its blocked question was not owed again: {why}"))?;
+  println!("job {id}: its blocked question #{question} told again");
+
+  Ok(true)
+}
+
+/// The supervisor's answer to a blocked job's question sent on to the job itself, in the session it stands in, with
+/// nothing counted as sent back (docs/job-review.md, 「The owner's word」). False where the answer is not one to
+/// send on, so it is the orderer's to take.
+pub async fn answered_blocked<S: agent_session::Sessions + 'static>(
+  ground: Arc<Ground>,
+  sessions: Option<Arc<S>>,
+  reply: &Value,
+) -> bool {
+  let Some(question) = reply["questionId"].as_i64() else {
+    return false;
+  };
+  let words = answer_of(reply);
+
+  if words.is_empty() || reply["choice"].as_str() == Some(JOB_REVIEW.take_it.as_str()) {
+    return false;
+  }
+
+  let Some(id) = waiting_on(&ground.db, question).await else {
+    return false;
+  };
+  let blocked = one(&ground.db, r#"SELECT "review_told" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .ok()
+    .flatten()
+    .and_then(|row| row.try_get::<Option<String>>("", "review_told").ok().flatten())
+    .and_then(|told| serde_json::from_str::<Told>(&told).ok())
+    .is_some_and(|told| matches!(told.said, Said::Blocked { .. }));
+  let Ok(mut standing) = standing(&ground.db, id).await else {
+    return false;
+  };
+
+  if !blocked {
+    return false;
+  }
+
+  let told = standing.clone();
+
+  standing.round += 1;
+  standing.check = None;
+  let asked = fill_marks(&JOB_REVIEW.blocked_answered, &[("words", &words)]);
+  let asked = rework_asked(&standing, standing.stage, asked);
+
+  if let Err(why) = carried_out(ground.clone(), sessions, id, &standing, WORK, asked).await {
+    eprintln!("job {id}: the answer to its blocked question was not sent on: {}", why.error);
+    return false;
+  }
+
+  let actor = reply["actorName"].as_str().unwrap_or("owner");
+  let labels = json!({ "question": question.to_string(), "blocked": "answer" });
+
+  entry(ground.vars(), id, &told, "ruling", &words, actor, labels).await;
+  moves::moved(&ground.db, id, moves::RULED, "owner", told.stage, told.round).await;
+
+  if let Ok((member, _)) = job(&ground.db, id).await {
+    publish(&ground, "job.changed", member);
+  }
+
+  true
+}
+
+// What a settling reply answered: its choice and its words.
+fn answer_of(reply: &Value) -> String {
+  [reply["choice"].as_str(), reply["text"].as_str()]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|said| !said.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
 /// The owner's settling answer to a job's question (docs/job-review.md, 「The owner's word」): written as the
 /// round's ruling, and told to the orderer as the check due, with the owner's words.
 pub async fn ruled(db: &DatabaseConnection, vars: &BTreeMap<String, String>, reply: &Value) {
@@ -5130,13 +5282,7 @@ pub async fn ruled(db: &DatabaseConnection, vars: &BTreeMap<String, String>, rep
   let Ok(mut standing) = standing(db, id).await else {
     return;
   };
-  let words = [reply["choice"].as_str(), reply["text"].as_str()]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .filter(|said| !said.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n\n");
+  let words = answer_of(reply);
   let actor = reply["actorName"].as_str().unwrap_or("owner");
 
   if let Err(why) = run(

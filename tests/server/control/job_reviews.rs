@@ -31,6 +31,7 @@ use agency_server::outbox::{owed, restarted, send_due};
 use agency_server::places::Ground;
 use agency_server::queue::settings;
 use harness_providers::Machine;
+use policy::job_review::JOB_REVIEW;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -1140,6 +1141,34 @@ async fn a_resumed_implementation_is_handed_the_supervisor_s_rejection_in_its_ow
     "the supervisor's rejection is told in its own words: {opening}"
   );
   assert!(opening.contains("Name the commit the guard test stands in."), "{opening}");
+}
+
+// A job resumed after its supervisor answered a blocked question is handed that answer in the words it went out on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_implementation_is_handed_the_answer_to_its_blocked_question() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 109, 110, 134, 2).await;
+  push_review(
+    &peers,
+    134,
+    109,
+    "ruling",
+    2,
+    "bmo",
+    json!({ "blocked": "answer" }),
+    "Use the spare key.",
+  );
+
+  let opening = agency_jobs::job_review::opened(&ground, 110)
+    .await
+    .expect("the review opens on the implementation");
+  let answered = JOB_REVIEW.blocked_answered.replace("{words}", "Use the spare key.");
+
+  assert!(opening.contains(&answered), "{opening}");
 }
 
 // The stage the verifier rules on reads the record to judge, not to mend: resumed, it is handed no unmended
@@ -5674,6 +5703,7 @@ fn no_text_of_the_review_repeats_the_head_it_opens_with() {
     // The lines told to an orderer name their item as their own first word: no head stands before them.
     "review_order",
     "parked_order",
+    "blocked_waiting",
   ];
 
   assert!(texts.len() > 40, "the policy's texts were read: {}", texts.len());
@@ -7555,6 +7585,101 @@ async fn a_job_keeping_only_its_stage_number_goes_on_from_the_node_of_that_stage
   );
 }
 
+// The supervisor's answer to a blocked job's question goes to the job itself, a choice with words or words alone,
+// with nothing counted as sent back; a job that gave its checkout up while it waited takes it again
+// (docs/job-review.md, 「The owner's word」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_to_a_blocked_question_sends_the_work_on_and_counts_nothing() {
+  for (job, item_id, reply) in [
+    (
+      90,
+      190,
+      json!({ "questionId": 1, "choice": JOB_REVIEW.blocked_go_on, "text": "Use the spare key." }),
+    ),
+    (91, 191, json!({ "questionId": 1, "text": "Use the spare key." })),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, peers, vars) = ground_on_peers(&scratch, home.path()).await;
+    let worker = format!("worker-{job}");
+
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5 })));
+    running_at(&scratch, &worker, job, item_id, &part_plan(), 3).await;
+    checkout_of(&scratch, home.path(), &worker, false, false).await;
+    say_blocked(&ground, job, "A key is missing.").await;
+    agency_jobs::job_review::reported(&ground, job, "Nothing runs without it.", None, true).await;
+
+    let orderer = Default::default();
+
+    assert!(agency_jobs::job_review::blocked_due(scratch.db(), &vars, 1, &orderer).await.unwrap());
+
+    let parked = r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "review_parked""#;
+
+    assert_eq!(scratch.count(parked, vec![job.into()]).await, 1);
+    assert!(agency_jobs::job_review::answered_blocked(ground.clone(), None::<Arc<StandIn>>, &reply).await);
+
+    let owed = owed_send(&scratch, job).await;
+    let words = owed[1].as_str().unwrap_or_default();
+
+    assert_eq!(owed[0], json!("work"), "{owed}");
+    assert!(words.contains("Use the spare key."), "{words}");
+
+    let counted = r#"SELECT "rejections" FROM "jobs" WHERE "id" = $1 AND "review_question" IS NULL"#;
+
+    assert_eq!(scratch.count(counted, vec![job.into()]).await, 0);
+    let nodes: Value = serde_json::from_str(&stands_nodes(&scratch, job).await.unwrap()).unwrap();
+    let nodes = nodes["nodes"].as_object().unwrap();
+
+    assert!(nodes.values().all(|node| node["loops"] == 0), "no edge is taken: {nodes:?}");
+
+    {
+      let held = peers.lock().unwrap();
+      let entries = &held.reviews[&item_id];
+
+      assert!(entries.iter().all(|entry| entry["kind"] != "rejection"), "{entries:?}");
+      assert!(
+        entries
+          .iter()
+          .any(|entry| entry["kind"] == "ruling" && entry["labels"]["blocked"] == "answer"),
+        "{entries:?}"
+      );
+    }
+
+    for _ in 0..600 {
+      if scratch.count(parked, vec![job.into()]).await == 0 {
+        break;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(scratch.count(parked, vec![job.into()]).await, 0, "the checkout is taken again");
+  }
+}
+
+// An answer that takes the work as it stands is not sent on: it is the orderer's to take as any ruling is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_taking_the_work_as_it_stands_is_not_sent_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(192, item(192, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-92", 92, 192, &part_plan(), 3).await;
+  checkout_of(&scratch, home.path(), "worker-92", false, false).await;
+  say_blocked(&ground, 92, "A key is missing.").await;
+  agency_jobs::job_review::reported(&ground, 92, "Nothing runs without it.", None, true).await;
+
+  let reply = json!({ "questionId": 1, "choice": JOB_REVIEW.take_it });
+
+  assert!(!agency_jobs::job_review::answered_blocked(ground.clone(), None::<Arc<StandIn>>, &reply).await);
+  assert_eq!(owed_send(&scratch, 92).await[0], Value::Null, "no send goes out");
+}
+
 // A send at any stage that says its work is blocked is asked of the supervisor at once, whoever examines: the work
 // stays at its stage with nothing sent back and no edge of the plan taken (docs/job-review.md, 「Stages」).
 #[tokio::test(flavor = "multi_thread")]
@@ -7920,10 +8045,13 @@ async fn the_verification_is_handed_what_the_supervisor_said_since_the_plan() {
       (1, "rejection", "bmo", "Borrow the chat repository and move the pin here."),
       (2, "rejection", "agency", "The verifier checked the change and it does not pass."),
       (3, "correction", "bmo", "Keep the old pin in the compatible list."),
+      (4, "ruling", "bmo", "Drop the second client."),
     ] {
+      let labels = if kind == "ruling" { json!({ "blocked": "answer" }) } else { json!({}) };
+
       entries.push(json!({
         "id": at, "itemId": 138, "kind": kind, "body": text, "actorName": actor,
-        "ref": "job:98", "stage": 2, "round": at, "labels": {},
+        "ref": "job:98", "stage": 2, "round": at, "labels": labels,
       }));
     }
   }
@@ -7944,6 +8072,7 @@ async fn the_verification_is_handed_what_the_supervisor_said_since_the_plan() {
   assert!(words.contains("Leave the chat repository alone."), "the plan: {words}");
   assert!(said.contains("1. Borrow the chat repository and move the pin here."), "{words}");
   assert!(said.contains("2. Keep the old pin in the compatible list."), "{words}");
+  assert!(said.contains("3. Drop the second client."), "{words}");
   assert!(
     !said.contains("The verifier checked the change"),
     "agency's own sending back is no word of the supervisor's: {words}"

@@ -91,6 +91,7 @@ pub async fn delivered_with(
     return;
   }
 
+  question_withdrawn(db, vars, member).await;
   item_told_why(vars, member).await;
   if let Some(item) = member["itemId"].as_i64().filter(|item| *item > 0) {
     permission_withdrawn(vars, id_of(member), item, "with its end").await;
@@ -101,6 +102,29 @@ pub async fn delivered_with(
   }
 
   tell_room(db, vars, brain, member).await;
+}
+
+// The question a job's review still waited on as the job ended taken back, with its notice.
+async fn question_withdrawn(db: &DatabaseConnection, vars: &BTreeMap<String, String>, member: &Value) {
+  let Some(question) = member["review"]["question"].as_i64() else {
+    return;
+  };
+  let Some(service) = agency_server::queue::orderer::JobService::of(vars) else {
+    eprintln!(
+      "job {}: its question #{question} was not withdrawn: no job service is named",
+      id_of(member)
+    );
+
+    return;
+  };
+
+  service.withdraw(question).await;
+
+  let key = format!("{}{question}", crate::watches::job_events::QUESTION_OWED);
+
+  if let Err(why) = agency_server::outbox::let_go(db, vars, &key).await {
+    eprintln!("job {}: its question #{question}'s notice was not let go: {why}", id_of(member));
+  }
 }
 
 /// The item told why it waits, as its job's end is delivered: the reason kept under the label at this moment,
