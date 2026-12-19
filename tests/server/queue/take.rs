@@ -16,6 +16,7 @@ use agency_jobs::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL};
 use agency_server::queue::GLOBAL_PLACE;
 use agency_server::queue::orderer::JobService;
 use agency_server::role_agents::RoleAgent;
+use agency_server::run_pickup::{InFlight, keep};
 use agency_server::watches::machine::{LaunchHeld, tell_launch_held};
 use agency_server::{now_ms, outbox};
 use axum::extract::{Request, State};
@@ -3007,6 +3008,7 @@ fn a_stage_wait(job: i64, item: i64, key: &str) -> agency_jobs::queue::stage_wai
     waiting_for: None,
     asked: None,
     refused_at: None,
+    busy: None,
   }
 }
 
@@ -3728,4 +3730,109 @@ async fn seat_promised_to_a_waiting_job(kind: &str) {
     1,
     "{kind}: the seat of the job that waits is promised to no stage"
   );
+}
+
+// A record kept before the busy agent was written reads, and forgetting a job's busy waits leaves those for a seat
+// to be named.
+#[tokio::test]
+async fn forgetting_a_job_s_busy_waits_leaves_its_waits_for_a_seat() {
+  use agency_jobs::queue::stage_waits;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let mut old = serde_json::to_value(a_stage_wait(71, 41, "review")).unwrap();
+
+  old.as_object_mut().unwrap().remove("busy");
+  agency_server::queue::settings::set(db, &format!("{}71:review", stage_waits::PREFIX), &old.to_string())
+    .await
+    .unwrap();
+
+  let mut busy = a_stage_wait(71, 41, "implementation");
+
+  busy.busy = Some("coder-b".to_owned());
+  stage_waits::write(db, &busy).await.unwrap();
+  stage_waits::forget_busy(db, 71).await.unwrap();
+
+  let left: Vec<String> = stage_waits::every(db).await.unwrap().into_iter().map(|wait| wait.key).collect();
+
+  assert_eq!(left, ["review"]);
+}
+
+// A stage still in a busy agent's line is asked about with that agent named, and `start` moves it as a stage under
+// way is moved: the job carrying it is marked moved.
+#[tokio::test]
+async fn a_start_answer_moves_a_stage_waiting_for_a_busy_agent() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 73, 43, json!({ "implementation": { "agent": "coder-b" } })).await;
+  peers.set(
+    43,
+    json!({ "id": 43, "state": "leased", "title": "stage job", "labels": {}, "roomId": 9 }),
+  );
+  scratch.run(r#"UPDATE "jobs" SET "run_name" = 'job-73' WHERE "id" = 73"#, vec![]).await;
+  keep(
+    db,
+    &InFlight {
+      session: "worker-73@worker".into(),
+      run: "job-73".into(),
+      key: None,
+      agent: "worker-73".into(),
+      chat_id: None,
+      ledger: None,
+      job: Some(73),
+      seat: None,
+      started_at: now_ms(),
+    },
+  )
+  .await;
+
+  let mut wait = a_stage_wait(73, 43, "implementation");
+
+  wait.busy = Some("coder-b".to_owned());
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  let read = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let ground = crate::support::grounds::ground_with(db.clone(), house.path(), &vars);
+  let front =
+    Arc::new(agency_server::control::Front::new("test-front".to_owned(), Arc::new(ground)).unwrap());
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked");
+
+  let asked = peers.bodies("POST /questions");
+  let text = asked[0]["text"].as_str().unwrap_or_default();
+
+  assert!(
+    text.contains("coder-b") && !text.contains('{'),
+    "the question names the busy agent: {text}"
+  );
+
+  let question = agency_jobs::queue::stage_waits::read(db, 73, "implementation")
+    .await
+    .unwrap()
+    .and_then(|wait| wait.question)
+    .expect("the wait keeps its question");
+  let service = JobService::of(&vars).expect("a job service");
+
+  assert!(take::answered(db, &vars, &front, &service, question, START, None).await.unwrap());
+
+  let ask = take::by_question(db, question).await.unwrap().unwrap();
+
+  assert_eq!(ask.outcome.as_deref(), Some("seated"), "{ask:?}");
+
+  let seats = scratch
+    .count(
+      r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 73
+           AND "stage_seats"::jsonb #>> '{stages,implementation,agent}' = 'coder-a'"#,
+      vec![],
+    )
+    .await;
+
+  assert_eq!(seats, 1, "the stage's seat is the one that asked");
+  assert!(agency_server::queue::stops::job_move_reason(db, 73).await.unwrap().is_some());
+  assert!(agency_jobs::queue::stage_waits::read(db, 73, "implementation").await.unwrap().is_none());
 }

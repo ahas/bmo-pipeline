@@ -185,7 +185,7 @@ pub(crate) async fn seat_moved(
   })
 }
 
-async fn moved(
+pub(crate) async fn moved(
   ground: &Ground,
   stops: &RunStops,
   id: i64,

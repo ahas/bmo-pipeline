@@ -24,6 +24,7 @@ use agency_server::job_run::claude::failure::{Failure as ClaudeFailure, of_unans
 use agency_server::job_run::claude::renewal::Renewing;
 use agency_server::job_run::claude::send::{Beside, JobMoves, Settled, ended};
 use agency_server::job_run::claude::walk::{Attempt, PassedOver, Walking, on_accounts};
+use agency_server::now_ms;
 use agency_server::order::Entry;
 use agency_server::places::Ground;
 use agency_server::queue::routes::{clear_block_by_id, kept_blocks};
@@ -1020,6 +1021,113 @@ async fn a_job_waiting_in_its_agent_s_line_leaves_it_marked_moved_when_the_agent
     0,
     "its ask is given back"
   );
+}
+
+// A job in its agent's line while another job keeps the agent names that job, and once it has waited past the
+// policy's span its stage is offered to a free seat and told once; its own agent freeing first still takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_waiting_long_for_a_busy_agent_offers_its_stage_and_still_takes_the_agent_that_frees() {
+  use agency_jobs::queue::stage_waits;
+  use agency_server::order_run::dispatch;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = standing(&scratch, home.path()).await;
+  let agent = job_column(&scratch, "item_agent").await.expect("job 7 names its agent");
+  let path = home.path().join("helper").to_string_lossy().into_owned();
+  let owner = crate::support::grounds::SEED_OWNER.to_string();
+  let asked = dispatch::Asked {
+    request_key: "job-7-1-1".to_owned(),
+    owner: format!("{}7", dispatch::JOB_OWNER),
+    wanted: dispatch::Wanted {
+      role: "worker",
+      path: Some(&path),
+      fixed: None,
+      agent: Some(&agent),
+    },
+    place_key: Some("helper"),
+    account: Some(&owner),
+    ..dispatch::Asked::default()
+  };
+  let pipeline = agency_jobs::pipeline_graph::default();
+  let nodes = agency_jobs::pipeline_graph::Progress::from_stage(&pipeline, Some(2), 3).unwrap();
+  let seats = serde_json::json!({ "place": "global", "stages": { "implementation": { "agent": agent } } });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stages" = '["one","two","three"]', "review_stage" = 2, "review_nodes" = $1,
+           "stage_seats" = $2 WHERE "id" = 7"#,
+      vec![serde_json::to_string(&nodes).unwrap().into(), seats.to_string().into()],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+           "started_at", "prompt")
+         VALUES (1, 5235, 2, 'harness', 2, 'elsewhere', 'running', 0, 'work')"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",
+           "model", "effort", "capacity", "state", "enqueued_at", "class", "seat")
+         VALUES ('held-other', 'held-other', 'job-1', 'job', 'worker', '/elsewhere/', 'deepseek',
+           'deepseek-flash', '', 1, 'active', 0, 'foreground', $1)"#,
+      vec![agent.clone().into()],
+    )
+    .await;
+
+  let words = format!("worker agent {agent} is on Job#5235");
+  let waiting = async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(job_column(&scratch, "held_for").await.as_deref(), Some(words.as_str()));
+    assert!(
+      stage_waits::every(scratch.db()).await.unwrap().is_empty(),
+      "nothing is offered before the span"
+    );
+
+    let span = policy::job_review::JOB_REVIEW.busy_seat_offer_seconds * 1000;
+
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "wait_since" = $1 WHERE "id" = 7"#,
+        vec![(now_ms() - span - 1).into()],
+      )
+      .await;
+
+    let told = r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 7 AND "wait_unowed_at" IS NOT NULL"#;
+
+    while scratch.count(told, vec![]).await == 0 {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let offered = stage_waits::read(scratch.db(), 7, "implementation").await.unwrap().expect("offered");
+
+    assert_eq!((offered.busy.as_deref(), offered.role.as_str()), (Some(agent.as_str()), "coder"));
+    assert_eq!(job_column(&scratch, "held_for").await.as_deref(), Some(words.as_str()));
+
+    scratch
+      .run(r#"DELETE FROM "role_slot_requests" WHERE "token" = 'held-other'"#, vec![])
+      .await;
+  };
+  let asking =
+    tokio::time::timeout(Duration::from_secs(30), agency_jobs::control::work::job_seat(&ground, 7, &asked));
+  let (seat, ()) = tokio::join!(asking, waiting);
+
+  assert!(
+    seat.expect("the freed agent is taken").unwrap().is_some(),
+    "its own agent takes the job"
+  );
+  assert!(
+    stage_waits::every(scratch.db()).await.unwrap().is_empty(),
+    "the offer goes with the wait"
+  );
+  assert_eq!(job_column(&scratch, "held_for").await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

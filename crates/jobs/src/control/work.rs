@@ -1389,14 +1389,137 @@ async fn first_wait(
   };
 
   match seats::of(ground).first_waits(&asked).await {
-    Ok(waits) => waits.then(|| {
-      agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, agent, format!("{role} slot"))
-    }),
+    Ok(false) => None,
+    Ok(true) => Some(agency_server::job_hold::Hold::naming(
+      agency_server::job_hold::SEAT,
+      agent,
+      seat_hold_words(ground, id, role, Some(agent)).await,
+    )),
     Err(why) => {
       eprintln!("job {id}: whether its first ask would wait was not judged: {why}");
       None
     }
   }
+}
+
+// What a job waiting for a seat of its role is held for: the job that keeps the agent it names, where one does,
+// else the role's slot.
+async fn seat_hold_words(ground: &Ground, id: i64, role: &str, agent: Option<&str>) -> String {
+  if let Some(agent) = agent {
+    match crate::job_rows::item_keeping(&ground.db, agent, id).await {
+      Ok(Some(item)) => {
+        return policy::fill_marks(
+          &policy::job_notices::JOB_NOTICES.reasons.why.agent_at_job,
+          &[("role", role), ("agent", agent), ("item", &item.to_string())],
+        );
+      }
+      Ok(None) => {}
+      Err(why) => eprintln!("job {id}: what keeps the agent {agent} was not read: {}", why.detail),
+    }
+  }
+
+  format!("{role} slot")
+}
+
+// A job's own send that has waited for the agent its stage names past the policy's span, while another job keeps
+// that agent, offers the stage to a free seat: the wait is kept as a `StageWait` naming the agent, and the orderer
+// is told of it as the record is first written (docs/job-review.md, 「A stage moved to another seat」).
+async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> Result<(), String> {
+  let row = one(
+    &ground.db,
+    r#"SELECT "item_id", "worker_name", "review_stage", "review_stages", "review_nodes", "held_for", "wait_since"
+       FROM "jobs" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await
+  .map_err(|why| why.to_string())?;
+  let Some(row) = row else { return Ok(()) };
+  let since: Option<i64> = row.try_get("", "wait_since").map_err(|why| why.to_string())?;
+  let span = policy::job_review::JOB_REVIEW.busy_seat_offer_seconds.saturating_mul(1000);
+
+  if since.is_none_or(|since| now_ms() - since < span)
+    || crate::job_rows::item_keeping(&ground.db, agent, id)
+      .await
+      .map_err(|why| why.detail)?
+      .is_none()
+  {
+    return Ok(());
+  }
+
+  let under: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
+  let plan: Vec<String> = row
+    .try_get::<Option<String>>("", "review_stages")
+    .map_err(|why| why.to_string())?
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default();
+
+  // A job at its final report stands at no stage.
+  if under.is_none() && !plan.is_empty() {
+    return Ok(());
+  }
+
+  let pipeline =
+    crate::job_review::pipeline_kept(row.try_get("", "review_nodes").map_err(|why| why.to_string())?)?;
+  let total = plan.len().max(pipeline.node.len());
+  let Some(node) = pipeline_graph::seat_node_at(&pipeline, under.unwrap_or(1), total) else {
+    return Ok(());
+  };
+  let Some(config) = stage_seats_of(ground, id).await? else { return Ok(()) };
+  let Some(seat) = config.stages.get(&node.key) else { return Ok(()) };
+
+  if seat.agent.as_deref() != Some(agent) || stage_waits::read(&ground.db, id, &node.key).await?.is_some() {
+    return Ok(());
+  }
+
+  let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
+  let node_name = agency_server::queue::workers::worker_row(&ground.db, &worker)
+    .await
+    .map_err(|why| why.detail)?
+    .and_then(|worker| worker.node)
+    .filter(|node| !node.trim().is_empty());
+  let record = StageWait {
+    job: id,
+    item: row.try_get("", "item_id").map_err(|why| why.to_string())?,
+    key: node.key.clone(),
+    role: node.agent.clone(),
+    model: seat.model.clone(),
+    place: config.place.clone(),
+    account: config.account,
+    node: node_name,
+    since: now_ms(),
+    question: None,
+    waited_at: None,
+    why: None,
+    waiting_for: None,
+    asked: None,
+    refused_at: None,
+    busy: Some(agent.to_owned()),
+  };
+
+  stage_waits::write(&ground.db, &record).await?;
+
+  let why = match row.try_get::<Option<String>>("", "held_for").map_err(|why| why.to_string())? {
+    Some(held) => held,
+    None => seat_hold_words(ground, id, role, Some(agent)).await,
+  };
+  let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, agent, why);
+
+  hold_job(ground, id, Some(hold), true).await;
+
+  Ok(())
+}
+
+// The words a job is already held with for the seat it waits behind, none where it is held for another thing.
+async fn seat_held_words(ground: &Ground, id: i64, behind: &str) -> Option<String> {
+  one(
+    &ground.db,
+    r#"SELECT "held_for" FROM "jobs" WHERE "id" = $1 AND "held_kind" = $2 AND "held_of" = $3"#,
+    vec![id.into(), agency_server::job_hold::SEAT.into(), behind.into()],
+  )
+  .await
+  .ok()
+  .flatten()
+  .and_then(|row| row.try_get::<Option<String>>("", "held_for").ok().flatten())
 }
 
 // The seat a job's send asks for, as its wait and its log name it.
@@ -4552,6 +4675,7 @@ async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEnd, String> 
         waiting_for: None,
         asked: None,
         refused_at: None,
+        busy: None,
       };
       stage_waits::write_again(&ground.db, &record).await?;
 
@@ -4995,6 +5119,7 @@ pub(crate) async fn wait_for_branch_seat(
         waiting_for: None,
         asked: None,
         refused_at: None,
+        busy: None,
       };
 
       stage_waits::write_again(&ground.db, &record).await?;
@@ -5677,6 +5802,21 @@ pub async fn job_seat(
   id: i64,
   asked: &dispatch::Asked<'_>,
 ) -> Result<Option<Request>, String> {
+  let held = seat_of_job(ground, id, asked).await;
+
+  // However the ask ended, the job waits in no busy agent's line any more.
+  if let Err(why) = stage_waits::forget_busy(&ground.db, id).await {
+    eprintln!("job {id}: its wait for a busy agent was not forgotten: {why}");
+  }
+
+  held
+}
+
+async fn seat_of_job(
+  ground: &Ground,
+  id: i64,
+  asked: &dispatch::Asked<'_>,
+) -> Result<Option<Request>, String> {
   let seats = seats::of(ground);
 
   if let Some(kept) = kept_seat(ground, id).await? {
@@ -5828,17 +5968,18 @@ async fn waited_in_line(
       // named; the same choice its sentence words, told as the fact it is (docs/api.md, 「item states」).
       let behind = asked.wanted.agent.unwrap_or(asked.wanted.role);
 
-      hold_job(
-        ground,
-        id,
-        Some(agency_server::job_hold::Hold::naming(
-          agency_server::job_hold::SEAT,
-          behind,
-          format!("{} slot", asked.wanted.role),
-        )),
-        false,
-      )
-      .await;
+      // The words are settled as the wait begins: a wait already standing keeps its own, and with them the
+      // moment it began, across a restart.
+      let words = match asked.wanted.agent.filter(|_| branch.is_none()) {
+        Some(agent) => match seat_held_words(ground, id, agent).await {
+          Some(words) => words,
+          None => seat_hold_words(ground, id, asked.wanted.role, Some(agent)).await,
+        },
+        None => seat_hold_words(ground, id, asked.wanted.role, None).await,
+      };
+      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, behind, words);
+
+      hold_job(ground, id, Some(hold), false).await;
       noted_line(ground, id, &format!("Waiting for {seat}")).await;
     }
 
@@ -5846,6 +5987,13 @@ async fn waited_in_line(
       seats.give_back(&held.token, "cancelled: the job was called off").await?;
 
       return Ok(None);
+    }
+
+    if branch.is_none()
+      && let Some(agent) = asked.wanted.agent
+      && let Err(why) = offer_busy_stage(ground, id, asked.wanted.role, agent).await
+    {
+      eprintln!("job {id}: its stage was not offered to a free seat: {why}");
     }
 
     tokio::time::sleep(SLOT_ASK_EVERY).await;

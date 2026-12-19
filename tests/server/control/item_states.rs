@@ -329,6 +329,7 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
       waiting_for: Some("#6, #7:deploy".to_owned()),
       asked: Some("coder-01".to_owned()),
       refused_at: None,
+      busy: None,
     },
   )
   .await

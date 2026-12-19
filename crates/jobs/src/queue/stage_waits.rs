@@ -43,6 +43,9 @@ pub struct StageWait {
   /// `ask_again_seconds` after.
   #[serde(default)]
   pub refused_at: Option<i64>,
+  /// The agent another job holds, where the stage names it and still waits in its line.
+  #[serde(default)]
+  pub busy: Option<String>,
 }
 
 fn record_key(job: i64, key: &str) -> String {
@@ -79,6 +82,17 @@ pub async fn write_again(db: &impl ConnectionTrait, wait: &StageWait) -> Result<
 /// The record of the job's stage gone, where there was one.
 pub async fn forget(db: &impl ConnectionTrait, job: i64, key: &str) -> Result<(), String> {
   settings::forget(db, &record_key(job, key)).await.map_err(|why| why.detail)
+}
+
+/// The job's records of a stage waiting for a busy agent gone, its waits for a seat to be named left standing.
+pub async fn forget_busy(db: &impl ConnectionTrait, job: i64) -> Result<(), String> {
+  for wait in every(db).await? {
+    if wait.job == job && wait.busy.is_some() {
+      forget(db, job, &wait.key).await?;
+    }
+  }
+
+  Ok(())
 }
 
 /// The record written under its job and stage key, where one stands.

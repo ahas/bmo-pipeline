@@ -173,6 +173,21 @@ pub async fn item_jobs_ended(db: &DatabaseConnection, item: i64, since: i64) -> 
   }))
 }
 
+/// The item of the job that keeps `agent` now, by the active slot request it holds, `except` left out.
+pub async fn item_keeping(db: &DatabaseConnection, agent: &str, except: i64) -> Result<Option<i64>, Fault> {
+  let row = one(
+    db,
+    r#"SELECT "jobs"."item_id" FROM "role_slot_requests"
+         JOIN "jobs" ON "role_slot_requests"."owner" = $3 || "jobs"."id"
+       WHERE "role_slot_requests"."state" = 'active' AND "role_slot_requests"."seat" = $1 AND "jobs"."id" <> $2
+       ORDER BY "role_slot_requests"."sequence" LIMIT 1"#,
+    vec![agent.into(), except.into(), agency_server::order_run::dispatch::JOB_OWNER.into()],
+  )
+  .await?;
+
+  Ok(row.and_then(|row| row.try_get::<i64>("", "item_id").ok()))
+}
+
 /// The jobs of an agent, other than `except`, or every agent's where none is named: those ended since `since` where it is named, else those
 /// at work or under review: `worker_name`, `item_agent`.
 pub async fn of_agent(

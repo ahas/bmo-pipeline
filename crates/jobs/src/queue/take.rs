@@ -1280,6 +1280,10 @@ async fn asked_stage(
   now: i64,
 ) -> Result<Option<Ask>, String> {
   let item = wait.item.to_string();
+  let goes = match &wait.busy {
+    Some(busy) => fill_marks(&QUEUE_IDLE.ask_stage_busy, &[("busy", busy)]),
+    None => QUEUE_IDLE.ask_stage_held.clone(),
+  };
   let said = fill_marks(
     &QUEUE_IDLE.ask_stage_question,
     &[
@@ -1291,6 +1295,7 @@ async fn asked_stage(
       ("item", &item),
       ("key", &wait.key),
       ("asked", "being put now"),
+      ("goes", &goes),
     ],
   );
   let question = asker
@@ -1653,10 +1658,22 @@ async fn seated_stage(
   wait: &StageWait,
   now: i64,
 ) -> Result<bool, String> {
-  let wanted = crate::control::job_moves::Wanted::Agent(ask.agent.clone());
+  use crate::control::job_moves;
 
-  match crate::control::job_moves::seat_moved(front.ground(), wait.job, &wait.key, &wanted).await {
-    Ok(_) => {
+  let ground = front.ground();
+  let wanted = job_moves::Wanted::Agent(ask.agent.clone());
+  // A job waiting in a busy agent's line learns of its new seat only as a stage under way is moved.
+  let given = match wait.busy {
+    Some(_) => {
+      let stops = crate::agency::RunStops::of_ground(ground);
+
+      job_moves::moved(ground, &stops, wait.job, Some(&wait.key), &wanted).await.map(drop)
+    }
+    None => job_moves::seat_moved(ground, wait.job, &wait.key, &wanted).await.map(drop),
+  };
+
+  match given {
+    Ok(()) => {
       stage_waits::forget(db, wait.job, &wait.key).await?;
       carried(db, ask.id, outcome::SEATED, None, now).await.map_err(|why| why.detail)?;
       println!(
