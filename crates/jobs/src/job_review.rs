@@ -1847,11 +1847,20 @@ async fn opening(
       Some("implementation") => {
         fill_marks(&JOB_REVIEW.stage_report, &[("report", standing.finding.as_deref().unwrap_or_default())])
       }
-      _ => {
+      key => {
         let from = standing.resumed_from.unwrap_or(id);
         let report = last_report(ground, from, standing.item, stage - 1).await?;
 
-        verification_content(ground, id, from, standing, stage, &report).await?
+        if key == Some("verification") {
+          verification_content(ground, id, from, standing, stage, &report).await?
+        } else {
+          let mut content = fill_marks(&JOB_REVIEW.stage_report, &[("report", &report)]);
+
+          content.push_str(&plan_told(standing));
+          content.push_str(&orderer_said(ground, from, standing.item, None).await?);
+          content.push_str(&changed_diff(ground, standing.item, &standing.worker).await?);
+          content
+        }
       }
     };
     let step = match standing.resumed_from {
