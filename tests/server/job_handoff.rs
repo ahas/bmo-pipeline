@@ -28,6 +28,7 @@ use policy::job_handoff::JOB_HANDOFF;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use super::review_sessions::{TAKEN, standing_on_registered};
 use crate::support::grounds::seeded_with;
 use crate::support::program;
 use crate::support::rows::repository;
@@ -1010,7 +1011,11 @@ async fn parted_job(
   reworked: bool,
 ) {
   job_on(scratch, home, id, id * 10, "# item\n\nDo the work.").await;
+  at_second_part(scratch, id, repositories, earlier, reworked).await;
+}
 
+// The job's row moved to the second part's implementation, as `parted_job` describes it.
+async fn at_second_part(scratch: &Scratch, id: i64, repositories: &[&str], earlier: &str, reworked: bool) {
   let mut taken = json!({ "2": { "role": "worker", "agent": earlier, "provider": null, "model": null } });
 
   if reworked {
@@ -1341,4 +1346,146 @@ async fn a_job_holding_several_checkouts_leaves_each_one_named_and_its_report_wh
     left.chars().count()
   );
   assert!(text.contains(report.trim()), "the report stands whole: {text}");
+}
+
+// A second part's first send, or a rework of it, on the registration of `standing_on_registered` (window 200,000,
+// answer ceiling 8,000, the road entry naming `entry_ceiling` where given), where the part before left a session
+// holding `held` tokens: the sends the backend saw.
+async fn part_sent_on_registered(
+  id: i64,
+  held: i64,
+  entry_ceiling: Option<i64>,
+  reworked: bool,
+) -> Vec<(String, Option<String>, String)> {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let ground = seeded_with(scratch.db(), home.path(), &vars).await;
+
+  standing_on_registered(&scratch, home.path(), id, id * 10).await;
+
+  if let Some(ceiling) = entry_ceiling {
+    scratch
+      .run(
+        r#"UPDATE "role_agents" SET "answer_tokens" = $1 WHERE "name" = 'worker-01'"#,
+        vec![ceiling.into()],
+      )
+      .await;
+  }
+
+  at_second_part(&scratch, id, &["area", "area"], "worker-01", reworked).await;
+  scratch
+    .run(
+      r#"INSERT INTO "runs" ("id", "agent", "work_unit", "depth", "started_at", "context_tokens")
+         VALUES (900, 'worker', $2, 0, 1, $1)"#,
+      vec![held.into(), format!("job-{id}").into()],
+    )
+    .await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "run_id" = 900 WHERE "id" = $1"#, vec![id.into()])
+    .await;
+
+  let left = Resumed {
+    account: None,
+    provider: "registered".to_owned(),
+    model: TAKEN.to_owned(),
+    session: "left-1".to_owned(),
+    effort: Some("high".to_owned()),
+    prefix: None,
+  };
+  let sessions = StandIn::answering(&[("Done: part one.", "left-1"), ("Part two is done.", "next-1")]);
+
+  launched(
+    &ground,
+    Some(sessions.clone()),
+    id,
+    Some(ReviewSend {
+      words: "Do part two now.".to_owned(),
+      resume: Some(left),
+      fresh: false,
+    }),
+  )
+  .await
+  .unwrap()
+  .expect("the send's end");
+
+  sessions.answers.lock().unwrap().clear();
+
+  let asked: Vec<Option<u64>> = sessions
+    .sent
+    .lock()
+    .unwrap()
+    .iter()
+    .filter(|send| send.prompt == JOB_HANDOFF.instruction)
+    .map(|send| send.context.work.as_ref().and_then(|work| work.mapping.answer_tokens))
+    .collect();
+
+  let mut sends = sessions.sends();
+
+  if let Some(ceiling) = asked.first() {
+    sends[0].2 = format!("{} [answer_tokens {ceiling:?}]", sends[0].2);
+  }
+
+  sends
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_whose_session_holds_more_than_its_share_of_the_room_leaves_it_on_a_handoff() {
+  let sends = part_sent_on_registered(61, 150_000, None, false).await;
+
+  assert_eq!(sends.len(), 2, "{sends:?}");
+  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
+  assert!(sends[0].2.starts_with(&JOB_HANDOFF.instruction), "{}", sends[0].2);
+  assert_eq!(sends[1].1, None, "the part opens a session of its own");
+  assert!(sends[1].2.contains("Done: part one."), "{}", sends[1].2);
+  assert!(sends[1].2.contains("Do part two now."), "{}", sends[1].2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_handoff_ask_of_a_full_session_is_answered_in_the_ceiling_the_policy_names_or_the_model_s_below_it()
+ {
+  let sends = part_sent_on_registered(62, 150_000, None, false).await;
+
+  assert!(
+    sends[0].2.ends_with("[answer_tokens Some(8000)]"),
+    "the model's own ceiling is the lesser: {}",
+    sends[0].2
+  );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_whose_session_holds_less_than_its_share_of_the_room_goes_on_in_it() {
+  let sends = part_sent_on_registered(63, 100_000, None, false).await;
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
+  assert_eq!(sends[0].2, "Do part two now.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_inside_a_part_is_never_measured_against_the_room() {
+  let sends = part_sent_on_registered(64, 150_000, None, true).await;
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_room_a_part_leaves_is_the_window_less_the_ceiling_its_road_entry_names_else_the_model_s() {
+  let at_model = part_sent_on_registered(65, 140_000, None, false).await;
+
+  assert_eq!(at_model.len(), 1, "{at_model:?}");
+
+  let at_entry = part_sent_on_registered(66, 140_000, Some(40_000), false).await;
+
+  assert_eq!(at_entry.len(), 2, "{at_entry:?}");
+  assert_eq!(at_entry[1].1, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_whose_session_size_is_not_known_goes_on_in_it() {
+  let sends = part_sent_on_registered(67, 0, None, false).await;
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
 }
