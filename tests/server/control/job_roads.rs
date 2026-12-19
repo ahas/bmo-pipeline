@@ -1985,7 +1985,7 @@ async fn a_job_whose_send_its_provider_refused_for_spent_credit_goes_on_on_its_a
   scratch
     .run(
       r#"UPDATE "jobs" SET "item_agent" = $1, "item_provider" = 'deepseek', "item_model" = 'deepseek-flash' WHERE "id" = 7"#,
-      vec![agent.into()],
+      vec![agent.clone().into()],
     )
     .await;
 
@@ -2019,6 +2019,10 @@ async fn a_job_whose_send_its_provider_refused_for_spent_credit_goes_on_on_its_a
     "the road it moved to says why: {roads}"
   );
   assert!(ended.2.as_deref().is_some_and(|report| report.contains("Done.")), "{:?}", ended.2);
+  assert!(
+    cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("claude-opus-4-6")),
+    "the agent's cursor moves with the job onto the other model's road"
+  );
 }
 
 // A job whose send on the fallback road it moved onto ends on a question nobody is coming to answer is not ended:
@@ -2746,7 +2750,7 @@ async fn a_job_goes_out_first_on_the_login_its_agent_s_cursor_stands_on() {
   crate::support::grounds::standalone(&home.path().join("data"));
   let ground = two_logins(&scratch, home.path()).await;
 
-  agent_on_two_logins(&scratch, true).await;
+  let agent = agent_on_two_logins(&scratch, true).await;
 
   let mut carrier = Ends {
     ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
@@ -2756,6 +2760,10 @@ async fn a_job_goes_out_first_on_the_login_its_agent_s_cursor_stands_on() {
 
   assert_eq!(carrier.sends[0].0.account.as_deref(), Some("second"));
   assert!(!carrier.sends[0].2.contains("fallback road"), "{}", carrier.sends[0].2);
+  assert!(
+    cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("second")),
+    "the cursor stays where it stood, as nothing moved the job off it"
+  );
 }
 
 // The walk of a job goes round its agent's list once from the road it set out on: the cursor's login resting, it
@@ -2880,6 +2888,46 @@ async fn a_job_standing_on_a_fallback_login_goes_on_past_it_when_its_send_is_blo
   assert_eq!(
     next.sends.iter().map(|send| send.0.account.clone().unwrap()).collect::<Vec<_>>(),
     ["second", "default"]
+  );
+  assert_eq!(outcome, None, "the job did not end blocked");
+}
+
+// The same the other way round: the cursor stands on the second login, which rests, so the job comes round to the
+// list's first login and stands there as a fallback. Its send blocked on a question there, it goes on on the second
+// rather than ending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_came_round_to_the_first_login_goes_on_past_it_when_its_send_is_blocked_there() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+
+  agent_on_two_logins(&scratch, true).await;
+  rests(&scratch, "second").await;
+
+  let mut first = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "One.")]),
+    sends: vec![],
+  };
+  carry_job(&ground, &job(), &mut first).await.unwrap().expect("an end");
+
+  assert_eq!(
+    first.sends[0].0.account.as_deref(),
+    Some("default"),
+    "the resting cursor's login leaves the job on the list's first"
+  );
+
+  scratch.run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:second'"#, vec![]).await;
+
+  let mut next = Ends {
+    ends: VecDeque::from([blocked(), SendEnd::answered("job-7", "Two.")]),
+    sends: vec![],
+  };
+  let (_, outcome, _, _) = carry_job(&ground, &job(), &mut next).await.unwrap().expect("an end");
+
+  assert_eq!(
+    next.sends.iter().map(|send| send.0.account.clone().unwrap()).collect::<Vec<_>>(),
+    ["default", "second"]
   );
   assert_eq!(outcome, None, "the job did not end blocked");
 }
