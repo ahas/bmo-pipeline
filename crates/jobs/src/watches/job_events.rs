@@ -193,7 +193,10 @@ pub(crate) fn waiting_closes(data: &Value) -> Vec<Close> {
 fn adds_commit(owed: &str, mark: &str) -> bool {
   let told: Vec<&str> = owed.split(',').collect();
 
-  mark.split(',').filter(|commit| !commit.is_empty()).any(|commit| !told.contains(&commit))
+  mark
+    .split(',')
+    .filter(|commit| !commit.is_empty())
+    .any(|commit| !told.contains(&commit))
 }
 
 // The commits an item's closes merged that wait to go live owed to the item's orderer, afresh only where a commit

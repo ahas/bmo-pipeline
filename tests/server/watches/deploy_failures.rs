@@ -434,12 +434,18 @@ async fn a_run_gone_live_carries_what_each_item_s_own_orderer_keeps_about_it_and
   let said = order(&live[0]);
 
   assert_eq!(live.len(), 1, "{live:#?}");
-  assert!(said.contains("live: Job#71, Job#72;"), "the items are named though their entries were taken back: {said}");
+  assert!(
+    said.contains("live: Job#71, Job#72;"),
+    "the items are named though their entries were taken back: {said}"
+  );
   assert!(
     said.contains("memory 11: Tell the owner") && said.contains("memory 12: Turn the flag on"),
     "{said}"
   );
-  assert!(live[0].get("ridesForGood").is_none(), "an item all of whose commits are live wakes: {live:#?}");
+  assert!(
+    live[0].get("ridesForGood").is_none(),
+    "an item all of whose commits are live wakes: {live:#?}"
+  );
   assert_eq!(brain.read(), [("keeper".to_owned(), 71), ("warden".to_owned(), 72)]);
 }
 
@@ -486,7 +492,8 @@ async fn a_run_gone_live_rides_where_every_item_it_carries_still_waits_in_anothe
   watched(db, &vars, &NoBrain, &roots, &units).await.unwrap();
 
   let live = told_as(&peers, "deploy-live:");
-  let of = |room: i64| live.iter().find(|told| told["room"] == json!(room)).expect("the room is told").clone();
+  let of =
+    |room: i64| live.iter().find(|told| told["room"] == json!(room)).expect("the room is told").clone();
 
   assert_eq!(of(-700)["ridesForGood"], true, "a part live rides with the next round: {live:#?}");
   assert!(of(-800).get("ridesForGood").is_none(), "an item wholly live wakes: {live:#?}");

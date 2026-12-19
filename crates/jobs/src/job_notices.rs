@@ -226,7 +226,8 @@ pub fn awaits_deploy(item: &Value, waiting: &[Close], orderer: &Orderer) -> Valu
   let id = id_of(item);
   let number = id.to_string();
   let commits: Vec<&str> = waiting.iter().filter_map(Close::waiting).collect();
-  let order = fill_marks(&JOB_NOTICES.deploy_order, &[("item", &number), ("merged", &merged_list(item, waiting))]);
+  let order =
+    fill_marks(&JOB_NOTICES.deploy_order, &[("item", &number), ("merged", &merged_list(item, waiting))]);
 
   instruction(
     "item-awaits-deploy",

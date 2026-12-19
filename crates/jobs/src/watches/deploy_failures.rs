@@ -291,9 +291,10 @@ async fn carried_live(
 /// Whether the item's record still leaves a commit of another repository than `repository` waiting for its
 /// deployment; an entry naming no repository is of the one repository of a change that named none.
 fn waits_elsewhere(item: &Value, repository: &str) -> bool {
-  closes::of(item)
-    .iter()
-    .any(|close| close.waiting().is_some() && close.repository.as_deref().is_some_and(|held| !closes::same_name(held, repository)))
+  closes::of(item).iter().any(|close| {
+    close.waiting().is_some()
+      && close.repository.as_deref().is_some_and(|held| !closes::same_name(held, repository))
+  })
 }
 
 /// `notice` keyed by its room as well where `several` rooms are told.
@@ -364,9 +365,14 @@ async fn tell(
     rooms.insert(None, vec![]);
   }
 
-  owe_by_room(db, vars, rooms, None, |_| false, |items, orderer| {
-    job_notices::deploy_failed(failure, items, orderer)
-  })
+  owe_by_room(
+    db,
+    vars,
+    rooms,
+    None,
+    |_| false,
+    |items, orderer| job_notices::deploy_failed(failure, items, orderer),
+  )
   .await?;
 
   println!(
@@ -477,7 +483,9 @@ pub async fn watched(
       {
         match carried(&service, &root.repository, &root.checkout, &commit).await {
           Ok(items) => {
-            state.carried.insert(unit.clone(), items.iter().filter_map(|item| item["id"].as_i64()).collect());
+            state
+              .carried
+              .insert(unit.clone(), items.iter().filter_map(|item| item["id"].as_i64()).collect());
           }
           Err(why) => eprintln!("deploy watch: the items {unit} carries were not read: {why}"),
         }

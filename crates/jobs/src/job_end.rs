@@ -267,7 +267,10 @@ async fn merge_carried(
   let read = match service.item(item).await {
     Ok(read) => read?,
     Err(why) => {
-      eprintln!("job {}: its item #{item} was not read for the merge it waits to deploy: {why}", id_of(member));
+      eprintln!(
+        "job {}: its item #{item} was not read for the merge it waits to deploy: {why}",
+        id_of(member)
+      );
 
       return None;
     }

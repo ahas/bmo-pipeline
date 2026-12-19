@@ -742,7 +742,11 @@ async fn work_closed_in_two_repositories_is_owed_for_every_waiting_entry_until_n
   pass(db, &vars).await.unwrap();
 
   assert_eq!(owed(db, DEPLOY_OWED).await.unwrap()["95"].mark, "drive=def,web=abc");
-  assert_eq!(peers.lock().unwrap().instructed().len(), 1, "part of the commits going live tells nothing");
+  assert_eq!(
+    peers.lock().unwrap().instructed().len(),
+    1,
+    "part of the commits going live tells nothing"
+  );
 
   // A commit added to those that wait is told afresh.
   peers.lock().unwrap().events.push(changed(
