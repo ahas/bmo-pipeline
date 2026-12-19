@@ -1729,3 +1729,59 @@ async fn a_launch_keeps_the_supervisor_that_ordered_the_item_on_its_job() {
 
   drop(server);
 }
+
+// A launch starts on the road its agent runs on now, the cursor's, not the first road of its list; an item's `model`
+// label keeps the road that model picked the agent by (docs/role-agents.md, 「An agent's roads」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_starts_on_the_road_its_agent_s_cursor_stands_on() {
+  let scratch = Scratch::new().await;
+  crate::support::rows::harness(scratch.db()).await;
+  let home = tempfile::tempdir().unwrap();
+  let data = home.path().join("data");
+  let token = "secret";
+
+  std::fs::create_dir_all(&data).unwrap();
+  scratch.run(r#"DELETE FROM "claude_accounts""#, vec![]).await;
+  crate::support::rows::seats(scratch.db(), "scout", &[("claude-code", "claude-opus-5")]).await;
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET "fallbacks" = '[{"provider":"claude-code","model":"claude-sonnet-5"}]',
+           "road_in_use" = '{"provider":"claude-code","model":"claude-sonnet-5"}' WHERE "role" = 'scout'"#,
+      vec![],
+    )
+    .await;
+
+  crate::support::grounds::standalone(&data);
+  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
+  let port = server.port;
+  let db = scratch.db();
+  let model_of = async |item: i64| {
+    store::one(db, r#"SELECT "item_model" FROM "jobs" WHERE "item_id" = $1"#, vec![item.into()])
+      .await
+      .unwrap()
+      .unwrap()
+      .try_get::<Option<String>>("", "item_model")
+      .unwrap()
+  };
+
+  let plain = assigned_in(port, token, home.path(), db, 80).await;
+  let (status, launched) = run_job(port, token, plain, 80, item_labelled(json!({ "role": "scout" }))).await;
+
+  assert_eq!(status, 201, "{launched}");
+  assert_eq!(model_of(80).await.as_deref(), Some("claude-sonnet-5"), "the cursor's road is the job's");
+
+  scratch.run(r#"DELETE FROM "jobs""#, vec![]).await;
+
+  let labelled = assigned_in(port, token, home.path(), db, 81).await;
+  let (status, launched) = run_job(
+    port,
+    token,
+    labelled,
+    81,
+    item_labelled(json!({ "role": "scout", "model": "claude-opus-5" })),
+  )
+  .await;
+
+  assert_eq!(status, 201, "{launched}");
+  assert_eq!(model_of(81).await.as_deref(), Some("claude-opus-5"), "the label's model is the job's");
+}

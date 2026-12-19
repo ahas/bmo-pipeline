@@ -1892,6 +1892,96 @@ async fn a_stage_naming_another_agent_moves_the_job_onto_it() {
   );
 }
 
+// A stage that names its own agent moves the job onto the road that agent runs on now, its cursor's (docs/role-agents.md,
+// 「An agent's roads」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_naming_another_agent_moves_the_job_onto_the_road_its_cursor_stands_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "fallbacks", "road_in_use")
+         VALUES ('stage-one', 'worker', 'registered', 'example-one', '[]', NULL),
+                ('stage-two', 'worker', 'registered', 'example-two',
+                 '[{"provider":"registered","model":"example-three"}]',
+                 '{"provider":"registered","model":"example-three"}')"#,
+      vec![],
+    )
+    .await;
+  running(&scratch, "worker-s", 51, 111, &["one", "two", "three"]).await;
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": {
+      "investigation": { "agent": "stage-one", "model": null, "role": "worker" },
+      "implementation": { "agent": "stage-two", "model": null, "role": "worker" },
+      "verification": { "agent": "stage-one", "model": null, "role": "worker" }
+    }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
+           "stage_seats" = $2, "stage_taken" = $3, "item_agent" = 'stage-one', "role" = 'worker',
+           "item_provider" = 'registered', "item_model" = 'example-one' WHERE "id" = 51"#,
+      vec![
+        json!(fixed_plan()).to_string().into(),
+        seats.to_string().into(),
+        json!({
+          "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" }
+        })
+        .to_string()
+        .into(),
+      ],
+    )
+    .await;
+
+  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
+
+  work::carry_review_send(
+    ground,
+    Some(sessions),
+    51,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  )
+  .await;
+
+  let row = store::one(
+    scratch.db(),
+    r#"SELECT "item_agent", "role", "item_provider", "item_model" FROM "jobs" WHERE "id" = 51"#,
+    vec![51.into()],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  assert_eq!(row.try_get::<Option<String>>("", "item_agent").unwrap().as_deref(), Some("stage-two"));
+  assert_eq!(row.try_get::<String>("", "role").unwrap(), "worker");
+  assert_eq!(
+    row.try_get::<Option<String>>("", "item_provider").unwrap().as_deref(),
+    Some("registered")
+  );
+  assert_eq!(
+    row.try_get::<Option<String>>("", "item_model").unwrap().as_deref(),
+    Some("example-three"),
+    "the road the stage's agent's cursor stands on is the job's"
+  );
+  assert_eq!(
+    taken(&scratch, 51).await,
+    json!({
+      "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" },
+      "2": { "role": "worker", "agent": "stage-two", "provider": "registered", "model": "example-three" },
+    }),
+    ""
+  );
+}
+
 // A job at its implementation stage, which names `agent` for its seat, on the first of the coder agents the test
 // registers; the other agents of the role it registers are `others`, each given as its name and whether it is on.
 async fn seated_at_implementation(

@@ -1098,7 +1098,14 @@ impl Route for CreateJob {
     let written = db.begin().await.map_err(|why| Refused::failed(why.to_string()))?;
     let item_agent = seat.take(&written, item_id).await?;
     let role = item_agent.role.clone();
-    let item_model = item_agent.entry().map(|entry| Pin {
+    // The job starts on the road its agent runs on now; where the item names a model alone, the road that model
+    // picked the agent by is the first one (`RoleAgent::runs`).
+    let started_on = if first_seat.agent.is_none() && first_seat.model.is_some() {
+      item_agent.entry()
+    } else {
+      item_agent.road()
+    };
+    let item_model = started_on.map(|entry| Pin {
       provider: entry.provider,
       model: entry.model,
     });
@@ -4744,7 +4751,7 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
     };
   };
   let chosen_role = chosen.role.clone();
-  let entry = chosen.entry();
+  let entry = chosen.road();
 
   if entry.is_none() && !follow {
     return Err(format!(

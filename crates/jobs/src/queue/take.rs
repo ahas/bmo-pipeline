@@ -1428,8 +1428,8 @@ async fn order(
   ))
 }
 
-/// The road the seat's run would go out on now, as its ask says it: the first of the seat's own roads, in its order,
-/// that answers, with its login, or the refusal of the first where none does (docs/agent-control.md, 「What an ask
+/// The road the seat's run would go out on now, as its ask says it: the first of the seat's own roads, walked from the
+/// one its agent runs on now, that answers, with its login, or the refusal of the first where none does (docs/agent-control.md, 「What an ask
 /// carries」). Nothing where the ground is not at hand, as for an ask told again from an event.
 async fn seat_road(ground: Option<&agency_server::places::Ground>, agent: &RoleAgent) -> String {
   let Some(ground) = ground else { return String::new() };
@@ -1437,7 +1437,7 @@ async fn seat_road(ground: Option<&agency_server::places::Ground>, agent: &RoleA
 
   let carrying = agency_server::supply::seat_logins(ground, agent).await;
 
-  for entry in agent.roads() {
+  for entry in agent.walk() {
     match agency_server::road::for_job_on(ground, Some(&agent.role), &entry, &[], carrying).await {
       Ok(resolution) => {
         if let Some((road, _)) = resolution.going() {

@@ -1230,6 +1230,58 @@ async fn an_ask_is_put_for_the_top_item_in_one_notice_and_taken_back_when_the_it
   );
 }
 
+// An ask says the road its seat's run would go out on, walked from the road the seat's agent runs on now: a seat whose
+// cursor stands on its second road says that road (docs/agent-control.md, 「What an ask carries」).
+#[tokio::test]
+async fn an_ask_says_the_road_its_seat_s_cursor_stands_on() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  crate::support::rows::stage_roles(db).await;
+  peers.set(
+    40,
+    json!({ "id": 40, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+  );
+
+  let second = agency_server::order::Entry {
+    provider: "codex".to_owned(),
+    account: None,
+    model: "gpt-5".to_owned(),
+    effort: None,
+    thinking: None,
+    thinking_budget: None,
+    answer_tokens: None,
+    advisor: None,
+    subagent_model: None,
+  };
+  let mut agent = seat("coder-a", Some(GLOBAL_PLACE));
+
+  agent.road_in_use = Some(agency_server::road::Road::of(&second));
+  agent.fallbacks = vec![second];
+
+  let one = standing(
+    vec![Open {
+      room: Some(5),
+      ..item(40, GLOBAL_PLACE)
+    }],
+    vec![agent],
+  );
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &one, now_ms()).await.expect("the take looked");
+
+  let words = asked_text(&peers);
+
+  assert!(
+    words.contains("codex:") && !words.contains("claude-code:"),
+    "the ask walks from the road the cursor stands on: {words}"
+  );
+}
+
 // The last words a notice of `kind` was told with.
 fn said_of(peers: &Peers, kind: &str) -> String {
   let told = peers.told(kind);
