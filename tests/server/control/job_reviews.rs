@@ -5978,6 +5978,9 @@ async fn a_rework_after_a_failed_verification_runs_on_to_the_verification() {
 
   // The rework's send went out, which is what stands the job running again as the send is carried.
   scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 85"#, vec![]).await;
+  std::fs::write(std::path::Path::new(&base).join("rework.txt"), "mended\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "rework.txt"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "mend the guard"]);
   said_done(&ground, 85, &[]).await;
 
   let handed =
@@ -6000,7 +6003,11 @@ async fn a_rework_after_a_failed_verification_runs_on_to_the_verification() {
     "the rework's own report goes with it: {}",
     handed.words
   );
-  assert!(handed.words.contains("guard.txt"), "the change's diff goes with it: {}", handed.words);
+  assert!(
+    handed.words.contains("+++ b/rework.txt") && !handed.words.contains("+++ b/guard.txt"),
+    "the change since the failed verdict goes with it, and not the change before: {}",
+    handed.words
+  );
   assert!(
     !handed.words.contains("The review passed"),
     "nothing examined the rework, so the verifier is told of no passing: {}",
@@ -7417,7 +7424,7 @@ async fn a_pass_whose_supervisor_s_words_cannot_be_read_hands_no_verification_ov
     member["error"]
       .as_str()
       .unwrap_or_default()
-      .contains("item 139: what its supervisor said of the work could not be read"),
+      .contains("item 139: what its job's review kept could not be read"),
     "{member}"
   );
 
@@ -7662,4 +7669,245 @@ fn commit_ahead(base: &str, home: &std::path::Path, worker: &str, branch: &str) 
   std::fs::write(home.join(worker).join("guard.txt"), "cut\n").unwrap();
   git(&["-C", &at, "add", "guard.txt"]);
   git(&["-C", &at, "commit", "-q", "-m", "cut the guard"]);
+}
+
+// A resumed verification of `item` over a checkout standing on `work/<item>` with one commit, adding `work.txt`;
+// answers the checkout and that commit, which the stage's earlier verdict is made on.
+async fn judged_work(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  stopped: i64,
+  resumed: i64,
+  item: i64,
+) -> (String, String) {
+  use crate::support::git::{at, git};
+
+  stopped_and_resumed(scratch, stopped, resumed, item, 3).await;
+
+  let base = checkout_of(scratch, home, "worker-r", false, false).await;
+
+  git(&["-C", &at(std::path::Path::new(&base)), "checkout", "-q", "-b", &format!("work/{item}")]);
+  std::fs::write(std::path::Path::new(&base).join("work.txt"), "done\n").unwrap();
+  git(&["-C", &base, "add", "work.txt"]);
+  git(&["-C", &base, "commit", "-q", "-m", "work"]);
+
+  let judged = git(&["-C", &base, "rev-parse", "HEAD"]);
+
+  (base, judged)
+}
+
+// Another commit on the branch of `base`, adding `file` with `body`.
+fn commit_file(base: &str, file: &str, body: &str) {
+  std::fs::write(std::path::Path::new(base).join(file), body).unwrap();
+  crate::support::git::git(&["-C", base, "add", file]);
+  crate::support::git::git(&["-C", base, "commit", "-q", "-m", file]);
+}
+
+// The verifier's report of the stage, the verdict a later verification is given, written on the commit `judged`.
+fn verdict_on(peers: &Peers, item: i64, job: i64, stage: i64, judged: &str, words: &str) {
+  push_review(peers, item, job, "report", stage, "verifier", json!({ "head.worker-r": judged }), words);
+}
+
+fn last_verdict_heading() -> String {
+  policy::job_review::JOB_REVIEW
+    .last_verdict
+    .trim_start()
+    .split('{')
+    .next()
+    .unwrap_or_default()
+    .trim()
+    .lines()
+    .next()
+    .unwrap_or_default()
+    .to_owned()
+}
+
+// A first verification, with no verdict in the stage's record, is given the whole diff as it always was, and is told
+// no verdict (docs/job-review.md, 「The sends the review asks for」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_verification_is_given_the_whole_diff() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (base, _judged) = judged_work(&scratch, home.path(), 90, 91, 140).await;
+
+  commit_file(&base, "later.txt", "more\n");
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+
+  assert!(opening.contains("+++ b/work.txt") && opening.contains("+++ b/later.txt"), "{opening}");
+  assert!(!opening.contains(&last_verdict_heading()), "{opening}");
+}
+
+// A re-verification is given the stage's last verdict and only what changed after it; the whole diff stands as a file
+// and not in the instruction.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_verification_is_given_the_last_verdict_and_the_change_after_it_not_the_whole_diff() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (base, judged) = judged_work(&scratch, home.path(), 90, 91, 141).await;
+
+  verdict_on(&peers, 141, 90, 3, &judged, "Step 2 does not hold: the guard test is missing.");
+  commit_file(&base, "later.txt", "more\n");
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+
+  assert!(opening.contains(&last_verdict_heading()), "{opening}");
+  assert!(opening.contains("Step 2 does not hold: the guard test is missing."), "{opening}");
+  assert!(opening.contains(&format!("judged at {judged}")), "the judged commit is told: {opening}");
+  assert!(opening.contains("+++ b/later.txt"), "the change after the verdict is given: {opening}");
+  assert!(
+    !opening.contains("+++ b/work.txt"),
+    "the whole diff is not in the instruction: {opening}"
+  );
+
+  let whole =
+    std::fs::read_to_string(change_files(&ground, "worker-r", 141).join("worker-r.diff")).unwrap();
+
+  assert!(whole.contains("+++ b/work.txt") && whole.contains("+++ b/later.txt"), "{whole}");
+  assert!(opening.contains("worker-r.diff"), "the whole diff is named as a file: {opening}");
+}
+
+// A verdict whose judged commit git cannot read leaves nothing to be told since, so the stage is given the whole
+// change as a first verification is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_on_a_commit_git_cannot_read_gives_the_whole_diff() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  judged_work(&scratch, home.path(), 90, 91, 142).await;
+  verdict_on(&peers, 142, 90, 3, &"0".repeat(40), "The guard test is missing.");
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+
+  assert!(opening.contains("+++ b/work.txt"), "{opening}");
+  assert!(!opening.contains(&last_verdict_heading()), "{opening}");
+}
+
+// The verdict is looked for along every job the resumed job took up: a job resumed twice is given the verdict the
+// first job's verifier wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_resumed_twice_is_given_the_verdict_the_first_job_s_verifier_wrote() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (base, judged) = judged_work(&scratch, home.path(), 90, 91, 143).await;
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'stopped', "review_stages" = (SELECT "review_stages" FROM "jobs" WHERE "id" = 90),
+           "review_stage" = 3 WHERE "id" = 91"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent", "resumed_from")
+         VALUES (92, 143, 0, 'harness', 92, 'worker-r', 'starting', $1, '# Mend the guard', 'worker-01', 91)"#,
+      vec![now_ms().into()],
+    )
+    .await;
+  verdict_on(&peers, 143, 90, 3, &judged, "The first job's verdict.");
+  commit_file(&base, "later.txt", "more\n");
+
+  let opening = agency_jobs::job_review::opened(&ground, 92).await.expect("the review opens");
+
+  assert!(opening.contains("The first job's verdict."), "{opening}");
+  assert!(opening.contains("+++ b/later.txt") && !opening.contains("+++ b/work.txt"), "{opening}");
+}
+
+// A verdict is the stage's own: one written under another stage number is not read, so each verification stage of a
+// plan is told its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_verification_stage_is_given_the_verdict_of_its_own_stage_number() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (base, judged) = judged_work(&scratch, home.path(), 90, 91, 144).await;
+
+  commit_file(&base, "later.txt", "more\n");
+
+  let other = crate::support::git::git(&["-C", &base, "rev-parse", "HEAD"]);
+
+  verdict_on(&peers, 144, 90, 3, &judged, "The verdict of the third stage.");
+  verdict_on(&peers, 144, 90, 5, &other, "The verdict of the fifth stage.");
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+
+  assert!(opening.contains("The verdict of the third stage."), "{opening}");
+  assert!(!opening.contains("The verdict of the fifth stage."), "{opening}");
+  assert!(opening.contains(&format!("judged at {judged}")), "{opening}");
+}
+
+// A change since the verdict past the line's bound is given as a file of its own and not in the instruction.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_since_the_verdict_past_the_bound_is_given_as_a_file() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (base, judged) = judged_work(&scratch, home.path(), 90, 91, 145).await;
+  let pad = "y".repeat(90);
+  let big: String = (0..2_000).map(|at| format!("line {at:05} {pad}\n")).collect();
+
+  verdict_on(&peers, 145, 90, 3, &judged, "The guard test is missing.");
+  commit_file(&base, "big.txt", &big);
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+  let file = change_files(&ground, "worker-r", 145).join("since").join("worker-r.diff");
+  let diff = std::fs::read_to_string(&file).unwrap_or_else(|why| panic!("{}: {why}", file.display()));
+
+  assert!(
+    diff.contains("+line 00000 ") && diff.contains("+line 01999 "),
+    "the file holds the whole change since"
+  );
+  assert!(!diff.contains("+++ b/work.txt"), "the file holds nothing from before the verdict");
+  assert!(opening.contains(&file.to_string_lossy().into_owned()), "{opening}");
+  assert!(!opening.contains("+line 00000 "), "no diff stands in the instruction");
+}
+
+// Where the work has not changed since the verdict, the stage is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_verification_of_work_that_has_not_changed_is_told_so() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (_base, judged) = judged_work(&scratch, home.path(), 90, 91, 146).await;
+
+  verdict_on(&peers, 146, 90, 3, &judged, "The guard test is missing.");
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+
+  assert!(opening.contains("The work has not changed since the verdict."), "{opening}");
+  assert!(!opening.contains("+++ b/work.txt"), "{opening}");
+}
+
+// What the supervisor said after the verdict is marked as such; what came before it is told as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_supervisor_s_words_after_the_verdict_are_marked() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let (base, judged) = judged_work(&scratch, home.path(), 90, 91, 147).await;
+
+  push_review(&peers, 147, 90, "rejection", 2, "supervisor", json!({}), "Keep the old field readable.");
+  verdict_on(&peers, 147, 90, 3, &judged, "The guard test is missing.");
+  push_review(&peers, 147, 90, "correction", 2, "supervisor", json!({}), "Also cover the empty guard.");
+  commit_file(&base, "later.txt", "more\n");
+
+  let opening = agency_jobs::job_review::opened(&ground, 91).await.expect("the review opens");
+
+  assert!(opening.contains("Keep the old field readable."), "{opening}");
+  assert!(opening.contains("2. (after the last verdict) Also cover the empty guard."), "{opening}");
+  assert!(!opening.contains("(after the last verdict) Keep the old field readable."), "{opening}");
 }

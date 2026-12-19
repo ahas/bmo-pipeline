@@ -412,8 +412,9 @@ fn plan_told(standing: &Standing) -> String {
 // the supervisor's newer word over the plan or an earlier word rather than failing work that followed it
 // (docs/job-review.md, 「The sends the review asks for」). Agency's own sendings back, the verifier's fails among them,
 // are no word of the supervisor's. Nothing where none was said or the deployment names no job service, an error
-// where the record cannot be read.
-async fn orderer_said(ground: &Ground, id: i64, item: i64) -> Result<String, String> {
+// where the record cannot be read. Where `after` names the record entry of the stage's last verdict, each word that
+// came after it is marked so (docs/job-review.md, 「The sends the review asks for」).
+async fn orderer_said(ground: &Ground, id: i64, item: i64, after: Option<i64>) -> Result<String, String> {
   let Some(service) = service_of(ground.vars()) else {
     return Ok(String::new());
   };
@@ -431,10 +432,17 @@ async fn orderer_said(ground: &Ground, id: i64, item: i64) -> Result<String, Str
     .flatten()
     .filter(|entry| matches!(entry["kind"].as_str(), Some("rejection" | "correction")))
     .filter(|entry| entry["actorName"].as_str().is_some_and(|actor| actor != JOB_REVIEW.actor))
-    .filter_map(|entry| entry["body"].as_str().map(str::trim).filter(|body| !body.is_empty()))
+    .filter_map(|entry| {
+      let words = entry["body"].as_str().map(str::trim).filter(|body| !body.is_empty())?;
+
+      Some((entry["id"].as_i64(), words))
+    })
     .enumerate()
-    .map(|(at, words)| {
-      fill_marks(&JOB_REVIEW.orderer_said_one, &[("index", &(at + 1).to_string()), ("words", words)])
+    .map(|(at, (entry, words))| {
+      let later = matches!((after, entry), (Some(verdict), Some(entry)) if entry > verdict);
+      let one = if later { &JOB_REVIEW.orderer_said_since_one } else { &JOB_REVIEW.orderer_said_one };
+
+      fill_marks(one, &[("index", &(at + 1).to_string()), ("words", words)])
     })
     .collect();
 
@@ -445,19 +453,11 @@ async fn orderer_said(ground: &Ground, id: i64, item: i64) -> Result<String, Str
   Ok(fill_marks(&JOB_REVIEW.orderer_said, &[("words", &said.join("\n\n"))]))
 }
 
-// The sendings back a resumed job's earlier jobs left unmended, told to the stage that goes on from them so it mends
-// what was sent back before it says its step is done (docs/job-review.md, 「A stopped job resumed」). Read along the
-// chain of jobs this one took up again, oldest first, each by its own ref; the sendings back that stand after the
-// last point the work went on to a later stage — a pass, or a report that ran on whole — are the ones still owed, in
-// the order they came, told in the words each went out on. Nothing where this job took none up, or none stands
-// unmended, or the deployment names no job service; an error where a record cannot be read.
-async fn unmended_sendings(ground: &Ground, id: i64, item: i64) -> Result<String, String> {
-  let Some(service) = service_of(ground.vars()) else {
-    return Ok(String::new());
-  };
-  // The jobs this one is resumed from, this job first, walked back to the first that took none up.
+// The jobs `id` is resumed from, this job first, walked back to the first that took none up.
+async fn job_chain(ground: &Ground, id: i64) -> Result<Vec<i64>, String> {
   let mut chain = Vec::new();
   let mut job = id;
+
   while !chain.contains(&job) {
     chain.push(job);
     let Some(row) =
@@ -475,12 +475,14 @@ async fn unmended_sendings(ground: &Ground, id: i64, item: i64) -> Result<String
     };
     job = from;
   }
-  // A job that took none up has no earlier job to owe a sending back to.
-  if chain.len() < 2 {
-    return Ok(String::new());
-  }
-  // Each job's record, read by its own ref, oldest first, joined into one line.
+
+  Ok(chain)
+}
+
+// The item's review record along `chain`, each job's by its own ref, oldest job first, joined into one line.
+async fn chain_entries(service: &JobService, item: i64, chain: &[i64]) -> Result<Vec<Value>, String> {
   let mut entries = Vec::new();
+
   for job in chain.iter().rev() {
     let page = service
       .call(
@@ -489,11 +491,29 @@ async fn unmended_sendings(ground: &Ground, id: i64, item: i64) -> Result<String
         None,
       )
       .await
-      .map_err(|why| {
-        format!("item {item}: the sendings back its job's review kept could not be read: {why}")
-      })?;
+      .map_err(|why| format!("item {item}: what its job's review kept could not be read: {why}"))?;
     entries.extend(page["items"].as_array().into_iter().flatten().cloned());
   }
+
+  Ok(entries)
+}
+
+// The sendings back a resumed job's earlier jobs left unmended, told to the stage that goes on from them so it mends
+// what was sent back before it says its step is done (docs/job-review.md, 「A stopped job resumed」). Read along the
+// chain of jobs this one took up again, oldest first, each by its own ref; the sendings back that stand after the
+// last point the work went on to a later stage — a pass, or a report that ran on whole — are the ones still owed, in
+// the order they came, told in the words each went out on. Nothing where this job took none up, or none stands
+// unmended, or the deployment names no job service; an error where a record cannot be read.
+async fn unmended_sendings(ground: &Ground, id: i64, item: i64) -> Result<String, String> {
+  let Some(service) = service_of(ground.vars()) else {
+    return Ok(String::new());
+  };
+  let chain = job_chain(ground, id).await?;
+  // A job that took none up has no earlier job to owe a sending back to.
+  if chain.len() < 2 {
+    return Ok(String::new());
+  }
+  let entries = chain_entries(&service, item, &chain).await?;
   // The last point the work went on to a later stage: a pass, or a report that ran on whole. What was sent back
   // after it was never carried out, so it stands owed to the stage that goes on.
   let owed_from = entries
@@ -1828,14 +1848,10 @@ async fn opening(
         fill_marks(&JOB_REVIEW.stage_report, &[("report", standing.finding.as_deref().unwrap_or_default())])
       }
       _ => {
-        let report =
-          last_report(ground, standing.resumed_from.unwrap_or(id), standing.item, stage - 1).await?;
-        let mut content = fill_marks(&JOB_REVIEW.stage_report, &[("report", &report)]);
+        let from = standing.resumed_from.unwrap_or(id);
+        let report = last_report(ground, from, standing.item, stage - 1).await?;
 
-        content.push_str(&plan_told(standing));
-        content.push_str(&orderer_said(ground, standing.resumed_from.unwrap_or(id), standing.item).await?);
-        content.push_str(&changed_diff(ground, standing.item, &standing.worker).await?);
-        content
+        verification_content(ground, id, from, standing, stage, &report).await?
       }
     };
     let step = match standing.resumed_from {
@@ -2034,20 +2050,7 @@ pub(crate) async fn handover_content(
 
       fill_marks(&JOB_REVIEW.stage_report, &[("report", &finding)])
     }
-    Some("verification") => {
-      let mut content = fill_marks(&JOB_REVIEW.stage_report, &[("report", report)]);
-
-      content.push_str(&plan_told(standing));
-      content.push_str(&orderer_said(ground, id, standing.item).await?);
-
-      let diff = changed_diff(ground, standing.item, &standing.worker).await?;
-
-      if !diff.is_empty() {
-        content.push_str(&diff);
-      }
-
-      content
-    }
+    Some("verification") => verification_content(ground, id, id, standing, next, report).await?,
     _ => fill_marks(&JOB_REVIEW.stage_report, &[("report", report)]),
   })
 }
@@ -2081,39 +2084,277 @@ async fn changed_diff(ground: &Ground, item: i64, worker: &str) -> Result<String
     );
   }
 
-  let folder = agency_server::places::dev::item_scratches(ground, worker)
-    .join(item.to_string())
-    .join("change");
-  let fault = |why: std::io::Error| {
-    format!("item {item}: the change could not be written as files in {}: {why}", folder.display())
-  };
+  let folder = change_folder(ground, item, worker);
 
-  match tokio::fs::remove_dir_all(&folder).await {
-    Err(why) if why.kind() != std::io::ErrorKind::NotFound => return Err(fault(why)),
+  clear_folder(&folder, item).await?;
+
+  let files = write_diff_files(&folder, item, &JOB_REVIEW.stage_diff_file, &diff_files(&changes)).await?;
+
+  Ok(fill_marks(&JOB_REVIEW.stage_diff_files, &[("files", &files.join("\n"))]))
+}
+
+// The folder in the item's scratch of `worker` the change's diffs are written to as files.
+fn change_folder(ground: &Ground, item: i64, worker: &str) -> std::path::PathBuf {
+  agency_server::places::dev::item_scratches(ground, worker)
+    .join(item.to_string())
+    .join("change")
+}
+
+fn folder_fault(item: i64, folder: &std::path::Path, why: std::io::Error) -> String {
+  format!("item {item}: the change could not be written as files in {}: {why}", folder.display())
+}
+
+// The folder emptied and made again, so what a job before it left there is gone.
+async fn clear_folder(folder: &std::path::Path, item: i64) -> Result<(), String> {
+  match tokio::fs::remove_dir_all(folder).await {
+    Err(why) if why.kind() != std::io::ErrorKind::NotFound => return Err(folder_fault(item, folder, why)),
     _ => {}
   }
 
-  tokio::fs::create_dir_all(&folder).await.map_err(fault)?;
+  tokio::fs::create_dir_all(folder).await.map_err(|why| folder_fault(item, folder, why))
+}
+
+// One diff to write as a file: its repository, the checkout standing on its branch and the diff.
+struct DiffFile<'a> {
+  repository: &'a str,
+  checkout: Option<&'a str>,
+  diff: &'a str,
+}
+
+fn diff_files(changes: &[agency_server::places::workspace::BranchChange]) -> Vec<DiffFile<'_>> {
+  changes
+    .iter()
+    .map(|change| DiffFile {
+      repository: &change.repository,
+      checkout: change.checkout.as_deref(),
+      diff: &change.diff,
+    })
+    .collect()
+}
+
+// Each diff written as `<repository>.diff` in `folder`, and one line of `template` for each, naming the file and its
+// size.
+async fn write_diff_files(
+  folder: &std::path::Path,
+  item: i64,
+  template: &str,
+  diffs: &[DiffFile<'_>],
+) -> Result<Vec<String>, String> {
+  tokio::fs::create_dir_all(folder).await.map_err(|why| folder_fault(item, folder, why))?;
 
   let mut files = Vec::new();
 
-  for change in &changes {
+  for change in diffs {
     let path = folder.join(format!("{}.diff", change.repository));
 
-    tokio::fs::write(&path, format!("{}\n", change.diff)).await.map_err(fault)?;
+    tokio::fs::write(&path, format!("{}\n", change.diff))
+      .await
+      .map_err(|why| folder_fault(item, folder, why))?;
     files.push(fill_marks(
-      &JOB_REVIEW.stage_diff_file,
+      template,
       &[
-        ("repository", change.repository.as_str()),
+        ("repository", change.repository),
         ("path", &path.to_string_lossy()),
         ("lines", &(change.diff.lines().count()).to_string()),
         ("bytes", &(change.diff.len() + 1).to_string()),
-        ("checkout", change.checkout.as_deref().unwrap_or("none")),
+        ("checkout", change.checkout.unwrap_or("none")),
       ],
     ));
   }
 
-  Ok(fill_marks(&JOB_REVIEW.stage_diff_files, &[("files", &files.join("\n"))]))
+  Ok(files)
+}
+
+// What a verification is given: the report of the implementation it checks, the plan, what the supervisor said, and
+// the change. Where the stage's own record holds a verdict, the stage is a re-verification and is given that verdict
+// and the change since it instead of the whole diff; otherwise, and where the commit it judged cannot be read, the
+// whole diff (docs/job-review.md, 「The sends the review asks for」). `said` is the job whose record the
+// supervisor's words are read from.
+async fn verification_content(
+  ground: &Ground,
+  id: i64,
+  said: i64,
+  standing: &Standing,
+  stage: i64,
+  report: &str,
+) -> Result<String, String> {
+  let verdict = last_verdict(ground, id, standing.item, stage).await?;
+  let mut content = fill_marks(&JOB_REVIEW.stage_report, &[("report", report)]);
+
+  content.push_str(&plan_told(standing));
+  content
+    .push_str(&orderer_said(ground, said, standing.item, verdict.as_ref().and_then(|v| v.entry)).await?);
+
+  if let Some(verdict) = &verdict
+    && let Some(since) = since_content(ground, id, standing, verdict).await?
+  {
+    content.push_str(&since);
+
+    return Ok(content);
+  }
+
+  content.push_str(&changed_diff(ground, standing.item, &standing.worker).await?);
+
+  Ok(content)
+}
+
+// A stage's last verdict: the words of its latest report and the commit each repository stood on as it was written.
+struct Verdict {
+  entry: Option<i64>,
+  words: String,
+  heads: BTreeMap<String, String>,
+}
+
+// The latest verdict the stage `stage` of the job's record holds, read along the jobs this one took up again: the
+// last report written there with words and the commit of at least one repository. None where there is none, so the
+// stage is a first verification.
+async fn last_verdict(ground: &Ground, id: i64, item: i64, stage: i64) -> Result<Option<Verdict>, String> {
+  let Some(service) = service_of(ground.vars()) else {
+    return Ok(None);
+  };
+  let chain = job_chain(ground, id).await?;
+  let entries = chain_entries(&service, item, &chain).await?;
+
+  Ok(entries.iter().rev().find_map(|entry| {
+    if entry["kind"] != "report" || entry["stage"].as_i64() != Some(stage) {
+      return None;
+    }
+
+    let words = entry["body"].as_str().map(str::trim).filter(|body| !body.is_empty())?;
+    let heads: BTreeMap<String, String> = entry["labels"]
+      .as_object()?
+      .iter()
+      .filter_map(|(key, head)| Some((key.strip_prefix(HEAD_LABEL)?.to_owned(), head.as_str()?.to_owned())))
+      .collect();
+
+    (!heads.is_empty()).then(|| Verdict {
+      entry: entry["id"].as_i64(),
+      words: words.to_owned(),
+      heads,
+    })
+  }))
+}
+
+// What a re-verification is told: the last verdict with where each repository was judged and stands now and the
+// whole change as files, then the change since the verdict, what main brought in left out. None where a judged
+// commit cannot be read, so the stage is given the whole change as a first verification is.
+async fn since_content(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  verdict: &Verdict,
+) -> Result<Option<String>, String> {
+  let item = standing.item;
+  let since = agency_server::places::workspace::changes_since(ground, item, &verdict.heads)
+    .await
+    .map_err(|why| {
+      format!("item {item}: the change since its job's last verdict could not be read: {why}")
+    })?;
+
+  if since.iter().any(|branch| branch.since.is_none()) {
+    return Ok(None);
+  }
+
+  let whole: Vec<_> = agency_server::places::workspace::changes(ground, item)
+    .await
+    .map_err(|why| format!("item {item}: the change its job's branches hold could not be read: {why}"))?
+    .into_iter()
+    .filter(|change| !change.diff.trim().is_empty())
+    .collect();
+  let folder = change_folder(ground, item, &standing.worker);
+
+  clear_folder(&folder, item).await?;
+
+  let whole_files =
+    write_diff_files(&folder, item, &JOB_REVIEW.stage_diff_file, &diff_files(&whole)).await?;
+  let now = held_heads(&ground.db, id, standing).await;
+  let mut repositories: Vec<&String> = verdict.heads.keys().chain(now.keys()).collect();
+
+  repositories.sort();
+  repositories.dedup();
+
+  let commits = repositories
+    .iter()
+    .map(|repository| {
+      fill_marks(
+        &JOB_REVIEW.last_verdict_commit,
+        &[
+          ("repository", repository.as_str()),
+          ("judged", verdict.heads.get(*repository).map_or("none", String::as_str)),
+          ("now", now.get(*repository).map_or("unknown", String::as_str)),
+        ],
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+  let mut told = fill_marks(
+    &JOB_REVIEW.last_verdict,
+    &[("verdict", &verdict.words), ("commits", &commits), ("files", &whole_files.join("\n"))],
+  );
+  let sections: Vec<_> = since
+    .iter()
+    .filter_map(|branch| branch.since.as_ref().map(|since| (branch, since)))
+    .filter(|(_, since)| !since.diff.trim().is_empty())
+    .collect();
+  let size: usize = sections.iter().map(|(_, since)| since.diff.len()).sum();
+
+  if sections.is_empty() {
+    told.push_str(&JOB_REVIEW.stage_since_none);
+
+    return Ok(Some(told));
+  }
+
+  let conflicted = |files: Vec<&String>| match files.is_empty() {
+    true => String::new(),
+    false => {
+      let files: Vec<&str> = files.into_iter().map(String::as_str).collect();
+
+      fill_marks(&JOB_REVIEW.stage_since_conflicted, &[("files", &files.join(", "))])
+    }
+  };
+
+  if size <= JOB_REVIEW.stage_diff_most {
+    for (branch, since) in &sections {
+      let repository = match since.fresh {
+        true => format!("{} (not in the verdict, its whole change)", branch.repository),
+        false => branch.repository.clone(),
+      };
+
+      told.push_str(&fill_marks(
+        &JOB_REVIEW.stage_since,
+        &[
+          ("repository", &repository),
+          ("conflicted", &conflicted(since.conflicted.iter().collect())),
+          ("diff", &since.diff),
+        ],
+      ));
+    }
+
+    return Ok(Some(told));
+  }
+
+  let diffs: Vec<_> = sections
+    .iter()
+    .map(|(branch, since)| DiffFile {
+      repository: &branch.repository,
+      checkout: branch.checkout.as_deref(),
+      diff: &since.diff,
+    })
+    .collect();
+  let files = write_diff_files(&folder.join("since"), item, &JOB_REVIEW.stage_since_file, &diffs).await?;
+
+  told.push_str(&fill_marks(
+    &JOB_REVIEW.stage_since_files,
+    &[
+      (
+        "conflicted",
+        &conflicted(sections.iter().flat_map(|(_, since)| &since.conflicted).collect()),
+      ),
+      ("files", &files.join("\n")),
+    ],
+  ));
+
+  Ok(Some(told))
 }
 
 /// The role the plan's first stage runs as; the role a job runs as where the plan names no stage
