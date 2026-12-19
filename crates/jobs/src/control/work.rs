@@ -785,6 +785,10 @@ fn instruction_lines(instruction: &Value) -> Vec<String> {
   lines
 }
 
+/// The entry holding the sheet of the rows the services of the deployment left in a brain (the gate's
+/// `docs/reference-selection.md`), which says how a supervisor works with them and nothing a job does.
+const SERVICES_SHEET: &str = "holders/sheet.md";
+
 /// A prompt with the entries the gate's reading attaches under a heading of their own, each
 /// named by its path and source; the prompt stands alone where no entry came.
 fn with_reference(prompt: &str, entries: &[bmo_gate_client::Entry]) -> String {
@@ -814,7 +818,8 @@ pub async fn reading_reaches(ground: &Ground, supervisor: &str) -> bool {
 /// the run, read from the brain of the supervisor the job works for: the one that ordered its item, whose account
 /// the item is filed under. The road reads a named agent's brain whole, with no room, no situation and no
 /// line to say what to pick, so a job with no instruction takes what attaches just as a lineless round
-/// does: the org sheet, and the sheet of the rows the services of the deployment left in that brain.
+/// does, the org sheet among it, but never the sheet of the rows the services of the deployment left in that
+/// brain.
 /// A job working for nobody stands as it was.
 pub async fn referenced(
   gate: &dyn agency_server::peers::gate::Gate,
@@ -832,7 +837,10 @@ pub async fn referenced(
     .unwrap_or_default();
 
   match gate.reference(supervisor, lines).await {
-    Ok(entries) => with_reference(prompt, &entries),
+    Ok(mut entries) => {
+      entries.retain(|entry| entry.path != SERVICES_SHEET);
+      with_reference(prompt, &entries)
+    }
     Err(why) => {
       eprintln!("job: the gate's reading was not handed: {why}");
 

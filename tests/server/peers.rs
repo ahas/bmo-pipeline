@@ -810,50 +810,68 @@ async fn a_job_s_reference_is_read_for_the_supervisor_that_ordered_its_item() {
   assert!(gate.asked().is_empty(), "no supervisor to work for, none to read for");
 }
 
-/// A gate whose every reading comes back as the holders' sheet, writing down the lines each was asked over.
-#[derive(Default)]
-struct Sheet(std::sync::Mutex<Vec<Vec<String>>>);
+/// A gate whose every reading comes back as the sheets at these paths, writing down the lines each was asked
+/// over.
+struct Sheets {
+  paths: &'static [&'static str],
+  asked: std::sync::Mutex<Vec<Vec<String>>>,
+}
 
-impl Gate for Sheet {
+impl Gate for Sheets {
   fn reference<'a>(
     &'a self,
     _supervisor: &'a str,
     lines: Vec<String>,
   ) -> Asking<'a, Vec<bmo_gate_client::Entry>> {
-    self.0.lock().unwrap().push(lines);
+    self.asked.lock().unwrap().push(lines);
 
     Box::pin(async move {
-      Ok(vec![bmo_gate_client::Entry {
-        path: "holders/sheet.md".to_owned(),
-        text: "- [unit#3] the unit stands for order".to_owned(),
-        source: "memory".to_owned(),
-      }])
+      Ok(
+        self
+          .paths
+          .iter()
+          .map(|path| bmo_gate_client::Entry {
+            path: (*path).to_owned(),
+            text: format!("the text of {path}"),
+            source: "memory".to_owned(),
+          })
+          .collect(),
+      )
     })
   }
 }
 
-impl Sheet {
+impl Sheets {
+  fn of(paths: &'static [&'static str]) -> Self {
+    Self {
+      paths,
+      asked: Default::default(),
+    }
+  }
+
   fn asked(&self) -> Vec<Vec<String>> {
-    std::mem::take(&mut *self.0.lock().unwrap())
+    std::mem::take(&mut *self.asked.lock().unwrap())
   }
 }
 
-// The sheet the supervisor a job works for left is one of the entries the reading attaches with no pick, so the
-// job takes it onto its first prompt even with no instruction to say lines: what attaches goes to a lineless
-// send too.
+// A job's reading is asked for even with no instruction to say lines, since what attaches goes to a lineless send
+// too; of what it answers, the sheet of the services' rows is left out of the job's first prompt.
 #[tokio::test]
-async fn a_job_takes_the_sheet_of_the_supervisor_it_works_for_even_with_no_instruction() {
+async fn a_job_s_first_prompt_leaves_out_the_sheet_of_the_services_rows() {
   use agency_jobs::control::work::referenced;
 
-  let gate = Sheet::default();
+  let gate = Sheets::of(&["holders/sheet.md"]);
+
+  assert_eq!(referenced(&gate, "bmo", &json!({}), "the prompt").await, "the prompt");
+  assert_eq!(gate.asked(), [Vec::<String>::new()], "asked with no line, and asked at all");
+
+  let gate = Sheets::of(&["organisation/sheet.md", "holders/sheet.md"]);
   let prompt = referenced(&gate, "bmo", &json!({}), "the prompt").await;
 
   assert!(prompt.starts_with("the prompt\n\n## Reference\n"), "{prompt}");
-  assert!(prompt.contains("`holders/sheet.md` (memory)"), "{prompt}");
-  assert!(prompt.contains("- [unit#3] the unit stands for order"), "{prompt}");
-  let asked = gate.asked();
-
-  assert_eq!(asked, [Vec::<String>::new()], "asked with no line, and asked at all");
+  assert!(prompt.contains("`organisation/sheet.md` (memory)"), "{prompt}");
+  assert!(prompt.contains("the text of organisation/sheet.md"), "{prompt}");
+  assert!(!prompt.contains("holders/sheet.md"), "{prompt}");
 }
 
 // The job's reading follows the two switches a chat round follows, those of the supervisor it works for: off
