@@ -4289,7 +4289,254 @@ async fn work_no_word_ran_the_checks_on_is_told_with_its_failures_when_its_verif
   assert!(kept.contains(&line), "{kept}");
 }
 
-// `POST /work-done` keeps a running job's word that its work is done, named by its run, with where its checkout
+// The word of a part runs no check while another part stands behind it: the first part's word is kept as it was,
+// and only the last part's word, which leads to the verification, runs the checks and is refused where one fails
+// (docs/job-review.md, "The worker's word that the work is done" and "Parts").
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_part_s_word_runs_no_check_and_the_last_part_s_is_refused_where_one_fails() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(146, item(146, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-2p", 74, 146, &fixed_plan(), 1).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stages" = NULL, "review_stage" = NULL, "review_step" = NULL WHERE "id" = 74"#,
+      vec![],
+    )
+    .await;
+  let base = checkout_of(&scratch, home.path(), "worker-2p", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-2p", "work/146");
+
+  agency_jobs::job_review::opened(&ground, 74).await.expect("the review opened");
+  said_done_in(&ground, 74, &[], &["Mend the guard", "Mend its test"]).await;
+  agency_jobs::job_review::reported(&ground, 74, "The work divides in two.", None, true)
+    .await
+    .expect("part one is handed over");
+
+  work_check(&scratch, "red", "exit 1", "Mend it.").await;
+
+  said_done_part(&ground, 74, 1).await;
+  assert_eq!(
+    settings::get(scratch.db(), &agency_jobs::work_checks::kept_key(74)).await.unwrap(),
+    None,
+    "the first part's word runs no check"
+  );
+
+  agency_jobs::job_review::reported(&ground, 74, "Part one is built.", None, true)
+    .await
+    .expect("part two is handed over");
+
+  let refused =
+    agency_jobs::job_review::say_done(&ground, 74, None, Vec::new(), Vec::new(), Vec::new(), None, Some(2))
+      .await
+      .expect_err("the last part's word, which leads to the verification, is refused");
+
+  assert_eq!(refused.code.as_deref(), Some("checks-failed"), "{}", refused.error);
+  assert_eq!(refused.error, "Mend it.");
+  assert_eq!(
+    settings::get(scratch.db(), &agency_jobs::job_review::said_done_key(74, None))
+      .await
+      .unwrap(),
+    None,
+    "the refused word keeps nothing"
+  );
+}
+
+// The rework a failed verification hands back runs the checks on its word too, and the check is told where each
+// repository stood when the verdict was written: `judged` carries the commit the verifier failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_after_a_failed_verification_runs_the_checks_told_the_verdict_s_commit() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(147, item(147, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-rf", 75, 147, &fixed_plan(), 3).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-rf", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  crate::support::git::git(&["-C", &at, "checkout", "-q", "-b", "work/147"]);
+  std::fs::write(std::path::Path::new(&base).join("guard.txt"), "cut\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "guard.txt"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "cut the guard"]);
+  let judged = crate::support::git::git(&["-C", &at, "rev-parse", "HEAD"]);
+
+  // The verifier's fail: the stage's verdict stands on that commit.
+  agency_jobs::job_review::reported(&ground, 75, "The guard still refuses a good command.", None, true)
+    .await;
+
+  // The rework's send went out and mended the guard with a commit of its own.
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 75"#, vec![]).await;
+  std::fs::write(std::path::Path::new(&base).join("rework.txt"), "mended\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "rework.txt"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "mend the guard"]);
+  let head = crate::support::git::git(&["-C", &at, "rev-parse", "HEAD"]);
+
+  let ran = home.path().join("ran.jsonl");
+  work_check(
+    &scratch,
+    "record",
+    &format!("printf '%s\\n' \"$BMO_CHECK_REPOSITORIES\" >> {}", ran.display()),
+    "never told",
+  )
+  .await;
+
+  say_done_for_checks(&ground, 75).await.expect("the checks pass on the rework's word");
+
+  let told: Vec<Value> = std::fs::read_to_string(&ran)
+    .expect("the check ran on the rework's word")
+    .lines()
+    .map(|line| serde_json::from_str(line).expect("the check was told the repositories as JSON"))
+    .collect();
+
+  assert_eq!(told.len(), 1, "the check ran once, on the word: {told:?}");
+  let repos = told[0].as_array().expect("the check was told the repositories as a JSON array");
+
+  assert_eq!(repos.len(), 1, "the job holds one checkout: {repos:?}");
+  assert_eq!(repos[0]["repository"], "worker-rf");
+  assert_eq!(repos[0]["commit"], head, "the check stands where the checkout stands now");
+  assert_eq!(repos[0]["judged"], judged, "the check is told where the checkout stood at the verdict");
+}
+
+// A word refused by a failed check runs the stage on no further: the send ends with its report all the same, and
+// the verification does not open — the work stays with the coder (docs/job-review.md, "The worker's word that the
+// work is done").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_word_does_not_open_the_verification_when_the_send_ends_with_its_report() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(148, item(148, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-rv", 76, 148, &fixed_plan(), 2).await;
+  checkout_of(&scratch, home.path(), "worker-rv", true, false).await;
+  work_check(&scratch, "lint", "echo the lint is red; exit 1", "Mend {repository}: {output}").await;
+
+  let refused = say_done_for_checks(&ground, 76).await.expect_err("a failed check refuses the word");
+
+  assert_eq!(refused.code.as_deref(), Some("checks-failed"), "{}", refused.error);
+
+  agency_jobs::job_review::reported(&ground, 76, "The guard is mended.", None, true).await;
+
+  assert_eq!(
+    stands(&scratch, 76).await["stage"],
+    json!(2),
+    "the refused word ran the stage on to no verification"
+  );
+  let held = peers.lock().unwrap();
+  let kinds: Vec<&str> = held.reviews[&148].iter().filter_map(|one| one["kind"].as_str()).collect();
+
+  assert_eq!(kinds, ["report"], "the send ended with its report all the same: {kinds:?}");
+}
+
+// A verification opened again on a stage whose record holds a verdict is told the checks too: the section stands
+// beside the last verdict in what the verifier is handed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_verification_is_told_the_checks_beside_the_verdict_it_revisits() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(149, item(149, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-rj", 77, 149, &fixed_plan(), 3).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-rj", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  crate::support::git::git(&["-C", &at, "checkout", "-q", "-b", "work/149"]);
+  std::fs::write(std::path::Path::new(&base).join("guard.txt"), "cut\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "guard.txt"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "cut the guard"]);
+
+  agency_jobs::job_review::reported(&ground, 77, "The guard still refuses a good command.", None, true)
+    .await;
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 77"#, vec![]).await;
+  std::fs::write(std::path::Path::new(&base).join("rework.txt"), "mended\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "rework.txt"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "mend the guard"]);
+
+  work_check(&scratch, "lint", "true", "never told").await;
+  say_done_for_checks(&ground, 77).await.expect("the checks pass");
+
+  let handed =
+    agency_jobs::job_review::reported(&ground, 77, "The guard now takes a good command.", None, true)
+      .await
+      .expect("the rework ran on to the verification");
+  let review = &policy::job_review::JOB_REVIEW;
+  let line = policy::fill_marks(
+    &review.stage_checks_one,
+    &[("label", "lint"), ("repository", "worker-rj"), ("outcome", &review.stage_checks_passed)],
+  );
+
+  assert!(
+    handed.words.contains(&last_verdict_heading()),
+    "the stage revisits its earlier verdict: {}",
+    handed.words
+  );
+  assert!(
+    handed.words.contains(&line),
+    "the re-verification is told the checks the word ran: {}",
+    handed.words
+  );
+}
+
+// A verification a resumed job opens on runs the checks where it stands and hands the findings over: the job said
+// no word, so the checks run as the stage opens and what failed goes to the verifier with the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_a_resumed_job_opens_on_runs_the_checks_where_it_stands() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  stopped_and_resumed(&scratch, 78, 79, 150, 3).await;
+  let now = now_ms();
+
+  scratch
+    .run(
+      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+           "changed_at")
+         VALUES (79, 150, 'harness', 'worker-r', 'running', $1, $1)"#,
+      vec![now.into()],
+    )
+    .await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-r", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  crate::support::git::git(&["-C", &at, "checkout", "-q", "-b", "work/150"]);
+  std::fs::write(std::path::Path::new(&base).join("work.txt"), "done\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "work.txt"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "work"]);
+
+  push_review(&peers, 150, 78, "report", 2, "worker", json!({}), "The guard is mended.");
+  work_check(&scratch, "lint", "echo red; exit 1", "Mend {repository}: {output}").await;
+
+  let opening = agency_jobs::job_review::opened(&ground, 79)
+    .await
+    .expect("the review opens on the verification");
+  let review = &policy::job_review::JOB_REVIEW;
+  let line = policy::fill_marks(
+    &review.stage_checks_one,
+    &[
+      ("label", "lint"),
+      ("repository", "worker-r"),
+      (
+        "outcome",
+        &policy::fill_marks(&review.stage_checks_failed, &[("words", "Mend worker-r: red")]),
+      ),
+    ],
+  );
+
+  assert!(
+    opening.contains(&line),
+    "the checks run where the resumed verification opens: {opening}"
+  );
+}
 // stands and the checks it names, for the send's end to take; it refuses a word it cannot keep
 // (docs/api.md, 「assignments and jobs」).
 #[tokio::test(flavor = "multi_thread")]

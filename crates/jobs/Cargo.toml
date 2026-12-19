@@ -23,7 +23,6 @@ chrono = { workspace = true, features = ["clock"] }
 clap.workspace = true
 credential.workspace = true
 futures-util.workspace = true
-libc.workspace = true
 harness-machine = { path = "../../../agency/crates/harness-machine" }
 herdr = { path = "../../../agency/crates/herdr" }
 policy = { path = "../../../agency/crates/policy" }
