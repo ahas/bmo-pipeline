@@ -2996,7 +2996,7 @@ async fn wait_for_road(
   // A fallback that reads open though the job waits was left for what no reading sees, so the wait passes over the
   // roads the job left; where none does, each of them is closed by its reading and wakes the job as it reopens.
   let role = job.role(ground).await?;
-  let left = match fallback_for_job(ground, job, Some(&role), standing, resolution, &[]).await? {
+  let left = match fallback_for_job(ground, job, Some(&role), standing, standing, resolution, &[]).await? {
     Some(_) => left,
     None => &[],
   };
@@ -3046,7 +3046,10 @@ async fn wait_for_road(
     };
 
     if now.road().is_some()
-      || (now.clear() && fallback_for_job(ground, job, Some(&role), standing, &now, left).await?.is_some())
+      || (now.clear()
+        && fallback_for_job(ground, job, Some(&role), standing, standing, &now, left)
+          .await?
+          .is_some())
     {
       hold_job(ground, job.id, None, false).await;
       noted_line(ground, job.id, "A road is open, going out").await;
@@ -3088,7 +3091,7 @@ pub async fn carry_job<C: Carrier>(
     None => standing_road(ground, job.id).await,
   };
   let standing = match moved_road {
-    Some(road)
+    Some((road, _))
       if !seat_runs(
         ground,
         &role,
@@ -3112,15 +3115,44 @@ pub async fn carry_job<C: Carrier>(
   let asked_by = Some(job.holder).filter(|name| !name.is_empty());
   // The model the job was asked on, written back on its row where it leaves a fallback that cannot carry it; none
   // where the job stood on a fallback before this carrying began, whose row names that fallback's alone.
-  let asked_on = item.filter(|_| standing.is_none()).cloned();
-  // The job's own road for its item's model, the road it goes out on first; a road it stands on that is not this
-  // one is a fallback it moved onto.
-  let own_road = own_road_on(ground, job, role, item).await?;
+  let asked_on = item.filter(|_| standing.as_ref().is_none_or(|(_, origin)| *origin)).cloned();
+  // The road the job set out on, kept on its row once its first send goes out, is its own road while its agent
+  // still lists it for the job's model; any other road it stands on is a fallback it moved onto, and its own road
+  // is the first of the list after that fallback with the job's model (docs/role-agents.md, 「An agent's roads」).
+  let mut origin_kept = false;
+  let mut standing = standing;
+  let mut own_road = None;
+
+  if let Some((road, true)) = &standing {
+    let listed = roads_of_job(ground, job, role).await?.iter().any(|listed| {
+      same_road(listed, road)
+        && item.is_none_or(|pin| listed.provider == pin.provider && listed.model == pin.model)
+    });
+
+    if listed {
+      own_road = Some(road.clone());
+      origin_kept = true;
+    } else {
+      standing = None;
+    }
+  }
+
+  let standing = standing.map(|(road, _)| road);
+
+  if own_road.is_none() {
+    own_road = own_road_on(ground, job, role, item, standing.as_ref().filter(|_| !origin_kept)).await?;
+  }
   // Whom the job's runs are for: its seat's owner, else its holder's, whose logins alone its roads walk, on the
   // roads of the seats it may be let in on alone.
   let user = job_carrying(ground, job).await;
   let taker = job_taker(ground, job).await?;
   let mut on_fallback: Option<agency_server::order::Entry> = standing.or_else(|| own_road.clone());
+  // The road the job's walk of its agent's list set out on: the walk goes round the list once from it, whatever the
+  // cursor does meanwhile.
+  let mut origin: Option<agency_server::order::Entry> = match &on_fallback {
+    Some(road) => Some(road.clone()),
+    None => roads_of_job(ground, job, role).await?.into_iter().next(),
+  };
   // Why the job moved onto its fallback, kept for the road the next send goes out on.
   let mut fell_back_why: Option<String> = None;
   let mut left: Vec<Closed> = vec![];
@@ -3179,7 +3211,8 @@ pub async fn carry_job<C: Carrier>(
       if !answered_it_cannot_serve
         && clear
         && let Some((fallback, why)) =
-          fallback_for_job(ground, job, role, on_fallback.as_ref(), &resolution, &left).await?
+          fallback_for_job(ground, job, role, origin.as_ref(), on_fallback.as_ref(), &resolution, &left)
+            .await?
       {
         let words = format!("{}/{}", fallback.provider, fallback.model);
         let line = format!(
@@ -3189,8 +3222,9 @@ pub async fn carry_job<C: Carrier>(
         noted_line(ground, job.id, &line).await;
         eprintln!("job {}: {line}", job.id);
         if job.branch.is_none() {
-          fallback_written(ground, job.id, &fallback).await;
+          standing_written(ground, job.id, &fallback, false).await;
         }
+        origin_kept = false;
 
         prompt = crate::job_handoff::ahead(
           &crate::job_handoff::road_stopped(ground, job.id).await.text,
@@ -3212,6 +3246,11 @@ pub async fn carry_job<C: Carrier>(
       // the session it had kept.
       if !answered_it_cannot_serve && on_fallback.is_some() && on_fallback != own_road {
         on_fallback = own_road.clone();
+        origin = match &own_road {
+          Some(road) => Some(road.clone()),
+          None => roads_of_job(ground, job, role).await?.into_iter().next(),
+        };
+        origin_kept = false;
 
         if job.branch.is_none() {
           fallback_left(ground, job.id, asked_on.as_ref()).await;
@@ -3239,6 +3278,10 @@ pub async fn carry_job<C: Carrier>(
         return Ok(None);
       }
 
+      origin = match &on_fallback {
+        Some(road) => Some(road.clone()),
+        None => roads_of_job(ground, job, role).await?.into_iter().next(),
+      };
       left.clear();
       last = None;
       last_stop = None;
@@ -3303,6 +3346,16 @@ pub async fn carry_job<C: Carrier>(
 
     carrier.walks(walked.clone());
     carrier.keeps(&chosen);
+
+    // The road the job sets out on is kept on its row, so a send after this one goes out on it again wherever its
+    // agent's cursor has moved to meanwhile.
+    if job.branch.is_none()
+      && !origin_kept
+      && let Some(road) = on_fallback.as_ref().filter(|road| Some(*road) == own_road.as_ref())
+    {
+      standing_written(ground, job.id, road, true).await;
+      origin_kept = true;
+    }
 
     let carried = Box::pin(carrier.carry(&taken, &entry, &prompt));
     let (end, ran_out) = Box::pin(metered_carry(ground, job, &taken, &chosen, carried)).await?;
@@ -3720,21 +3773,26 @@ async fn fallback_for_job(
   ground: &Ground,
   job: &Carried<'_>,
   role: Option<&str>,
+  origin: Option<&agency_server::order::Entry>,
   standing: Option<&agency_server::order::Entry>,
   refused: &road::Resolution,
   left: &[Closed],
 ) -> Result<Option<(agency_server::order::Entry, String)>, String> {
-  let roads = roads_of_job(ground, job, role).await?;
+  let mut roads = roads_of_job(ground, job, role).await?;
+
+  // An agent's list is gone round once from the road the job set out on, where the cursor stands now and later
+  // does not matter; the roads of seats a stage names no agent for keep their own order.
+  if let Some(origin) = origin
+    && job.agent(ground).await.is_some()
+  {
+    rotate_to(&mut roads, origin, false);
+  }
+
   // Past the road the job stands on, its login with it, where it stands on one of these roads; from the first
   // road where it stands on none, since the road its first send was refused on is the one its item
   // names, which need not be the agent's own (docs/role-agents.md, 「An agent's roads」).
   let from = standing
-    .and_then(|standing| {
-      roads.iter().position(|road| {
-        (&road.provider, &road.model, &road.account)
-          == (&standing.provider, &standing.model, &standing.account)
-      })
-    })
+    .and_then(|standing| roads.iter().position(|road| same_road(road, standing)))
     .map_or(0, |at| at + 1);
   let mut why = refused
     .sentence()
@@ -3775,6 +3833,18 @@ async fn fallback_for_job(
   }
 
   Ok(None)
+}
+
+fn same_road(a: &agency_server::order::Entry, b: &agency_server::order::Entry) -> bool {
+  (&a.provider, &a.model, &a.account) == (&b.provider, &b.model, &b.account)
+}
+
+// The list turned so `road` leads it, or, where `past`, so the road after it does and it comes last; a list that
+// does not hold the road is left as it is.
+fn rotate_to(roads: &mut [agency_server::order::Entry], road: &agency_server::order::Entry, past: bool) {
+  if let Some(at) = roads.iter().position(|listed| same_road(listed, road)) {
+    roads.rotate_left(at + usize::from(past));
+  }
 }
 
 // The roads of the seats the line may let a stage naming no agent in on, every seat's first before any's second:
@@ -3827,15 +3897,40 @@ async fn worker_node(ground: &Ground, worker: &str) -> Result<Option<String>, St
   )
 }
 
-/// The job's row moved onto a fallback road of its agent, so a screen and a relaunch read the road it stands on.
-async fn fallback_written(ground: &Ground, job: i64, fallback: &agency_server::order::Entry) {
+/// The road a job's row keeps: the fallback road of its agent it moved onto, or, where `origin`, the road it set out
+/// on, so a screen and a relaunch read the road it stands on.
+async fn standing_written(ground: &Ground, job: i64, road: &agency_server::order::Entry, origin: bool) {
+  if origin {
+    let _ = store::run(
+      &ground.db,
+      r#"UPDATE "jobs" SET "standing_road" = $1 WHERE "id" = $2"#,
+      vec![
+        serde_json::to_string(&Standing {
+          road: road.clone(),
+          origin,
+        })
+        .ok()
+        .into(),
+        job.into(),
+      ],
+    )
+    .await;
+
+    return;
+  }
+
   let _ = store::run(
     &ground.db,
     r#"UPDATE "jobs" SET "item_provider" = $1, "item_model" = $2, "standing_road" = $3 WHERE "id" = $4"#,
     vec![
-      fallback.provider.clone().into(),
-      fallback.model.clone().into(),
-      serde_json::to_string(fallback).ok().into(),
+      road.provider.clone().into(),
+      road.model.clone().into(),
+      serde_json::to_string(&Standing {
+        road: road.clone(),
+        origin,
+      })
+      .ok()
+      .into(),
       job.into(),
     ],
   )
@@ -3899,12 +3994,21 @@ async fn own_road_on(
   job: &Carried<'_>,
   role: Option<&str>,
   item: Option<&Pin>,
+  fallback: Option<&agency_server::order::Entry>,
 ) -> Result<Option<agency_server::order::Entry>, String> {
   let Some(item) = item else { return Ok(None) };
+  let mut roads = roads_of_job(ground, job, role).await?;
+
+  // A job standing on a fallback of its agent goes back to the road after it, the fallback itself the last it may
+  // come back to.
+  if let Some(fallback) = fallback
+    && job.agent(ground).await.is_some()
+  {
+    rotate_to(&mut roads, fallback, true);
+  }
 
   Ok(
-    roads_of_job(ground, job, role)
-      .await?
+    roads
       .into_iter()
       .find(|road| road.provider == item.provider && road.model == item.model),
   )
@@ -3921,7 +4025,7 @@ async fn roads_of_job(
       agency_server::role_agents::named(&ground.db, &name)
         .await
         .map_err(|why| why.detail)?
-        .map(|agent| agent.roads())
+        .map(|agent| agent.walk())
         .unwrap_or_default(),
     ),
     None => unnamed_roads(ground, job, role).await,
@@ -3947,14 +4051,26 @@ async fn fallback_left(ground: &Ground, job: i64, asked_on: Option<&Pin>) {
 
 /// The road of its agent the job moved onto in an earlier send, its account with it, as its row keeps it; none
 /// where the job stands on the road it was asked on (docs/role-agents.md, 「An agent's roads」).
-async fn standing_road(ground: &Ground, job: i64) -> Option<agency_server::order::Entry> {
+async fn standing_road(ground: &Ground, job: i64) -> Option<(agency_server::order::Entry, bool)> {
   let row = one(&ground.db, r#"SELECT "standing_road" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
     .await
     .ok()
     .flatten()?;
   let text = row.try_get::<Option<String>>("", "standing_road").ok().flatten()?;
 
-  serde_json::from_str(&text).ok()
+  serde_json::from_str::<Standing>(&text)
+    .ok()
+    .map(|standing| (standing.road, standing.origin))
+}
+
+/// What a job's `standing_road` holds: a road of its agent, marked where it is the road the job set out on; a row
+/// written without the mark names a fallback the job moved onto.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Standing {
+  #[serde(flatten)]
+  road: agency_server::order::Entry,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  origin: bool,
 }
 
 /// The agent a job's item names, as its row keeps it from the launch (docs/repositories.md, 「An agent an item
