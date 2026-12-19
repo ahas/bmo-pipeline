@@ -1086,10 +1086,13 @@ async fn a_job_waiting_long_for_a_busy_agent_offers_its_stage_and_still_takes_th
     }
 
     assert_eq!(job_column(&scratch, "held_for").await.as_deref(), Some(words.as_str()));
+    let told = r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 7 AND "wait_unowed_at" IS NOT NULL"#;
+
     assert!(
       stage_waits::every(scratch.db()).await.unwrap().is_empty(),
       "nothing is offered before the span"
     );
+    assert_eq!(scratch.count(told, vec![]).await, 0, "nothing is told before the span");
 
     let span = policy::job_review::JOB_REVIEW.busy_seat_offer_seconds * 1000;
 
@@ -1099,8 +1102,6 @@ async fn a_job_waiting_long_for_a_busy_agent_offers_its_stage_and_still_takes_th
         vec![(now_ms() - span - 1).into()],
       )
       .await;
-
-    let told = r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 7 AND "wait_unowed_at" IS NOT NULL"#;
 
     while scratch.count(told, vec![]).await == 0 {
       tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1117,7 +1118,10 @@ async fn a_job_waiting_long_for_a_busy_agent_offers_its_stage_and_still_takes_th
   };
   let asking =
     tokio::time::timeout(Duration::from_secs(30), agency_jobs::control::work::job_seat(&ground, 7, &asked));
-  let (seat, ()) = tokio::join!(asking, waiting);
+  let watched = tokio::time::timeout(Duration::from_secs(20), waiting);
+  let (seat, watched) = tokio::join!(asking, watched);
+
+  watched.expect("the offer is seen in time");
 
   assert!(
     seat.expect("the freed agent is taken").unwrap().is_some(),

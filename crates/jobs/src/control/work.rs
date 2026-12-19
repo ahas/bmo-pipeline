@@ -1423,8 +1423,9 @@ async fn seat_hold_words(ground: &Ground, id: i64, role: &str, agent: Option<&st
 
 // A job's own send that has waited for the agent its stage names past the policy's span, while another job keeps
 // that agent, offers the stage to a free seat: the wait is kept as a `StageWait` naming the agent, and the orderer
-// is told of it as the record is first written (docs/job-review.md, 「A stage moved to another seat」).
-async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> Result<(), String> {
+// is told of it as the record is first written (docs/job-review.md, 「A stage moved to another seat」). True once
+// that is settled, so the wait looks no further.
+async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> Result<bool, String> {
   let row = one(
     &ground.db,
     r#"SELECT "item_id", "worker_name", "review_stage", "review_stages", "review_nodes", "held_for", "wait_since"
@@ -1433,7 +1434,7 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
   )
   .await
   .map_err(|why| why.to_string())?;
-  let Some(row) = row else { return Ok(()) };
+  let Some(row) = row else { return Ok(true) };
   let since: Option<i64> = row.try_get("", "wait_since").map_err(|why| why.to_string())?;
   let span = policy::job_review::JOB_REVIEW.busy_seat_offer_seconds.saturating_mul(1000);
 
@@ -1443,7 +1444,7 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
       .map_err(|why| why.detail)?
       .is_none()
   {
-    return Ok(());
+    return Ok(false);
   }
 
   let under: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
@@ -1455,20 +1456,20 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
 
   // A job at its final report stands at no stage.
   if under.is_none() && !plan.is_empty() {
-    return Ok(());
+    return Ok(true);
   }
 
   let pipeline =
     crate::job_review::pipeline_kept(row.try_get("", "review_nodes").map_err(|why| why.to_string())?)?;
   let total = plan.len().max(pipeline.node.len());
   let Some(node) = pipeline_graph::seat_node_at(&pipeline, under.unwrap_or(1), total) else {
-    return Ok(());
+    return Ok(true);
   };
-  let Some(config) = stage_seats_of(ground, id).await? else { return Ok(()) };
-  let Some(seat) = config.stages.get(&node.key) else { return Ok(()) };
+  let Some(config) = stage_seats_of(ground, id).await? else { return Ok(true) };
+  let Some(seat) = config.stages.get(&node.key) else { return Ok(true) };
 
   if seat.agent.as_deref() != Some(agent) || stage_waits::read(&ground.db, id, &node.key).await?.is_some() {
-    return Ok(());
+    return Ok(true);
   }
 
   let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
@@ -1506,7 +1507,7 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
 
   hold_job(ground, id, Some(hold), true).await;
 
-  Ok(())
+  Ok(true)
 }
 
 // The words a job is already held with for the seat it waits behind, none where it is held for another thing.
@@ -5906,6 +5907,7 @@ async fn waited_in_line(
 ) -> Result<Option<Request>, String> {
   let seats = seats::of(ground);
   let mut told = false;
+  let mut offer_settled = false;
   // A job written waiting for its seat (docs/api.md, 「assignments and jobs」) that the line lets in at its first
   // ask after all goes out with its hold cleared.
   let written_held = branch.is_none() && job_held(ground, id).await;
@@ -5989,11 +5991,14 @@ async fn waited_in_line(
       return Ok(None);
     }
 
-    if branch.is_none()
+    if !offer_settled
+      && branch.is_none()
       && let Some(agent) = asked.wanted.agent
-      && let Err(why) = offer_busy_stage(ground, id, asked.wanted.role, agent).await
     {
-      eprintln!("job {id}: its stage was not offered to a free seat: {why}");
+      match offer_busy_stage(ground, id, asked.wanted.role, agent).await {
+        Ok(settled) => offer_settled = settled,
+        Err(why) => eprintln!("job {id}: its stage was not offered to a free seat: {why}"),
+      }
     }
 
     tokio::time::sleep(SLOT_ASK_EVERY).await;
