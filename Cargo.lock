@@ -20,6 +20,7 @@ dependencies = [
  "futures-util",
  "harness-machine",
  "herdr",
+ "libc",
  "policy",
  "regex",
  "reqwest",

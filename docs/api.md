@@ -63,6 +63,24 @@ command and the words are not empty and within the policy's `label_most`, `comma
 `timeoutSeconds` is from 1 to `timeout_most`; each of `repositories` is a repository the store holds, written by the
 name it has now, and none is every repository.
 
+### Where they run
+
+The checks run inside `POST /work-done` (agency's docs/job-review.md, 「The worker's word that the work is done」), on
+the checkouts the job holds, where the word leads on to a verification: the node the running one reaches by ending
+its step is a `check` node, a review or a tool in between passed over. A branch's word, `--blocked` and the close run
+none. Every enabled check runs and the results are gathered: where any failed the word is refused 409
+`checks-failed` with the words of those checks, and nothing is kept; where main or a commit cannot be read it is 503
+`checks-unread`. With no enabled check nothing is run and git is not called. A command runs under `sh -c` in the
+checkout with an emptied environment: `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR`, `XDG_RUNTIME_DIR` and
+`BMO_DATA_DIR`, and `BMO_CHECK_REPOSITORY`, `BMO_CHECK_COMMIT`, `BMO_CHECK_MAIN` and `BMO_CHECK_REPOSITORIES` (a JSON
+list of `{repository, path, commit, main, changed, judged}`). It passes on exit code 0; one that cannot start or runs
+past its time fails, and its children end with it. A check runs in each checkout whose commit main does not hold, or,
+where it is `once`, once a job.
+
+The findings of a word that passed stand in the settings row `job_work_checks:<job>` with where the checkouts stood,
+and the verification is told them; where none match the checkouts as they stand (a supervisor's pass, a job taken up
+again) the checks run as the stage opens and the failed ones are told too. The row goes with the job's end.
+
 ## Pipelines
 
 A job runs on a pipeline: a graph of nodes and the edges between them. The store keeps every pipeline by name and

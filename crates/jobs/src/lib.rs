@@ -30,6 +30,7 @@ pub mod seats;
 pub mod sessions;
 pub mod words;
 pub mod work_check_store;
+pub mod work_checks;
 
 pub mod control {
   pub mod borrowings;

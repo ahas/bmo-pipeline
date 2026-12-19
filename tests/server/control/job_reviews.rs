@@ -4114,6 +4114,181 @@ async fn a_word_left_behind_by_a_checkout_that_moved_does_not_stand() {
   sent_back_with_the_question(&scratch, &peers, 46, 86).await;
 }
 
+// A configured check, enabled, for the tests of the checks run when the work is said to be done.
+async fn work_check(scratch: &Scratch, name: &str, command: &str, words: &str) {
+  scratch
+    .run(
+      r#"INSERT INTO "work_checks" ("name", "label", "command", "words", "enabled", "timeout_seconds", "updated_at")
+         VALUES ($1, $1, $2, $3, true, 30, 0)
+         ON CONFLICT ("name") DO UPDATE SET "command" = excluded."command""#,
+      vec![name.into(), command.into(), words.into()],
+    )
+    .await;
+}
+
+async fn say_done_for_checks(
+  ground: &Arc<Ground>,
+  job: i64,
+) -> Result<(), agency_server::control::Refused> {
+  agency_jobs::job_review::say_done(ground, job, None, Vec::new(), Vec::new(), Vec::new(), None, None)
+    .await
+    .map(|_| ())
+}
+
+// The word that the work is done, said where a verification follows, runs the configured checks first: a check that
+// fails refuses it with its own words and keeps no word, and one that passes lets it stand
+// (docs/job-review.md, 「The worker's word that the work is done」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_check_refuses_the_word_that_the_work_is_done_with_its_words() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  running(&scratch, "worker-70", 70, 110, &[]).await;
+  checkout_of(&scratch, home.path(), "worker-70", true, false).await;
+  work_check(&scratch, "lint", "echo the lint is red; exit 1", "Mend {repository}: {output}").await;
+  work_check(&scratch, "fine", "true", "never told").await;
+
+  let refused = say_done_for_checks(&ground, 70).await.expect_err("a failed check refuses the word");
+
+  assert_eq!(refused.code.as_deref(), Some("checks-failed"), "{}", refused.error);
+  assert_eq!(refused.error, "Mend worker-70: the lint is red");
+  assert_eq!(
+    settings::get(scratch.db(), &agency_jobs::job_review::said_done_key(70, None))
+      .await
+      .unwrap(),
+    None,
+    "a refused word keeps nothing"
+  );
+
+  work_check(&scratch, "lint", "true", "unused").await;
+  say_done_for_checks(&ground, 70).await.expect("the checks pass");
+
+  assert!(
+    settings::get(scratch.db(), &agency_jobs::job_review::said_done_key(70, None))
+      .await
+      .unwrap()
+      .is_some()
+  );
+  assert!(
+    settings::get(scratch.db(), &agency_jobs::work_checks::kept_key(70))
+      .await
+      .unwrap()
+      .is_some(),
+    "the findings wait for the verification"
+  );
+}
+
+// A word that leads to no verification runs no check; a job with no check stands as it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_that_leads_to_no_verification_runs_no_check() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let plan = fixed_plan();
+
+  running_at(&scratch, "worker-71", 71, 111, &plan, 1).await;
+  checkout_of(&scratch, home.path(), "worker-71", true, false).await;
+  work_check(&scratch, "red", "exit 1", "Mend it.").await;
+
+  say_done_for_checks(&ground, 71)
+    .await
+    .expect("the investigation is followed by no verification");
+  assert_eq!(
+    settings::get(scratch.db(), &agency_jobs::work_checks::kept_key(71)).await.unwrap(),
+    None
+  );
+
+  scratch.run(r#"DELETE FROM "work_checks""#, vec![]).await;
+  scratch.run(r#"UPDATE "jobs" SET "review_stage" = 2 WHERE "id" = 71"#, vec![]).await;
+  say_done_for_checks(&ground, 71).await.expect("no check stands");
+  assert_eq!(
+    settings::get(scratch.db(), &agency_jobs::work_checks::kept_key(71)).await.unwrap(),
+    None
+  );
+}
+
+// The verification is told what the checks found: those the word ran where the checkouts stand as they did, else
+// checks run as the stage opens, so work a supervisor passed is told with its failures.
+async fn verification_told(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  job: i64,
+  item: i64,
+  said_first: bool,
+) -> String {
+  let (ground, _peers, _vars) = ground_on_peers(scratch, home).await;
+  let port = front(ground.clone()).await;
+  let worker = format!("worker-{job}");
+
+  running(scratch, &worker, job, item, &["Investigate", "Implement", "Verify"]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_stage" = 2 WHERE "id" = $1"#, vec![job.into()])
+    .await;
+  checkout_of(scratch, home, &worker, true, false).await;
+
+  if said_first {
+    work_check(scratch, "lint", "true", "unused").await;
+    say_done_for_checks(&ground, job).await.expect("the checks pass");
+    work_check(scratch, "lint", "exit 1", "Mend it.").await;
+  } else {
+    work_check(scratch, "lint", "echo red; exit 1", "Mend {repository}: {output}").await;
+  }
+
+  agency_jobs::job_review::reported(&ground, job, "The guard is mended.", None, true).await;
+
+  // A word said that the step is done runs the stage on by itself; a pass is the supervisor's.
+  if !said_first {
+    let (status, member) = review(port, "verifying-chat-agent", job, "pass", None).await;
+
+    assert_eq!(status, 200, "{member}");
+  }
+
+  let kept = owed_send(scratch, job).await[1].as_str().unwrap_or_default().to_owned();
+
+  if !said_first {
+    until_state(port, job, "stopped").await;
+  }
+
+  kept
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_verification_is_told_the_findings_of_the_word_that_ran_them() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let kept = verification_told(&scratch, home.path(), 72, 112, true).await;
+  let review = &policy::job_review::JOB_REVIEW;
+  let line = policy::fill_marks(
+    &review.stage_checks_one,
+    &[("label", "lint"), ("repository", "worker-72"), ("outcome", &review.stage_checks_passed)],
+  );
+
+  assert!(kept.contains(&line), "{kept}");
+  assert!(!kept.contains("Mend it."), "the findings are not run a second time: {kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_no_word_ran_the_checks_on_is_told_with_its_failures_when_its_verification_opens() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let kept = verification_told(&scratch, home.path(), 73, 113, false).await;
+  let review = &policy::job_review::JOB_REVIEW;
+  let line = policy::fill_marks(
+    &review.stage_checks_one,
+    &[
+      ("label", "lint"),
+      ("repository", "worker-73"),
+      (
+        "outcome",
+        &policy::fill_marks(&review.stage_checks_failed, &[("words", "Mend worker-73: red")]),
+      ),
+    ],
+  );
+
+  assert!(kept.contains(&line), "{kept}");
+}
+
 // `POST /work-done` keeps a running job's word that its work is done, named by its run, with where its checkout
 // stands and the checks it names, for the send's end to take; it refuses a word it cannot keep
 // (docs/api.md, 「assignments and jobs」).

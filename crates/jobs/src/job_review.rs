@@ -18,6 +18,7 @@ use store::{all, one, run};
 
 use crate::job_branches;
 use crate::watches::{closes, deploy_flush};
+use crate::work_checks;
 use agency_server::job_facts::{CLOSE, kept};
 use agency_server::job_listener::Resumed;
 use agency_server::notice_settings::orderer_examines;
@@ -2194,6 +2195,8 @@ async fn verification_content(
   content
     .push_str(&orderer_said(ground, said, standing.item, verdict.as_ref().and_then(|v| v.entry)).await?);
 
+  content.push_str(&checks_told(ground, id, standing, verdict.as_ref()).await?);
+
   if let Some(verdict) = &verdict
     && let Some(since) = since_content(ground, id, standing, verdict).await?
   {
@@ -2205,6 +2208,117 @@ async fn verification_content(
   content.push_str(&changed_diff(ground, standing.item, &standing.worker).await?);
 
   Ok(content)
+}
+
+// The stage a word that the work is done leads to, where it is a check's: the one the job's running node reaches by
+// ending its step, a review or a tool in between passed over. None where another kind of node stands there.
+fn check_stage_after(standing: &Standing) -> Option<i64> {
+  let pipeline = standing.pipeline();
+  let count = standing.stages.len();
+  let mut progress = standing.nodes_in(count)?;
+
+  for _ in 0..=pipeline.node.len() {
+    let pipeline_graph::Next::Run { stage } =
+      pipeline_graph::next(&pipeline, &mut progress, count, pipeline_graph::Outcome::Done)
+    else {
+      return None;
+    };
+
+    match pipeline_graph::node_at(&pipeline, stage, count)?.kind {
+      NodeKind::Check => return Some(stage),
+      NodeKind::Review | NodeKind::Tool => {}
+      _ => return None,
+    }
+  }
+
+  None
+}
+
+fn checks_unread(why: String) -> Refused {
+  refused(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "checks-unread",
+    format!("the checks run when the work is said to be done could not be run: {why}; say it again"),
+  )
+}
+
+// The configured checks run on the checkouts the job holds where the word leads to a verification: refused with the
+// words of those that failed, else their findings kept with where the checkouts stood for the verification to read.
+async fn work_checked(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  heads: &BTreeMap<String, String>,
+) -> Result<(), Refused> {
+  let Some(stage) = check_stage_after(standing) else {
+    return Ok(());
+  };
+  let judged = last_verdict(ground, id, standing.item, stage)
+    .await
+    .map_err(checks_unread)?
+    .map(|verdict| verdict.heads)
+    .unwrap_or_default();
+  let held = held_checkouts(&ground.db, id, standing.assignment).await;
+  let findings = work_checks::run(&ground.db, &held, &judged).await.map_err(checks_unread)?;
+
+  if let Some(words) = work_checks::refusal(&findings) {
+    return Err(refused(StatusCode::CONFLICT, "checks-failed", words));
+  }
+
+  keep_findings(&ground.db, id, heads, findings).await
+}
+
+async fn keep_findings(
+  db: &DatabaseConnection,
+  id: i64,
+  heads: &BTreeMap<String, String>,
+  findings: Vec<work_checks::Finding>,
+) -> Result<(), Refused> {
+  let key = work_checks::kept_key(id);
+
+  if findings.is_empty() {
+    return agency_server::queue::settings::forget(db, &key)
+      .await
+      .map_err(|why| Refused::failed(why.detail));
+  }
+
+  let kept = serde_json::to_string(&work_checks::Kept {
+    heads: heads.clone(),
+    findings,
+  })
+  .map_err(Refused::failed)?;
+
+  agency_server::queue::settings::set(db, &key, &kept)
+    .await
+    .map_err(|why| Refused::failed(why.detail))
+}
+
+// What a verification is told of the checks: those the word that the work is done ran where the checkouts still
+// stand as they did, else checks run now, the failed ones told as well (a supervisor's pass and a job taken up
+// again come here). Nothing where no check stands.
+async fn checks_told(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  verdict: Option<&Verdict>,
+) -> Result<String, String> {
+  let heads = held_heads(&ground.db, id, standing).await;
+  let kept = agency_server::queue::settings::get(&ground.db, &work_checks::kept_key(id))
+    .await
+    .map_err(|why| why.detail)?
+    .and_then(|kept| serde_json::from_str::<work_checks::Kept>(&kept).ok())
+    .filter(|kept| kept.heads == heads);
+  let findings = match kept {
+    Some(kept) => kept.findings,
+    None => {
+      let held = held_checkouts(&ground.db, id, standing.assignment).await;
+      let judged = verdict.map(|verdict| verdict.heads.clone()).unwrap_or_default();
+
+      work_checks::run(&ground.db, &held, &judged).await?
+    }
+  };
+
+  Ok(work_checks::section(&findings))
 }
 
 // A stage's last verdict: the words of its latest report and the commit each repository stood on as it was written.
@@ -2869,6 +2983,13 @@ pub async fn say_done(
     ));
   }
 
+  // Where the checkouts stood before the checks ran is what the word keeps.
+  let heads = held_heads(&ground.db, id, &standing).await;
+
+  if node.is_none() && blocked.is_none() && standing.step.as_deref() != Some(CLOSE) {
+    work_checked(ground, id, &standing, &heads).await?;
+  }
+
   // The parts the investigation named stand on the job before the word does, so the send's end reads both
   // (docs/job-review.md, 「Parts」). A word said again without them keeps the ones it named before.
   if !parts.is_empty() {
@@ -2887,7 +3008,6 @@ pub async fn say_done(
     .map_err(|why| Refused::failed(why.detail))?;
   }
 
-  let heads = held_heads(&ground.db, id, &standing).await;
   keep_work_heads(&ground.db, id, standing.assignment, &heads).await?;
   let said = SaidDone {
     heads: heads.clone(),
@@ -4398,7 +4518,7 @@ async fn unmerged(db: &DatabaseConnection, job: i64, assignment: i64) -> Vec<clo
 
 // Whether the remote's main, standing at `main`, holds `commit`; none where git cannot tell. A main another merge
 // moved on may not stand in the checkout yet, so it is fetched before the commit counts as outside it.
-async fn main_holds(checkout: &std::path::Path, commit: &str, main: &str) -> Option<bool> {
+pub(crate) async fn main_holds(checkout: &std::path::Path, commit: &str, main: &str) -> Option<bool> {
   let held = agency_server::deployed::held_by(checkout, commit, main).await;
 
   if held.is_some() {
@@ -4498,7 +4618,7 @@ pub async fn checkout_names(db: &DatabaseConnection, job: i64, assignment: i64) 
 }
 
 // The commit a checkout stands at.
-async fn read_head(checkout: &std::path::Path) -> Result<String, String> {
+pub(crate) async fn read_head(checkout: &std::path::Path) -> Result<String, String> {
   let output = tokio::process::Command::new("git")
     .args(["rev-parse", "HEAD"])
     .current_dir(checkout)

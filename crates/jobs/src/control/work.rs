@@ -2464,6 +2464,7 @@ pub(crate) async fn written_end(
   let _ = crate::job_review::forget_said(&ground.db, id).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::job_review::work_heads_key(id)).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::words::told_key(id)).await;
+  let _ = agency_server::queue::settings::forget(&ground.db, &crate::work_checks::kept_key(id)).await;
 
   if let Some(outcome) = &outcome {
     noted(ground, id, outcome, report.as_deref()).await;
