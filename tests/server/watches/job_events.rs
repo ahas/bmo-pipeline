@@ -864,6 +864,61 @@ async fn a_merge_and_the_end_of_the_job_that_made_it_are_one_line_whichever_come
   assert_eq!(peers.lock().unwrap().instructed().len(), 1, "one line for the merge and the end");
 }
 
+#[tokio::test]
+async fn a_merge_whose_event_lags_behind_its_job_s_end_is_told_once_by_the_end_and_never_by_the_event() {
+  use agency_jobs::job_end::delivered_with;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let ended = json!({
+    "id": 3300, "itemId": 330, "state": "ended", "outcome": null, "leaseId": 0, "runId": 1,
+  });
+
+  settings::set(db, CURSOR_KEY, "330").await.unwrap();
+  at_work(&scratch, 3300, 330).await;
+
+  let in_web = |id: i64| {
+    event(
+      id,
+      "item.changed",
+      item(
+        330,
+        "leased",
+        json!({
+          "previousState": "leased",
+          "closeRecord": [{ "repository": "web", "phase": "waiting-batch", "commit": "abc123456789ffff" }],
+        }),
+      ),
+    )
+  };
+
+  // The merge already stands on the item, but its event has not reached a pass: the end goes out with no held row,
+  // so it carries the merge itself and writes the merge's notice as told.
+  peers.lock().unwrap().items.insert(330, in_web(331)["data"].clone());
+  delivered_with(db, &vars, &agency_server::peers::brain::NoBrain, &ended).await;
+
+  let told = peers.lock().unwrap().instructed();
+
+  assert_eq!(told.len(), 1, "{told:#?}");
+  assert_eq!(told[0]["kind"], "job-ended:330");
+  assert_eq!(
+    told[0]["said"]["order"],
+    "Job#330 done; merged abc123456789 into web main, waits for batch deploy"
+  );
+
+  let row = owed(db, DEPLOY_OWED).await.unwrap();
+
+  assert!(row["330"].told_at.is_some(), "the merge the end carried is written as told");
+  assert_eq!(row["330"].mark, "web=abc123456789ffff");
+
+  // The merge's event reaches the pass afterwards: it names no commit the end did not tell, so it owes nothing.
+  peers.lock().unwrap().events = vec![in_web(331)];
+  pass(db, &vars).await.unwrap();
+
+  assert_eq!(peers.lock().unwrap().instructed().len(), 1, "one line whichever of the two came first");
+}
+
 fn deploy_waiting(id: i64, item_id: i64, commit: &str) -> Value {
   event(
     id,
