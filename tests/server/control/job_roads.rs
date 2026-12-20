@@ -911,6 +911,113 @@ async fn a_job_waiting_for_a_road_gives_its_seat_back_and_goes_out_as_the_road_o
   assert_eq!(job_column(&scratch, "held_for").await, None);
 }
 
+// The job's agent rests at peak, and DeepSeek, its road, is at its peak all day.
+async fn rests_at_deepseek_s_peak(scratch: &Scratch, fallbacks: &str) {
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET "provider" = 'deepseek', "model" = 'deepseek-flash', "fallbacks" = $1,
+           "road_in_use" = NULL, "peak_rest" = 1
+         WHERE "name" = (SELECT "item_agent" FROM "jobs" WHERE "id" = 7)"#,
+      vec![fallbacks.into()],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "provider_peak_hours" ("provider", "days", "starts", "ends", "timezone", "updated_at")
+         VALUES ('deepseek', '[1,2,3,4,5,6,7]', '00:00', '00:00', 'UTC', 0)"#,
+      vec![],
+    )
+    .await;
+}
+
+// A stage not yet under way passes the road at its peak for another of its agent's, which leaves the agent's road in
+// use where it was; one already under way goes on through the peak (docs/peak-hours.md).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_stage_passes_a_road_at_its_peak_and_one_under_way_goes_on_through_it() {
+  for (begun, provider) in [(false, "claude-code"), (true, "deepseek")] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    crate::support::grounds::standalone(&home.path().join("data"));
+    let ground = standing(&scratch, home.path()).await;
+    let mut carrier = Ends {
+      ends: VecDeque::from([SendEnd::answered("job-7", "done")]),
+      sends: vec![],
+    };
+
+    item_names(&scratch, "deepseek", "deepseek-flash").await;
+    deepseek_balance(&ground, 5.0).await;
+    rests_at_deepseek_s_peak(&scratch, r#"[{"provider":"claude-code","model":"claude-opus-4-6"}]"#).await;
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "stage_taken" = $1 WHERE "id" = 7"#,
+        vec![
+          json!({ "1": { "role": null, "agent": null, "provider": null, "model": null, "begun": begun } })
+            .to_string()
+            .into(),
+        ],
+      )
+      .await;
+
+    tokio::time::timeout(Duration::from_secs(60), carry_job(&ground, &job(), &mut carrier))
+      .await
+      .expect("the job waits for no road")
+      .unwrap()
+      .expect("an end");
+
+    assert_eq!(carrier.sends.len(), 1);
+    assert_eq!(carrier.sends[0].0.provider, provider, "begun: {begun}");
+
+    let agent = job_column(&scratch, "item_agent").await.unwrap();
+    let held = agency_server::role_agents::named(&ground.db, &agent).await.unwrap().unwrap();
+
+    assert_eq!(held.road().map(|road| road.provider), Some("deepseek".to_owned()), "begun: {begun}");
+    assert_eq!(
+      job_notes(&scratch).await.iter().any(|note| note.contains("fallback road claude-code")),
+      !begun,
+      "begun: {begun}"
+    );
+  }
+}
+
+// With no other road, a new stage waits out the peak and goes out once it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_stage_with_no_road_off_peak_waits_and_goes_out_as_the_peak_ends() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = standing(&scratch, home.path()).await;
+  let mut carrier = Ends {
+    ends: VecDeque::from([SendEnd::answered("job-7", "done")]),
+    sends: vec![],
+  };
+
+  item_names(&scratch, "deepseek", "deepseek-flash").await;
+  deepseek_balance(&ground, 5.0).await;
+  rests_at_deepseek_s_peak(&scratch, "[]").await;
+
+  let over = async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let held = job_column(&scratch, "held_for").await.unwrap_or_default();
+
+    assert!(held.contains("peak hours"), "{held}");
+    scratch.run(r#"DELETE FROM "provider_peak_hours""#, vec![]).await;
+    ground.events.publish(DeploymentResting::of(RestKind::Limit, "login-a", 0));
+  };
+  let carried_job = job();
+  // Bounded whole: the wait for the hold ends with the test where the job never takes one.
+  let both = async { tokio::join!(carry_job(&ground, &carried_job, &mut carrier), over) };
+  let (carried, ()) = tokio::time::timeout(Duration::from_secs(60), both)
+    .await
+    .expect("the job goes out as the peak ends");
+
+  carried.unwrap().expect("an end");
+  assert_eq!(carrier.sends.len(), 1);
+  assert_eq!(carrier.sends[0].0.provider, "deepseek");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_waiting_for_a_road_leaves_the_wait_marked_moved_when_its_agent_is_deleted() {
   let scratch = Scratch::new().await;

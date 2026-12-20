@@ -277,6 +277,7 @@ pub(crate) async fn seat_taken(
       agent: let_in.seat.clone(),
       provider: named(&let_in.provider),
       model: named(&let_in.model),
+      begun: true,
     },
   );
   run(

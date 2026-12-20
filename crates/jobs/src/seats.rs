@@ -240,6 +240,7 @@ fn body(asked: &Asked<'_>) -> SlotRequestAsk {
     session: owned(asked.session),
     title: owned(asked.title),
     asked_by: owned(asked.asked_by),
+    under_way: Some(asked.under_way),
   }
 }
 

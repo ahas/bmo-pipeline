@@ -56,6 +56,8 @@ fn seat(name: &str, place: Option<&str>) -> RoleAgent {
     keeps_cache: false,
     place: place.map(str::to_owned),
     rest: false,
+    peak_rest: false,
+    peak_work_until: None,
     project_use: true,
     declared: false,
     editable: true,
@@ -228,6 +230,10 @@ fn a_resting_seat_a_seat_of_no_place_and_a_seat_whose_engine_is_full_ask_nothing
     !take::may_ask(&read, &seat("coder-h", None)),
     "a seat of no place takes only the runs that name it"
   );
+
+  let mut peaking = standing(vec![], vec![]);
+  peaking.peak = [(here.name.clone(), 0)].into();
+  assert!(!take::may_ask(&peaking, &here), "a seat resting for peak hours asks for nothing");
 
   let mut full = standing(vec![], vec![]);
   full.limited = [here.name.clone()].into_iter().collect();
@@ -1919,8 +1925,9 @@ async fn a_kept_answer_lapses_where_the_item_or_the_seat_moves() {
     off,
     seat("coder-left", None),
     seat("coder-gone", Some(GLOBAL_PLACE)),
+    seat("coder-peak", Some(GLOBAL_PLACE)),
   ];
-  let names = ["coder-move", "coder-rest", "coder-off", "coder-left", "coder-gone"];
+  let names = ["coder-move", "coder-rest", "coder-off", "coder-left", "coder-gone", "coder-peak"];
 
   for (slot, name) in names.iter().enumerate() {
     let number = 51 + slot as i64;
@@ -1932,18 +1939,25 @@ async fn a_kept_answer_lapses_where_the_item_or_the_seat_moves() {
   // Item #51 changed since its answer was kept; item #55 is no longer open to be taken at all.
   let mut moved = named(51, "coder-move");
   moved.changed_at = 900;
-  let read = standing(
-    vec![moved, named(52, "coder-rest"), named(53, "coder-off"), named(54, "coder-left")],
+  let mut read = standing(
+    vec![
+      moved,
+      named(52, "coder-rest"),
+      named(53, "coder-off"),
+      named(54, "coder-left"),
+      named(56, "coder-peak"),
+    ],
     seats,
   );
+  read.peak = [("coder-peak".to_owned(), 0)].into();
   take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take ran");
 
-  for number in 51..56 {
+  for number in 51..57 {
     assert_eq!(ask_state(db, number).await, "none", "item #{number}'s kept answer is off its ask");
   }
   assert_eq!(
     counted(db, r#"SELECT count(*) AS "count" FROM "queue_asks" WHERE "state" = 'withdrawn'"#).await,
-    5,
+    6,
     "every kept answer came off, its own seat's lapse among them"
   );
   assert_eq!(peers.bodies("PATCH /questions").len(), 0, "an answered question is never withdrawn");
@@ -1962,7 +1976,7 @@ async fn a_kept_answer_lapses_where_the_item_or_the_seat_moves() {
     "open",
     "item #51 is asked about again, in its place in the order"
   );
-  for number in 52..56 {
+  for number in 52..57 {
     assert_eq!(ask_state(db, number).await, "none", "item #{number} waits on a seat that asks nothing");
   }
   assert_eq!(peers.bodies("POST /questions").len(), 1, "asked once, by the seat whose answer lapsed");

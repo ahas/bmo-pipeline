@@ -221,10 +221,88 @@ pub struct TakenSeat {
   pub provider: Option<String>,
   /// The model the stage's sends went out on.
   pub model: Option<String>,
+  /// Whether a send of the stage has been let in on a seat: its work is under way from then on, which peak hours
+  /// do not hold back (docs/job-review.md, 「Stages」).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub begun: bool,
 }
 
 /// Every stage's taken seat by its number, counted from 1; a stage the job never reached holds no row.
 pub type TakenSeats = BTreeMap<i64, TakenSeat>;
+
+// The stage a job's own line stands at, with whether it is the final report, which stands at none; a job with no
+// plan stands at the one stage its launch kept a seat for.
+async fn stage_taken_now(
+  db: &DatabaseConnection,
+  id: i64,
+) -> Result<(Option<i64>, bool, TakenSeats), String> {
+  let Some(row) = one(
+    db,
+    r#"SELECT "review_stage", "review_stages", "stage_taken" FROM "jobs" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await
+  .map_err(|why| why.detail)?
+  else {
+    return Ok((None, false, TakenSeats::default()));
+  };
+  let fault = |why: sea_orm::DbErr| why.to_string();
+  let stages: Vec<String> =
+    kept(row.try_get::<Option<String>>("", "review_stages").map_err(fault)?, "review_stages")?;
+  let taken: TakenSeats =
+    kept(row.try_get::<Option<String>>("", "stage_taken").map_err(fault)?, "stage_taken")?;
+  let under: Option<i64> = row.try_get("", "review_stage").map_err(fault)?;
+  let report = under.is_none() && !stages.is_empty();
+  let stage = under.or_else(|| taken.keys().next().copied().filter(|_| !report));
+
+  Ok((stage, report, taken))
+}
+
+/// Whether the work a send carries is already under way: its stage, a branch's own, has been let in on a seat
+/// before, or it is the job's final report.
+pub(crate) async fn stage_begun(
+  db: &DatabaseConnection,
+  id: i64,
+  branch: Option<i64>,
+) -> Result<bool, String> {
+  let (stage, report, taken) = stage_taken_now(db, id).await?;
+
+  Ok(match branch.or(stage) {
+    Some(stage) => taken.get(&stage).is_some_and(|seat| seat.begun),
+    None => report,
+  })
+}
+
+/// The stage of the job's own line marked as under way, as its send is let in on a seat.
+pub(crate) async fn stage_let_in(db: &DatabaseConnection, id: i64) -> Result<(), String> {
+  let (Some(stage), _, mut taken) = stage_taken_now(db, id).await? else {
+    return Ok(());
+  };
+  let seat = taken.entry(stage).or_insert(TakenSeat {
+    role: None,
+    agent: None,
+    provider: None,
+    model: None,
+    begun: false,
+  });
+
+  if seat.begun {
+    return Ok(());
+  }
+
+  seat.begun = true;
+
+  let text = serde_json::to_string(&taken).map_err(|why| why.to_string())?;
+
+  run(
+    db,
+    r#"UPDATE "jobs" SET "stage_taken" = $1 WHERE "id" = $2"#,
+    vec![text.into(), id.into()],
+  )
+  .await
+  .map(drop)
+  .map_err(|why| why.detail)
+}
 
 // The role the pipeline names for a stage of the plan, which the stage runs as where nothing names it another: the
 // role of the node whose seat its sends run on, none for a stage that runs no send.
@@ -290,6 +368,7 @@ pub fn value(row: &sea_orm::QueryResult) -> Result<Value, sea_orm::DbErr> {
         agent: row.try_get::<Option<String>>("", "item_agent")?,
         provider: row.try_get::<Option<String>>("", "item_provider")?,
         model: row.try_get::<Option<String>>("", "item_model")?,
+        begun: false,
       },
     );
   }

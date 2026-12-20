@@ -164,6 +164,9 @@ pub struct Standing {
   /// The free agents held back because their engine already serves all of its runs at once
   /// (docs/agent-control.md, 「A seat whose engine is full asks for nothing」).
   pub limited: BTreeSet<String>,
+  /// The agents resting for their provider's peak hours, by name, with when each is free of them, in epoch
+  /// seconds (docs/peak-hours.md).
+  pub peak: BTreeMap<String, i64>,
   /// The ask standing open on each item, by its number (docs/agent-control.md, 「A free seat asks for the top
   /// item of its place」).
   pub asks: BTreeMap<i64, crate::queue::take::Ask>,
@@ -287,12 +290,17 @@ impl Standing {
       && !self.carrying.contains(&agent.name)
   }
 
+  /// Whether an agent rests, by its switch or for its provider's peak hours.
+  pub fn rests(&self, agent: &RoleAgent) -> bool {
+    agent.rest || self.peak.contains_key(&agent.name)
+  }
+
   /// Whether an agent is idle here but for the items it could take: free, able to be used now, and not at rest.
   /// A seat at rest takes no work of its own, so it is never the idle agent an item could start on nor one the
   /// owner is told of as having nothing to take, though a run naming it still goes out on it
   /// (`docs/role-agents.md`, 「A seat at rest」).
   pub fn free_agent(&self, agent: &RoleAgent) -> bool {
-    self.free_now(agent) && !self.unusable.contains_key(&agent.name) && !agent.rest
+    self.free_now(agent) && !self.unusable.contains_key(&agent.name) && !self.rests(agent)
   }
 }
 
@@ -1261,6 +1269,7 @@ pub async fn held(
     roles,
     unusable: BTreeMap::new(),
     limited: BTreeSet::new(),
+    peak: BTreeMap::new(),
     asks: BTreeMap::new(),
     machine_held: room.reasons,
     resting,
@@ -1536,7 +1545,7 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
   // road to open: those reasons name only the seats that could still ask. An engine serving all of its runs at once
   // is read over every seat that could take it, resting or not, since it is the shared cause a screen has fixed
   // words for (docs/agent-control.md, 「A seat whose engine is full asks for nothing」).
-  let asking: Vec<&RoleAgent> = able.iter().copied().filter(|agent| !agent.rest).collect();
+  let asking: Vec<&RoleAgent> = able.iter().copied().filter(|agent| !standing.rests(agent)).collect();
   let unusable: Vec<String> = asking
     .iter()
     .filter(|agent| standing.free_now(agent))
@@ -1567,6 +1576,18 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
     );
   }
 
+  // Every seat that could take it rests for its peak hours, which end by themselves (docs/peak-hours.md).
+  let peaking = |agent: &&RoleAgent| !agent.rest && standing.peak.contains_key(&agent.name);
+
+  if !able.is_empty() && able.iter().all(peaking) {
+    let names: Vec<&str> = able.iter().map(|agent| agent.name.as_str()).collect();
+
+    return Why::system(
+      "agents_peak_resting",
+      fill_marks(&why.agents_peak_resting, &[("agents", &names.join(", "))]),
+    );
+  }
+
   // Every seat that could take it rests: the item waits on the owner's switch, which moves by a hand and not by
   // room appearing (docs/role-agents.md, 「A seat at rest」).
   if !able.is_empty() && asking.is_empty() {
@@ -1581,6 +1602,13 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
   let names: Vec<&str> = asking.iter().map(|agent| agent.name.as_str()).collect();
 
   Why::system("agents_busy", fill_marks(&why.agents_busy, &[("agents", &names.join(", "))]))
+}
+
+// The moment a peak rest ends, as the time of day it is said in.
+fn time_of_day(at: i64) -> String {
+  chrono::DateTime::from_timestamp(at, 0)
+    .map(|moment| moment.with_timezone(&chrono::Local).format("%H:%M").to_string())
+    .unwrap_or_default()
 }
 
 /// Every reason the standing holds, as the store's `queue_reasons` keeps it (docs/agent-control.md, 「Every queue
@@ -1619,6 +1647,10 @@ pub fn reasons(standing: &Standing) -> Vec<agency_server::queue::reasons::Reason
       )
     } else if agent.rest {
       ("agent", "at-rest", JOB_NOTICES.reasons.why.at_rest.clone())
+    } else if let Some(&until) = standing.peak.get(&agent.name) {
+      let until = fill_marks(&JOB_NOTICES.reasons.why.peak_rest, &[("until", &time_of_day(until))]);
+
+      ("agent", "peak-rest", until)
     } else if let Some(why) = standing.unusable.get(&agent.name) {
       ("agent", "unusable", why.clone())
     } else if let Some(one) = standing.resting.get(&agent.name) {
@@ -1693,6 +1725,7 @@ pub async fn pass(
 
   standing.unusable = reading.unusable.clone();
   standing.limited = reading.limited.clone();
+  standing.peak = reading.peak.clone();
 
   standing.asks = crate::queue::take::holding(db, now).await.unwrap_or_else(|why| {
     eprintln!("queue: the standing asks were not read: {}", why.detail);

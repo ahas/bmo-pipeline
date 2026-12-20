@@ -224,6 +224,7 @@ fn seat(token: &str) -> Request {
     sequence: 1,
     token: token.into(),
     request_key: "research:7".into(),
+    under_way: false,
     owner: "research:7".into(),
     source: "search".into(),
     role: "scout".into(),

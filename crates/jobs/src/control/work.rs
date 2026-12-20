@@ -25,6 +25,7 @@ use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
 use crate::sessions::{self, JobSessions};
+use agency_server::agent_roles::AgentRole;
 use agency_server::control::session_ops::{WorkAsk, work_of};
 use agency_server::control::{Call, Refused, Route, answer, bad, query_flag, query_number, query_text};
 use agency_server::events::Named;
@@ -33,6 +34,7 @@ use agency_server::now_ms;
 use agency_server::order::Entry;
 use agency_server::order_run::dispatch;
 use agency_server::order_run::dispatch::Request;
+use agency_server::peak_hours::{self, Peaks};
 use agency_server::places::{AgentRow, Ground};
 use agency_server::program::Asked;
 use agency_server::queue::holds::{is_free, release_ended};
@@ -40,7 +42,7 @@ use agency_server::queue::routes::JOB_WORK_KEY;
 use agency_server::repositories::{AGENT_LABEL, MODEL_LABEL, Pin, ROLE_LABEL, StageSeat};
 use agency_server::road;
 use agency_server::road::{Closed, Road, continued};
-use agency_server::role_agents::{ItemSeats, Taker};
+use agency_server::role_agents::{ItemSeats, RoleAgent, Taker};
 use agency_server::run_ledger;
 use agency_server::run_ledger::{Closing, NotClosed, Opening, Spent};
 use agency_server::run_log::lines::Line;
@@ -1126,6 +1128,7 @@ impl Route for CreateJob {
         agent: Some(item_agent.name.clone()),
         provider: item_model.as_ref().map(|named| named.provider.clone()),
         model: item_model.as_ref().map(|named| named.model.clone()),
+        begun: false,
       },
     )]);
     let taken = serde_json::to_string(&taken).ok();
@@ -1144,7 +1147,10 @@ impl Route for CreateJob {
       Some(&role),
       Some(&worker_name),
       item_model.as_ref(),
-      &[],
+      // A launch is new work, so the agent's peak hours close its roads to it (docs/peak-hours.md).
+      &peaks_of(call.ground(), std::slice::from_ref(&*item_agent), true)
+        .await
+        .map_err(|why| Refused::new(StatusCode::SERVICE_UNAVAILABLE, why))?,
       orderer.as_deref().filter(|name| !name.is_empty()).or(Some(holder.as_str())),
       carrying_or_holder(call.ground(), item_agent.carrying(), &holder).await,
       &taker,
@@ -3136,10 +3142,12 @@ async fn wait_for_road(
   // A fallback that reads open though the job waits was left for what no reading sees, so the wait passes over the
   // roads the job left; where none does, each of them is closed by its reading and wakes the job as it reopens.
   let role = job.role(ground).await?;
-  let left = match fallback_for_job(ground, job, Some(&role), standing, standing, resolution, &[]).await? {
-    Some(_) => left,
-    None => &[],
-  };
+  let peaks = peak_closures(ground, job, Some(&role)).await?;
+  let left =
+    match fallback_for_job(ground, job, Some(&role), standing, standing, resolution, &peaks).await? {
+      Some(_) => left,
+      None => &[],
+    };
 
   loop {
     if let Ok(false) = tokio::time::timeout(every, moved.changed()).await {
@@ -3175,19 +3183,20 @@ async fn wait_for_road(
 
     // The road the job's next send asks first: the one it stands on, where it stands on one.
     let user = job_carrying(ground, job).await;
+    let peaks = peak_closures(ground, job, Some(&role)).await?;
     let now = match standing {
-      Some(standing) => road::for_job_on(ground, Some(&role), standing, &[], user).await?,
+      Some(standing) => road::for_job_on(ground, Some(&role), standing, &peaks, user).await?,
       None => {
         let taker = job_taker(ground, job).await?;
 
-        road::for_job(ground, Some(&role), Some(job.worker), item.as_ref(), &[], asked_by, user, &taker)
+        road::for_job(ground, Some(&role), Some(job.worker), item.as_ref(), &peaks, asked_by, user, &taker)
           .await?
       }
     };
 
     if now.road().is_some()
       || (now.clear()
-        && fallback_for_job(ground, job, Some(&role), standing, standing, &now, left)
+        && fallback_for_job(ground, job, Some(&role), standing, standing, &now, &[left, &peaks].concat())
           .await?
           .is_some())
     {
@@ -3331,10 +3340,15 @@ pub async fn carry_job<C: Carrier>(
       return Ok(None);
     }
 
+    // The roads at their peak are closed beside those the job left, which alone say what the job left.
+    let peaks = peak_closures(ground, job, role).await?;
+    let closed = [left.as_slice(), &peaks].concat();
     let resolution = match &on_fallback {
-      Some(fallback) => road::for_job_on(ground, role, fallback, &left, user).await?,
-      None => road::for_job(ground, role, Some(job.worker), item, &left, asked_by, user, &taker).await?,
+      Some(fallback) => road::for_job_on(ground, role, fallback, &closed, user).await?,
+      None => road::for_job(ground, role, Some(job.worker), item, &closed, asked_by, user, &taker).await?,
     };
+    // A road left for its peak is not spent, so it moves no agent's road in use.
+    let off_peak = |road: &agency_server::order::Entry| !peaks.iter().any(|closed| closed.closes(road));
     let Some((taken, entry)) = resolution.going().map(|(road, entry)| (road.clone(), entry.clone())) else {
       // A provider that answered it cannot serve now — a 5xx, a refused connection — is waited for rather
       // than ended as that send's failure: the road's own availability does not read that answer, so the
@@ -3355,7 +3369,7 @@ pub async fn carry_job<C: Carrier>(
       if !answered_it_cannot_serve
         && clear
         && let Some((fallback, why)) =
-          fallback_for_job(ground, job, role, origin.as_ref(), on_fallback.as_ref(), &resolution, &left)
+          fallback_for_job(ground, job, role, origin.as_ref(), on_fallback.as_ref(), &resolution, &closed)
             .await?
       {
         let words = format!("{}/{}", fallback.provider, fallback.model);
@@ -3370,7 +3384,7 @@ pub async fn carry_job<C: Carrier>(
         }
         origin_kept = false;
         moved_off = true;
-        left_road = on_fallback.clone();
+        left_road = on_fallback.clone().filter(off_peak);
 
         prompt = crate::job_handoff::ahead(
           &crate::job_handoff::road_stopped(ground, job.id).await.text,
@@ -3392,7 +3406,7 @@ pub async fn carry_job<C: Carrier>(
       // the session it had kept.
       if !answered_it_cannot_serve && on_fallback.is_some() && on_fallback != own_road {
         moved_off = true;
-        left_road = on_fallback.clone().filter(|_| clear);
+        left_road = on_fallback.clone().filter(|road| clear && off_peak(road));
         on_fallback = own_road.clone();
         origin = match &own_road {
           Some(road) => Some(road.clone()),
@@ -3918,6 +3932,44 @@ async fn personal_refused(
   agency_server::supply::told::refused(ground, &told, &chosen.run, &chosen.provider, why).await;
 }
 
+// The closures peak hours lay on the roads of these agents now: each agent's own where `named` says the send names
+// its agent, else those closed for every seat that holds them (docs/peak-hours.md, 「An agent that rests at peak」).
+async fn peaks_of(ground: &Ground, seats: &[RoleAgent], named: bool) -> Result<Vec<Closed>, String> {
+  let peaks = Peaks::read(&ground.db, seats).await.map_err(|why| why.error)?;
+  let now = peak_hours::now();
+
+  Ok(match named {
+    true => seats
+      .iter()
+      .flat_map(|seat| seat.roads().into_iter().filter_map(|road| peaks.closed(seat, &road, now)))
+      .collect(),
+    false => peaks.closed_to_all(seats, now),
+  })
+}
+
+// The roads a send passes for peak hours, read afresh at each look: none for work already under way, which goes on
+// through them.
+async fn peak_closures(
+  ground: &Ground,
+  job: &Carried<'_>,
+  role: Option<&str>,
+) -> Result<Vec<Closed>, String> {
+  let branch = job.branch.map(|branch| branch.stage);
+
+  if crate::job_review::stage_begun(&ground.db, job.id, branch).await? {
+    return Ok(vec![]);
+  }
+
+  match job.agent(ground).await {
+    Some(name) => {
+      let seat = agency_server::role_agents::named(&ground.db, &name).await.map_err(|why| why.detail)?;
+
+      peaks_of(ground, seat.as_slice(), true).await
+    }
+    None => peaks_of(ground, &unnamed_seats(ground, job, role).await?.1, false).await,
+  }
+}
+
 /// The next fallback road of a job that can answer now, after the road it stands on, with the reason the road
 /// before it gave: of its agent's roads, or, where its stage names none, of every seat it may be let in on. None
 /// where no fallback is left past it, or where one refuses for no clear reason, which is waited for as any road
@@ -3959,10 +4011,7 @@ async fn fallback_for_job(
 
   for fallback in roads.into_iter().skip(from) {
     // A road the job's send just left, refused for its credential or a limit on its way, is not asked again.
-    if left.iter().any(|closed| {
-      closed.provider == fallback.provider
-        && (closed.account.is_none() || closed.account == fallback.account)
-    }) {
+    if left.iter().any(|closed| closed.closes(&fallback)) {
       continue;
     }
 
@@ -4008,14 +4057,25 @@ async fn unnamed_roads(
   job: &Carried<'_>,
   role: Option<&str>,
 ) -> Result<Vec<agency_server::order::Entry>, String> {
+  let (held, seats) = unnamed_seats(ground, job, role).await?;
+
+  Ok(held.map(|held| held.seated(seats, &[]).order.entries).unwrap_or_default())
+}
+
+// The role a stage naming no agent runs as, with the seats of it the line may let the job in on.
+async fn unnamed_seats(
+  ground: &Ground,
+  job: &Carried<'_>,
+  role: Option<&str>,
+) -> Result<(Option<AgentRole>, Vec<RoleAgent>), String> {
   let role = role.unwrap_or_else(|| agency_server::agent_roles::job_role());
   let Some(held) = agency_server::agent_roles::named(&ground.db, role).await.map_err(|why| why.detail)?
   else {
-    return Ok(vec![]);
+    return Ok((None, vec![]));
   };
   let seats = held.seats_for(&job_taker(ground, job).await?);
 
-  Ok(held.seated(seats, &[]).order.entries)
+  Ok((Some(held), seats))
 }
 
 /// Whom a job is taken for, which says the seats of its role it may be let in on: the owner of the seat it runs on,
@@ -5314,10 +5374,12 @@ async fn stage_taken_of(ground: &Ground, id: i64) -> Result<bool, String> {
     None => crate::job_review::TakenSeats::default(),
   };
 
+  let begun = taken.get(&stage).is_some_and(|seat| seat.begun);
   let first = taken
     .insert(
       stage,
       crate::job_review::TakenSeat {
+        begun,
         role: row.try_get("", "role").map_err(|why| why.to_string())?,
         agent: row.try_get("", "item_agent").map_err(|why| why.to_string())?,
         provider: row.try_get("", "item_provider").map_err(|why| why.to_string())?,
@@ -5778,12 +5840,27 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
       seat_place: seat_place.as_deref(),
       title: Some(self.title),
       account: agent_account.as_deref(),
+      under_way: crate::job_review::stage_begun(
+        &self.ground.db,
+        id,
+        self.branch.map(|branch| branch.stage),
+      )
+      .await?,
       ..dispatch::Asked::default()
     };
 
+    // A branch's stage is marked under way as its seat is kept (`job_branches::seat_taken`).
     match self.branch {
       Some(branch) => branch_seat(self.ground, id, branch, &asked).await,
-      None => job_seat(self.ground, id, &asked).await,
+      None => {
+        let seat = job_seat(self.ground, id, &asked).await?;
+
+        if seat.is_some() {
+          crate::job_review::stage_let_in(&self.ground.db, id).await?;
+        }
+
+        Ok(seat)
+      }
     }
   }
 }

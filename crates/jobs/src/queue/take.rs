@@ -662,7 +662,7 @@ fn seat_ready(standing: &Standing, agent: &RoleAgent) -> bool {
     && !standing.carrying.contains(&agent.name)
     && !standing.unusable.contains_key(&agent.name)
     && agent.place.is_some()
-    && !agent.rest
+    && !standing.rests(agent)
     && !standing.limited.contains(&agent.name)
     && !standing.held_off.iter().any(|seat| seat == &agent.name)
 }
@@ -838,8 +838,8 @@ pub async fn pass(
     if let Some(wait) = waits.iter().find(|wait| wait.question == Some(ask.question)).cloned() {
       let seat = seats.get(ask.agent.as_str()).copied();
 
-      if !seat.is_some_and(|seat| serves_stage(seat, &wait)) {
-        let said = "the seat serves the stage's place, role or road no longer";
+      if !seat.is_some_and(|seat| serves_stage(seat, &wait)) || standing.peak.contains_key(&ask.agent) {
+        let said = "the seat serves the stage's place, role or road no longer, or rests for peak hours";
 
         match withdraw(db, vars, &service, ask, said).await {
           Ok(()) => {
@@ -911,7 +911,10 @@ pub async fn pass(
       && (item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default())
         || seat.is_some_and(|seat| seat.rest || !seat.enabled));
 
-    if !moved && !gone && !lapsed {
+    // A seat whose peak hours began takes nothing, so what it asked and what was answered is taken back.
+    let peaking = standing.peak.contains_key(&ask.agent);
+
+    if !moved && !gone && !lapsed && !peaking {
       if ask.state == PENDING {
         kept.push(ask.clone());
       } else if ask.state == "open" {
@@ -954,7 +957,9 @@ pub async fn pass(
       continue;
     }
 
-    let said = if ask.state == PENDING {
+    let said = if peaking {
+      "the seat rests for its provider's peak hours"
+    } else if ask.state == PENDING {
       "the item changed, was taken or was put on hold, or the seat rests, is gone or has moved, so its kept \
        answer is asked about again"
     } else {
@@ -2688,6 +2693,7 @@ async fn looked(front: &Arc<Front>) -> Result<(), String> {
 
   standing.unusable = reading.unusable.clone();
   standing.limited = reading.limited.clone();
+  standing.peak = reading.peak.clone();
   standing.asks = holding(&ground.db, now).await.map_err(|why| why.detail)?;
 
   pass(&ground.db, vars, front, &standing, now).await

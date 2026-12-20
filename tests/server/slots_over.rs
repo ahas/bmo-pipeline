@@ -223,6 +223,22 @@ async fn a_job_run_over_the_slot_routes_ends_and_gives_its_seat_back_as_one_run_
 
   assert_eq!(seats, here_seats);
 
+  // A send let in on its seat leaves its stage under way, whichever road the seat was asked over.
+  for ran in [&here, &over] {
+    let taken: String = store::one(
+      ran.scratch.db(),
+      r#"SELECT "stage_taken" FROM "jobs" WHERE "id" = $1"#,
+      vec![ran.id.into()],
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get("", "stage_taken")
+    .unwrap();
+
+    assert!(taken.contains(r#""begun":true"#), "{taken}");
+  }
+
   let seat = seats.last().unwrap();
 
   assert_eq!((&seat["source"], &seat["state"]), (&json!("job"), &json!("released")), "{seat}");

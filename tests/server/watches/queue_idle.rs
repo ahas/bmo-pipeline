@@ -102,6 +102,8 @@ fn agent(name: &str, role: &str, model: &str) -> RoleAgent {
     keeps_cache: false,
     place: Some("todo".to_owned()),
     rest: false,
+    peak_rest: false,
+    peak_work_until: None,
     project_use: true,
     declared: false,
     editable: true,
@@ -232,6 +234,39 @@ fn a_seat_at_rest_is_no_idle_agent_and_its_item_waits_on_the_switch() {
       ("agent:coder-a".to_owned(), "server-concurrency".to_owned()),
     ],
     "the engine's own ceiling is named before the switch, on the seat's row and on the item's"
+  );
+}
+
+// A seat resting for its provider's peak hours is read as one at rest, but says so in words of its own, on its row
+// and on the item only such seats could take (docs/peak-hours.md).
+#[test]
+fn a_seat_resting_for_peak_hours_is_no_idle_agent_and_says_why() {
+  use agency_jobs::watches::queue_idle::why_waiting;
+
+  let mut held = standing(vec![for_coder(1)], &["w1"]);
+
+  held.agents = vec![coder("coder-a", "opus")];
+  held.roles = vec!["coder".to_owned()];
+  held.peak.insert("coder-a".to_owned(), 0);
+
+  assert!(!held.free_agent(&held.agents[0]));
+  assert!(idle(&held).is_empty());
+
+  let why = why_waiting(&held, &held.open[0], &[]);
+
+  assert_eq!(why.kind, "agents_peak_resting");
+  assert!(!why.must_be_mended(), "peak hours end by themselves");
+  assert!(why.text.ends_with("peak hours: coder-a"), "{}", why.text);
+
+  let kept: Vec<(String, String)> =
+    reasons(&held).into_iter().map(|reason| (reason.subject, reason.code)).collect();
+
+  assert_eq!(
+    kept,
+    [
+      ("item:1".to_owned(), "agents_peak_resting".to_owned()),
+      ("agent:coder-a".to_owned(), "peak-rest".to_owned()),
+    ]
   );
 }
 
