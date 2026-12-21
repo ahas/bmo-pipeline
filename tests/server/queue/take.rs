@@ -1663,6 +1663,7 @@ async fn the_run_a_start_answer_launches_carries_the_item_whole() {
       "conversation": [{ "messageId": 7, "speakerName": "tester", "at": 1_700_000_000_000_i64,
                          "text": "mend the road, please" }],
       "queueName": GLOBAL_PLACE, "assigneeName": "w1", "scope": "-9000000000003",
+      "roomId": -9000000000004_i64,
       "labels": { "lane": "fix", "agent": "someone-else", "model": "claude-haiku-5" },
     }),
   );
@@ -1682,6 +1683,7 @@ async fn the_run_a_start_answer_launches_carries_the_item_whole() {
   assert!(carried["labels"].get("model").is_none(), "no model is fixed over the seat's own road");
   assert_eq!(carried["assigneeName"], "w1");
   assert_eq!(carried["scope"], "-9000000000003");
+  assert_eq!(carried["roomId"], -9000000000004_i64, "the launch takes the room bound to the scope");
 
   for field in ["notes", "workOrder", "stage", "conversation", "background", "rewrites"] {
     assert!(carried.get(field).is_none(), "{field} reaches no launch: {carried}");

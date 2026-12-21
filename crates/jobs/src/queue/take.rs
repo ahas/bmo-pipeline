@@ -2621,6 +2621,7 @@ pub fn job_item(item: &Value, seat: &str) -> Value {
     "goal": agency_server::item_words::goal(item),
     "labels": labels,
     "scope": item["scope"],
+    "roomId": item["roomId"],
     "assigneeName": item["assigneeName"],
   })
 }

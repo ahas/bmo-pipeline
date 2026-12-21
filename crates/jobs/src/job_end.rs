@@ -209,7 +209,7 @@ async fn return_lease(vars: &BTreeMap<String, String>, member: &Value) {
 /// The job's report owed to the item's orderer: an instruction that waits in the receiver for the next send,
 /// naming the item and carrying the report whole, with what the orderer's brain holds about the item, in the room
 /// the item was asked in, else in the private room of the account whose supervisor ordered it; and a failure in a
-/// room other than that account's own owed to that account as well. Once both rows are written the job's end is
+/// room other than that account's own and not bound to the item's scope owed to that account as well. Once both rows are written the job's end is
 /// marked owed, so the sender owes no end twice and owes one a stop cut off. No receiver named is a deployment that carries none, and then no one is told.
 async fn tell_room(
   db: &DatabaseConnection,

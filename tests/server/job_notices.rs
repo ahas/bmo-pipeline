@@ -492,6 +492,29 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
       .await,
     1
   );
+
+  // A room bound to the item's scope is told alone: nothing of its wait is raised to the owner.
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(73, item(73, "leased", json!({ "scope": "project:p", "roomId": -940 })));
+  reviewing(
+    &scratch,
+    73,
+    73,
+    agency_server::now_ms() - 40 * MINUTE,
+    Some("the goal's language"),
+    None,
+  )
+  .await;
+  long_reviews(scratch.db(), &vars).await.unwrap();
+
+  let told = peers.lock().unwrap().instructed();
+
+  assert_eq!(told.len(), 3, "{told:?}");
+  assert_eq!((&told[2]["kind"], &told[2]["room"]), (&json!("job-review-waiting:73"), &json!(-940)));
+  assert_eq!(long_reviews(scratch.db(), &vars).await.unwrap(), 0, "and it is not looked at again");
 }
 
 #[tokio::test]

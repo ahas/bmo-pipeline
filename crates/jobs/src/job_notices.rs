@@ -769,7 +769,8 @@ pub async fn long_waits(
 /// Every job's review long waited told again, raised, and past its park span given up (docs/job-review.md,
 /// 「The checks」): the moment each present review wait began with no send running marked and cleared once the
 /// review moves, each job still so waiting `review_retell_seconds` after its wait was last told told to its
-/// orderer again, each that has waited `review_raise_seconds` told once to the owner's private room as well, and
+/// orderer again, each that has waited `review_raise_seconds` told once to the owner's private room as well (not where the orderer's
+/// room is bound to the item's scope), and
 /// each that has waited `review_park_seconds` gives its checkout up, its review parked so it holds no seat, and
 /// its orderer told `job-review-held` to hand the send it waits on. Answers how many were told.
 pub async fn long_reviews(
@@ -944,6 +945,11 @@ pub async fn long_reviews(
     }
 
     if raised.is_none() && since <= raise {
+      if agency_server::queue::orderer::orderer_of_job(vars, &member).await.scope_room {
+        stamped(db, "review_wait_raised_at", now, id).await?;
+        continue;
+      }
+
       let order = fill_marks(&JOB_NOTICES.review_waiting_long_order, &marks);
       let notice = instruction(
         "job-review-waiting-long",
