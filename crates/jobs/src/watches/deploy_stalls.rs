@@ -2,7 +2,8 @@
 //! flush (docs/agent-control.md, 「The deploy queue is flushed every hour」): a repository no deployment of this
 //! machine puts live, told at once for each set of its waiting commits, and a commit still waiting
 //! `deploy_stale_minutes` after the first flush read it waiting, told then and again each further
-//! `deploy_stale_minutes` it waits, raised to the owner's private room from its second telling on.
+//! `deploy_stale_minutes` it waits, raised to the owner's private room from its second telling on, unless its
+//! orderer's room is bound to the item's scope.
 
 use std::collections::BTreeMap;
 
@@ -143,24 +144,33 @@ async fn owe(
 }
 
 /// Commits told as waiting too long before, raised to the owner's private room as well, under a key of their own
-/// beside the orderers' copies.
+/// beside the orderers' copies; one whose orderer's room is bound to its item's scope is raised to no one.
 async fn raise(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
+  service: &JobService,
   telling: &Telling<'_>,
   waits: &[&Wait],
   order: impl Fn(&str) -> String,
 ) -> Result<(), String> {
-  if waits.is_empty() {
+  let mut unbound: Vec<&Wait> = vec![];
+
+  for wait in waits {
+    if !service.orderer_of(&wait.item).await.is_ok_and(|orderer| orderer.scope_room) {
+      unbound.push(wait);
+    }
+  }
+
+  if unbound.is_empty() {
     return Ok(());
   }
 
-  let ids: Vec<i64> = waits.iter().map(|wait| wait.id()).collect();
+  let ids: Vec<i64> = unbound.iter().map(|wait| wait.id()).collect();
   let body = job_notices::deploy_stalled(
     telling.event,
     telling.repository,
     &telling.summary,
-    &order(&listed(waits)),
+    &order(&listed(&unbound)),
     &ids,
     None,
   );
@@ -273,7 +283,7 @@ pub async fn told(
     };
 
     let owed = match owe(db, vars, service, &telling, &overdue, &order).await {
-      Ok(()) => raise(db, vars, &telling, &raised, &order).await,
+      Ok(()) => raise(db, vars, service, &telling, &raised, &order).await,
       Err(why) => Err(why),
     };
 

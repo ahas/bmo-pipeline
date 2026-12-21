@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use agency_jobs::watches::deploy_flush::{Deployments, Follow, LAST_KEY, flush, follow};
+use agency_jobs::watches::deploy_stalls::{self, Stall, Wait};
+use agency_server::queue::orderer::JobService;
 use agency_server::queue::settings;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
@@ -883,4 +885,49 @@ async fn a_record_written_under_the_old_name_is_flushed_and_told_under_the_decla
   assert_eq!(told[0]["events"], json!(["deploy-stale:#82"]));
   assert!(order(&told[0]).contains("bmo-web"), "{}", order(&told[0]));
   assert!(told_of(&peers, "deploy-stale:web").is_empty(), "the old name tells nothing");
+}
+
+#[tokio::test]
+async fn a_commit_waiting_again_is_not_raised_for_an_item_whose_room_is_bound_to_its_scope() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let service = JobService::of(&vars).expect("the job service");
+  let mut bound = waiting(84, "web", "c0ffee");
+
+  bound["scope"] = json!("project:p");
+  bound["roomId"] = json!(-940);
+
+  let waits: BTreeMap<String, Vec<Wait>> = [(
+    "web".to_owned(),
+    [waiting(81, "web", "c0ffee"), bound]
+      .into_iter()
+      .map(|item| Wait {
+        item,
+        commit: "c0ffee".to_owned(),
+      })
+      .collect(),
+  )]
+  .into();
+  let stalls: BTreeMap<String, Stall> = [(
+    "web".to_owned(),
+    Stall {
+      why: "nothing has put it live".to_owned(),
+      undeployable: false,
+    },
+  )]
+  .into();
+  let stale = JOB_NOTICES.deploy_stale_minutes * MINUTE;
+
+  for at in [T0, T0 + stale, T0 + 2 * stale] {
+    deploy_stalls::told(db, &vars, &service, &waits, &stalls, at).await.unwrap();
+  }
+
+  let told = told_of(&peers, "deploy-stale:web");
+  let of = |room: Value| told.iter().filter(|told| told["room"] == room).collect::<Vec<_>>();
+  let raised = of(Value::Null);
+
+  assert_eq!(of(json!(-940)).len(), 2, "{told:#?}");
+  assert_eq!(raised.len(), 1, "{told:#?}");
+  assert_eq!(raised[0]["events"], json!(["deploy-stale:#81"]));
 }
