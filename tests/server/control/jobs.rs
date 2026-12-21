@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::assert_answers_the_job_schema;
-use crate::support::grounds::{OrderEntry, seeded_with, set_provider_order, signed_in};
+use crate::support::grounds::{OrderEntry, deepseek_balance, seeded_with, set_provider_order, signed_in};
 use agency_server::control::{Front, router};
 use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
@@ -1513,13 +1513,15 @@ async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = listener.local_addr().unwrap().port();
   let token = "secret";
-  let app = router(Arc::new(Front::new(token.to_owned(), ground).unwrap()));
+  let app = router(Arc::new(Front::new(token.to_owned(), ground.clone()).unwrap()));
 
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
   let db = scratch.db();
 
   crate::support::rows::harness(db).await;
+  // The first send finds a road, so it goes out and fails for want of a backend, which ends the job.
+  deepseek_balance(&ground, 5.0).await;
   peers.lock().unwrap().leases.insert(1);
   peers
     .lock()
@@ -1549,7 +1551,7 @@ async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
   scratch
     .run(
       r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "owner_account", "place")
-         SELECT 'scout-p3', "role", "provider", "model", "owner_account", 'project-3'
+         SELECT 'scout-p3', "role", 'deepseek', 'deepseek-flash', "owner_account", 'project-3'
          FROM "role_agents" WHERE "name" = 'scout-01'"#,
       vec![],
     )
@@ -1568,6 +1570,60 @@ async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
       .await,
     1
   );
+
+  // The next stage, a coder's, over the seats the launch kept: the queue holds no coder, so it waits there
+  // though a global coder stands free.
+  let id = launched["id"].as_i64().unwrap();
+  let read = async || get(port, token, &format!("/jobs/{id}")).await.1;
+
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while get(port, token, &format!("/assignments/{assignment}")).await.1["state"] != "released" {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the first send ends the job");
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "outcome" = NULL, "ended_at" = NULL, "review_step" = 'work',
+           "review_stages" = '["investigation","implementation","verification"]', "review_stage" = 2,
+           "role" = 'scout', "item_agent" = NULL
+         WHERE "item_id" = 80"#,
+      vec![],
+    )
+    .await;
+
+  let carried = tokio::spawn(agency_jobs::control::work::carry_review_send(
+    ground,
+    Some(crate::support::stand_in::StandIn::holding()),
+    id,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+  let waiting = tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let member = read().await;
+
+      if member["jobWaiting"]["for"] == "seat" {
+        return member;
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the job holds at its next stage");
+
+  assert_eq!(
+    (&waiting["jobWaiting"]["seat"], &waiting["jobWaiting"]["place"]),
+    (&json!("coder"), &json!("project-3")),
+    "{waiting}"
+  );
+  carried.abort();
+  let _ = carried.await;
 }
 
 // The queue's own take names the seat it launches on as the job's holder: that launch acts for the seat's owner, the
