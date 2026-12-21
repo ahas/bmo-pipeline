@@ -161,6 +161,7 @@ why.
 | `foreign-repository` | The repository belongs to another account or unit, and your work may not run in it; tell the asker so. |
 | `too-many-checkouts` | Name fewer repositories in `repositories`, or split the work into items tied by a `series=<name>` label. |
 | `agent-unnamed` | Add `agent=<name>`, or `model=<model>` with `role=<role>`, from the agents the sentence lists. |
+| `no-seat-in-place` | The item's queue holds no seat of the stage's role that could take it; a seat of that role has to be placed on the queue. |
 | `unknown-agent` | Name an agent the sentence or `agent-unnamed` lists. |
 | `no-candidate` | Name another model, or an agent by name, from the agents the sentence lists. |
 | `the job service refused the item: ...` | Change the item as the sentence says (a label it does not hold, a queue it does not know) and file again. |

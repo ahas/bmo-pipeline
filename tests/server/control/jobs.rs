@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::assert_answers_the_job_schema;
-use crate::support::grounds::{OrderEntry, set_provider_order, signed_in};
+use crate::support::grounds::{OrderEntry, seeded_with, set_provider_order, signed_in};
+use agency_server::control::{Front, router};
 use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
 use serde_json::{Value, json};
@@ -1496,6 +1497,77 @@ async fn a_launch_naming_a_model_takes_a_free_agent_of_its_role_on_that_model() 
 
   assert_eq!((status, refused["code"].as_str()), (422, Some("agent-ambiguous")), "{refused}");
   assert!(why.contains("scout-01") && why.contains("scout-09"), "{why}");
+}
+
+// A launch runs in the queue the job service holds its item in, whatever the caller's copy of the item says: a
+// project's queue with no seat of the stage's role refuses it, as does a key naming another queue's seat, and
+// once the queue holds a seat the launch takes it and keeps the queue for its later stages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  // A test server reaches no peer, so the routes are served in this process over the job service's stand-in.
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = listener.local_addr().unwrap().port();
+  let token = "secret";
+  let app = router(Arc::new(Front::new(token.to_owned(), ground).unwrap()));
+
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+  let db = scratch.db();
+
+  crate::support::rows::harness(db).await;
+  peers.lock().unwrap().leases.insert(1);
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(80, crate::support::peers::item(80, "leased", json!({ "queueName": "project-3" })));
+
+  let assignment = assigned_in(port, token, home.path(), db, 80).await;
+  let jobs = async || scratch.count(r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = 80"#, vec![]).await;
+
+  let mut shared = item_labelled(json!({}));
+  shared["queueName"] = json!("todo");
+  let (status, refused) = run_job(port, token, assignment, 80, shared).await;
+
+  assert_eq!((status, refused["code"].as_str()), (422, Some("no-seat-in-place")), "{refused}");
+  assert_eq!(refused["error"], "Job#80: the queue project-3 holds no scout seat that could take it");
+
+  let (status, refused) =
+    run_job(port, token, assignment, 80, item_labelled(json!({ "agent": "scout-01" }))).await;
+  let why = refused["error"].as_str().unwrap_or_default();
+
+  assert_eq!((status, refused["code"].as_str()), (422, Some("seat-refused")), "{refused}");
+  assert!(why.contains("of the place todo, which takes no run of project-3"), "{why}");
+  assert_eq!(jobs().await, 0);
+  assert_eq!(get(port, token, &format!("/assignments/{assignment}")).await.1["state"], "held");
+
+  scratch
+    .run(
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "owner_account", "place")
+         SELECT 'scout-p3', "role", "provider", "model", "owner_account", 'project-3'
+         FROM "role_agents" WHERE "name" = 'scout-01'"#,
+      vec![],
+    )
+    .await;
+  crate::support::rows::settled(db).await;
+
+  let (status, launched) = run_job(port, token, assignment, 80, item_labelled(json!({}))).await;
+
+  assert_eq!((status, launched["agentName"].as_str()), (201, Some("scout-p3")), "{launched}");
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = 80 AND "stage_seats"::jsonb ->> 'place' = 'project-3'"#,
+        vec![],
+      )
+      .await,
+    1
+  );
 }
 
 // The queue's own take names the seat it launches on as the job's holder: that launch acts for the seat's owner, the

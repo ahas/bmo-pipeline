@@ -237,6 +237,19 @@ async fn unknown_repository(db: &sea_orm::DatabaseConnection, assignee: &str) ->
   )
 }
 
+/// The item as the job service answers it: none where there is no job service or it holds no such item, and 502
+/// `upstream-failed` where it cannot be read.
+async fn held_item(ground: &Ground, item_id: i64) -> Result<Option<Value>, Refused> {
+  let Some(service) = agency_server::queue::orderer::JobService::of(ground.vars()) else {
+    return Ok(None);
+  };
+
+  service.item(item_id).await.map_err(|why| {
+    Refused::new(StatusCode::BAD_GATEWAY, format!("item #{item_id} could not be read: {why}"))
+      .with_code("upstream-failed")
+  })
+}
+
 /// Where an assignment's item goes (docs/api.md, 「assignments and jobs」): the `assigneeName` the ask names,
 /// else the one of the item it hands over, else the item's own as the job service answers it, and the repository
 /// marked to take host work, added under the holder's account where none is, for an item naming no repository, so
@@ -259,13 +272,7 @@ async fn item_destination(
     return Ok(assignee);
   }
 
-  let held = match agency_server::queue::orderer::JobService::of(ground.vars()) {
-    Some(service) => service.item(item_id).await.map_err(|why| {
-      Refused::new(StatusCode::BAD_GATEWAY, format!("item #{item_id} could not be read: {why}"))
-        .with_code("upstream-failed")
-    })?,
-    None => None,
-  };
+  let held = held_item(ground, item_id).await?;
 
   if let Some(assignee) = held.as_ref().and_then(named) {
     return Ok(assignee);
@@ -1026,7 +1033,7 @@ impl Route for CreateJob {
     let item_id = number(&asked, "itemId").ok_or_else(|| bad("itemId (a number) is required"))?;
     let lease_id = number(&asked, "leaseId").ok_or_else(|| bad("leaseId (a number) is required"))?;
     let holder = text(&asked, "holderName")?.trim().to_owned();
-    let item = asked.get("item").cloned().ok_or_else(|| bad("item is required"))?;
+    let mut item = asked.get("item").cloned().ok_or_else(|| bad("item is required"))?;
     let instruction = instruction_of(asked.get("instruction").or_else(|| item.get("instruction")))?;
     let resume = asked.get("resume").and_then(Value::as_bool).unwrap_or(false);
     let db = &call.ground().db;
@@ -1045,6 +1052,15 @@ impl Route for CreateJob {
       ));
     }
     let worker_name: String = held["workerName"].as_str().unwrap_or_default().to_owned();
+    // The run's place is the queue the item stands in, which the caller's copy of the item may not name.
+    if let Some(queue) = held_item(call.ground(), item_id)
+      .await?
+      .and_then(|held| held["queueName"].as_str().filter(|queue| !queue.is_empty()).map(str::to_owned))
+      && let Some(fields) = item.as_object_mut()
+    {
+      fields.insert("queueName".to_owned(), queue.into());
+    }
+
     let lent_named = to_lend(call.ground(), &item, &worker_name).await?;
 
     holder_works_on(call.ground(), &holder, &worker_name, &lent_named).await?;
@@ -5504,8 +5520,10 @@ impl Seat {
 
 /// What the item `POST /jobs` is handed names its job's agent by (docs/repositories.md, 「An agent an item
 /// names」): the agent its `agent` label names, which stands over a `model` label; else the candidates of `role`
-/// for the model its `model` label names, of the launching supervisor's `account`. 422 `agent-unnamed` for
-/// neither, listing the agents of the role it would run as so its supervisor names one; 422 `unknown-agent` for
+/// for the model its `model` label names, of the launching supervisor's `account`. 422 `no-seat-in-place` for
+/// neither where the item stands in a project's queue that holds no seat of the role to take it, and 422
+/// `agent-unnamed` for neither elsewhere, listing the agents of the role it would run as so its supervisor names
+/// one; 422 `unknown-agent` for
 /// an agent the agency does not register; 422 `agent-names-no-road` for one that follows a supervisor's road,
 /// since no supervisor asks a job; and 422 `no-candidate` for a model with no candidate the launch may take. A
 /// refusal is told to the item's orderer once for that label, or for that role and model.
@@ -5601,6 +5619,15 @@ async fn item_seat(
         candidates,
         asked: None,
       });
+    }
+    // A project's item takes no seat of another queue, so listing the role's agents would only mislead.
+    Ok(ItemSeats::Role { .. }) if place != agency_server::queue::GLOBAL_PLACE => {
+      let why = policy::fill_marks(
+        &policy::job_notices::JOB_NOTICES.reasons.why.no_seat,
+        &[("queue", place), ("role", role)],
+      );
+
+      (format!("{called}: {why}"), "no-seat-in-place")
     }
     Ok(ItemSeats::Role { .. }) => {
       let agents = agency_server::role_agents::listing(db, role).await?;
