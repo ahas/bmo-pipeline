@@ -1622,6 +1622,26 @@ async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
     (&json!("coder"), &json!("project-3")),
     "{waiting}"
   );
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_agents" WHERE "role" = 'coder' AND "place" = 'todo' AND "enabled" <> 0"#,
+        vec![],
+      )
+      .await
+      .min(1),
+    1
+  );
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = $1 AND "state" IN ('waiting', 'active')"#,
+        vec![format!("job-{id}").into()],
+      )
+      .await,
+    0,
+    "no seat of the global queue is asked"
+  );
   carried.abort();
   let _ = carried.await;
 }
