@@ -473,9 +473,11 @@ pub fn question_settled(reply: &Value, orderer: &Orderer) -> Value {
 }
 
 /// Whether a job's end is a failure the owning account's private room is told of as well: its outcome `failed` or
-/// `blocked`, its orderer a room of its own.
+/// `blocked`, its orderer a room of its own that is not bound to the item's scope.
 pub fn owner_hears_failure(member: &Value, orderer: &Orderer) -> bool {
-  orderer.room.is_some() && matches!(member["outcome"].as_str(), Some("failed" | "blocked"))
+  orderer.room.is_some()
+    && !orderer.scope_room
+    && matches!(member["outcome"].as_str(), Some("failed" | "blocked"))
 }
 
 /// A job that failed in a room other than the owner's, told in `owner_room`, the private room of the account it
@@ -740,7 +742,7 @@ pub async fn long_waits(
       let owner_room =
         outbox::Receiver::room_of(vars, crate::job_end::owning_account(db, &orderer).await).await;
 
-      if orderer.room.is_some() && orderer.room == owner_room {
+      if orderer.room.is_some() && (orderer.scope_room || orderer.room == owner_room) {
         stamped(db, "wait_raised_at", now, id).await?;
         continue;
       }

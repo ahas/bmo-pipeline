@@ -555,6 +555,7 @@ async fn orderer(service: Option<&JobService>, item: &Value) -> Result<Orderer, 
       room: room_of(item),
       requester: None,
       ordered_by: ordered_by_of(item),
+      scope_room: false,
     }),
   }
 }

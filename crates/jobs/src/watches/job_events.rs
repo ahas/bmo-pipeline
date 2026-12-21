@@ -530,6 +530,7 @@ async fn question_orderer(
           room: Some(room),
           requester: None,
           ordered_by: None,
+          scope_room: false,
         });
       }
       None => eprintln!(
@@ -545,6 +546,7 @@ async fn question_orderer(
       room: agency_server::queue::orderer::room_of(question),
       requester: None,
       ordered_by: None,
+      scope_room: false,
     },
   };
 

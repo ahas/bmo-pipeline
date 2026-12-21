@@ -153,6 +153,7 @@ fn a_failure_is_the_owner_s_only_for_failed_or_blocked_in_another_room() {
     room: Some(-1),
     requester: None,
     ordered_by: None,
+    scope_room: false,
   };
 
   assert!(owner_hears_failure(&member(1, Some("failed"), None), &room));
@@ -160,6 +161,13 @@ fn a_failure_is_the_owner_s_only_for_failed_or_blocked_in_another_room() {
   assert!(!owner_hears_failure(&member(1, Some("stopped"), None), &room));
   assert!(!owner_hears_failure(&member(1, None, None), &room));
   assert!(!owner_hears_failure(&member(1, Some("failed"), None), &Orderer::default()));
+  assert!(!owner_hears_failure(
+    &member(1, Some("failed"), None),
+    &Orderer {
+      scope_room: true,
+      ..room
+    }
+  ));
 }
 
 #[test]
@@ -181,6 +189,7 @@ fn every_queue_order_is_one_exact_line() {
     room: Some(-1),
     requester: None,
     ordered_by: None,
+    scope_room: false,
   };
   let item = json!({ "id": 12, "title": "Fix it", "state": "held" });
 
@@ -224,6 +233,7 @@ fn a_question_past_its_due_time_is_a_line_in_its_orderer_s_room_naming_the_quest
     room: Some(-3),
     requester: None,
     ordered_by: None,
+    scope_room: false,
   };
   let told = question_due(
     &json!({
@@ -253,6 +263,7 @@ fn a_question_settled_on_its_recommendation_is_an_instruction_naming_the_answer_
     room: Some(-4),
     requester: None,
     ordered_by: None,
+    scope_room: false,
   };
   let reply = json!({ "questionId": 40, "choice": "b", "text": "b", "why": "b keeps the contract" });
   let told = question_settled(&reply, &orderer);
@@ -728,7 +739,7 @@ async fn a_long_wait_is_told_first_at_fifteen_minutes_and_again_at_thirty_sixty_
 }
 
 #[tokio::test]
-async fn a_wait_past_the_raise_span_is_told_to_the_owner_unless_its_orderer_s_room_is_the_owner_s_own() {
+async fn a_wait_past_the_raise_span_is_told_to_the_owner_unless_its_room_is_the_owner_s_or_the_scope_s() {
   let scratch = Scratch::new().await;
   let (peers, vars) = stand().await;
 
@@ -745,19 +756,28 @@ async fn a_wait_past_the_raise_span_is_told_to_the_owner_unless_its_orderer_s_ro
       93,
       item(93, "leased", json!({ "scope": "-930", "labels": { "ordered-by": "supervisor-a" } })),
     );
+    held.items.insert(
+      94,
+      item(
+        94,
+        "leased",
+        json!({ "scope": "project:p", "roomId": -940, "labels": { "ordered-by": "supervisor-a" } }),
+      ),
+    );
   }
   waiting_since(&scratch, 92, 70 * MINUTE, Some(MINUTE)).await;
   waiting_since(&scratch, 93, 70 * MINUTE, Some(MINUTE)).await;
+  waiting_since(&scratch, 94, 70 * MINUTE, Some(MINUTE)).await;
 
   assert_eq!(long_waits(scratch.db(), &vars).await.unwrap(), 1);
   assert_eq!(
     waiting_kinds(&peers),
     ["job-waiting-long:93"],
-    "the owner's own room is told once, by the first line"
+    "neither the owner's own room nor a room bound to the item's scope is raised to the owner"
   );
   assert_eq!(
     long_waits(scratch.db(), &vars).await.unwrap(),
     0,
-    "and the one skipped is not looked at again"
+    "and those skipped are not looked at again"
   );
 }

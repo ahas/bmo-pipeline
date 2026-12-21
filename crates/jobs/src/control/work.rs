@@ -1113,8 +1113,9 @@ impl Route for CreateJob {
       Some(handoff) => crate::job_handoff::ahead(&handoff, &prompt_of(&item, instruction.as_ref())),
       None => prompt_of(&item, instruction.as_ref()),
     };
-    let room_id = number(&asked, "roomId")
-      .or_else(|| number(&item, "roomId"))
+    // The room bound to the item's scope, its `roomId`, outranks the room the launcher stood in.
+    let room_id = number(&item, "roomId")
+      .or_else(|| number(&asked, "roomId"))
       .or_else(|| item.get("scope").and_then(Value::as_str).and_then(|scope| scope.trim().parse().ok()))
       .or_else(|| number(&item, "scope"));
     // Agency starts no job by itself (docs/role-agents.md, 「Which agent a run takes」): a launch onto an agent

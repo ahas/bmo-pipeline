@@ -1875,6 +1875,25 @@ async fn a_launch_keeps_the_supervisor_that_ordered_the_item_on_its_job() {
   assert_eq!(status, 201, "{job}");
   assert_eq!(orderer_of(job["id"].as_i64().unwrap()).await, Some(None), "the item named no orderer");
 
+  let bound = assigned_in(port, token, home.path(), db, 92).await;
+  let mut item = item_labelled(json!({ "model": "claude-sonnet-5", "role": "scout" }));
+
+  item["roomId"] = json!(-940);
+
+  let (status, job) = post(
+    port,
+    token,
+    "/jobs",
+    json!({
+      "assignmentId": bound, "itemId": 92, "leaseId": 1, "holderName": "harness", "item": item,
+      "roomId": 90000001,
+    }),
+  )
+  .await;
+
+  assert_eq!(status, 201, "{job}");
+  assert_eq!(job["roomId"], json!(-940), "the room bound to the item's scope outranks the launcher's");
+
   drop(server);
 }
 

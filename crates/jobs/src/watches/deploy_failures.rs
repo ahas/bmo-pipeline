@@ -326,6 +326,7 @@ async fn owe_by_room(
       room,
       requester: None,
       ordered_by: None,
+      scope_room: false,
     };
     let mut body = body(&items, &orderer);
 

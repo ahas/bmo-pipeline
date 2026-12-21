@@ -66,6 +66,7 @@ fn room(room: Option<i64>) -> Orderer {
     room,
     requester: None,
     ordered_by: None,
+    scope_room: false,
   }
 }
 

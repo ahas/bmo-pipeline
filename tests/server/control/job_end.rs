@@ -85,6 +85,7 @@ fn the_instruction_names_the_item_as_queue_news_and_the_room_the_job_answers() {
       room: Some(90000001),
       requester: Some("member".to_owned()),
       ordered_by: Some("supervisor-a".to_owned()),
+      scope_room: false,
     },
     &[],
   );
