@@ -1,11 +1,11 @@
 //! A front over a store whose supervisors, repositories and role agents stand under several accounts, and a call of it
 //! as one of them.
 
-use crate::support::grounds::seeded;
+use crate::support::grounds::{seeded, standalone};
 use crate::support::relations::Stub;
 use crate::support::scratch::Scratch;
 use agency_server::control::{Front, router};
-use agency_server::places::Ground;
+use agency_server::places::{Ground, Places};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -22,13 +22,28 @@ pub async fn ground(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, 
 }
 
 pub async fn front(ground: Arc<Ground>) -> u16 {
+  served(Front::new(TOKEN.to_owned(), ground).unwrap()).await
+}
+
+async fn served(front: Front) -> u16 {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = listener.local_addr().unwrap().port();
-  let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground).unwrap()));
+  let app = router(Arc::new(front));
 
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
   port
+}
+
+// The front in this process over a ground seeded under `home`, carrying sessions on its places as agency's server
+// does, its data root `home/data` a standalone deployment's.
+pub async fn seeded_front(scratch: &Scratch, home: &std::path::Path) -> u16 {
+  standalone(&home.join("data"));
+
+  let places = Places::new(seeded(scratch.db(), home).await, Arc::default());
+  let front = Front::new(TOKEN.to_owned(), places.ground.clone()).unwrap().with_places(places, None);
+
+  served(front).await
 }
 
 // The front on a fresh ground, and the relations stand-in it asks.

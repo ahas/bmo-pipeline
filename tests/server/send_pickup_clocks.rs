@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use crate::support::common::Scratch;
 use crate::support::common::herdr::HerdrModel;
+use crate::support::program::child_runs;
 
 struct Program {
   child: Child,
@@ -177,6 +178,8 @@ async fn a_resumed_send_s_blocked_call_is_cut_and_its_lines_are_kept() {
   let mut said = vec![];
   let mut cut = None;
 
+  child_runs(program.pid, "cat").await;
+
   for step in 0..40 {
     let now = began + step * 100;
 
@@ -189,8 +192,6 @@ async fn a_resumed_send_s_blocked_call_is_cut_and_its_lines_are_kept() {
 
       break;
     }
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
   let cut = cut.unwrap_or_else(|| panic!("the resumed send's blocked call was cut: {said:?}"));

@@ -4,8 +4,8 @@
 
 use serde_json::Value;
 
+use crate::support::access::seeded_front;
 use crate::support::scratch::Scratch;
-use crate::support::standing;
 
 const TOKEN: &str = "secret";
 
@@ -20,8 +20,8 @@ const JOBS: [(i64, &str, &str, i64, &str); 6] = [
   (11, "harness-a", "worker-b", -5, "ended"),
 ];
 
-// A server over a store holding the six jobs, and its port; the jobs' ids are 1 to 6, oldest first.
-async fn served(scratch: &Scratch, home: &tempfile::TempDir) -> standing::Standing {
+// The front over a store holding the six jobs: its port; the jobs' ids are 1 to 6, oldest first.
+async fn served(scratch: &Scratch, home: &tempfile::TempDir) -> u16 {
   let data = home.path().join("data");
   let now = agency_server::now_ms();
 
@@ -46,7 +46,7 @@ async fn served(scratch: &Scratch, home: &tempfile::TempDir) -> standing::Standi
       .await;
   }
 
-  standing::stand_server(home.path(), &data, &scratch.address(), TOKEN)
+  seeded_front(scratch, home.path()).await
 }
 
 async fn get(port: u16, path: &str) -> (u16, Value) {
@@ -76,8 +76,7 @@ async fn ids(port: u16, path: &str) -> Vec<i64> {
 async fn the_newest_jobs_come_first_and_pages_go_back_by_before_and_forward_by_after() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-  let port = server.port;
+  let port = served(&scratch, &home).await;
 
   assert_eq!(ids(port, "/jobs").await, [6, 5, 4, 3, 2, 1]);
 
@@ -98,7 +97,7 @@ async fn the_newest_jobs_come_first_and_pages_go_back_by_before_and_forward_by_a
 async fn each_filter_narrows_the_jobs_listed() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
+  let port = served(&scratch, &home).await;
   let cases: [(&str, &str, &[i64]); 8] = [
     ("starting or running", "running=true", &[5, 3]),
     ("neither starting nor running", "running=false", &[6, 4, 2, 1]),
@@ -111,7 +110,7 @@ async fn each_filter_narrows_the_jobs_listed() {
   ];
 
   for (case, query, listed) in cases {
-    assert_eq!(ids(server.port, &format!("/jobs?{query}")).await, listed, "{case}");
+    assert_eq!(ids(port, &format!("/jobs?{query}")).await, listed, "{case}");
   }
 }
 
@@ -119,8 +118,7 @@ async fn each_filter_narrows_the_jobs_listed() {
 async fn every_filter_named_holds_at_once_and_one_not_taken_or_not_read_is_refused() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-  let port = server.port;
+  let port = served(&scratch, &home).await;
 
   assert_eq!(ids(port, "/jobs?itemId=11&workerName=worker-b&roomId=-5&running=false").await, [6]);
 

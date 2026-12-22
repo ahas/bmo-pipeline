@@ -19,9 +19,9 @@ use agency_server::peers::gate::NoGate;
 use agency_server::run_pickup::{InFlight, keep};
 use sea_orm::DatabaseConnection;
 
+use crate::support::access::seeded_front;
 use crate::support::gates;
 use crate::support::scratch::Scratch;
-use crate::support::standing;
 
 // A job written as its launch writes it, standing in `state`.
 async fn job(
@@ -105,8 +105,7 @@ async fn a_jobs_words_are_kept_while_it_runs_and_refused_only_once_it_has_ended(
     )
     .await;
 
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
 
   for words in ["more", "and more", "still more"] {
     let (status, said) = post(port, token, "/jobs/61/words", json!({ "words": words })).await;
@@ -523,8 +522,7 @@ async fn the_supervisor_that_ordered_the_item_says_to_a_job_its_seat_launched() 
     )
     .await;
 
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let said = |by: &'static str| {
     let (port, token) = (port, token);
 
@@ -538,6 +536,4 @@ async fn the_supervisor_that_ordered_the_item_says_to_a_job_its_seat_launched() 
   assert_eq!(said("other-sup").await.1["code"], json!("not-the-sender"));
   // The owner reaches every job.
   assert_eq!(said("owner").await.1["said"], json!("kept"));
-
-  drop(server);
 }

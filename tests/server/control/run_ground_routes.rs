@@ -1,12 +1,12 @@
-//! The ground of the job running now on a worker, read over the control route of a running server (docs/api.md,
+//! The ground of the job running now on a worker, read over the control route (docs/api.md,
 //! 「run-ground」): the ground of the account its orderer's own variables hand its run, then the worker's own work
 //! folder and its workbench folder; a worker no job runs on, and an orderer filed under no account, refused.
 
 use bmo_agency_client::RunGround;
 
+use crate::support::access::seeded_front;
 use crate::support::rows::{seats, supervisor};
 use crate::support::scratch::Scratch;
-use crate::support::standing;
 
 /// The home an account's isolation node runs as, as the isolation policy puts it.
 fn isolation_home(account: &str) -> String {
@@ -18,7 +18,7 @@ fn isolation_home(account: &str) -> String {
 }
 
 /// A job of the id on a worker, of the item a hundred past its id, ordered by `orderer`, in `state`. It starts
-/// now, so the server's look for runs a process left behind, which passes over a job inside its grace, leaves it
+/// now, so a server's look for runs a process left behind, which passes over a job inside its grace, leaves it
 /// running.
 async fn job(scratch: &Scratch, id: i64, worker: &str, orderer: &str, state: &str) {
   let now = agency_server::now_ms();
@@ -33,10 +33,10 @@ async fn job(scratch: &Scratch, id: i64, worker: &str, orderer: &str, state: &st
     .await;
 }
 
-/// Stands a server over a data root of its own: account 7's supervisor and seat, a supervisor filed under no
+/// Stands a front over a data root of its own: account 7's supervisor and seat, a supervisor filed under no
 /// account, a job of account 7's supervisor running on `w2`, one of the unfiled supervisor running on `w4`, and
 /// one ended on `w3`.
-async fn standing() -> (Scratch, tempfile::TempDir, standing::Standing) {
+async fn standing() -> (Scratch, tempfile::TempDir, u16) {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let data = home.path().join("data");
@@ -52,15 +52,15 @@ async fn standing() -> (Scratch, tempfile::TempDir, standing::Standing) {
   job(&scratch, 902, "w3", "seven-chat", "done").await;
   job(&scratch, 903, "w4", "unfiled-chat", "running").await;
 
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), "secret");
+  let port = seeded_front(&scratch, home.path()).await;
 
-  (scratch, home, server)
+  (scratch, home, port)
 }
 
-/// Asks the route of a standing server for one worker: the status and the body.
-async fn ground(server: &standing::Standing, worker: &str) -> (u16, serde_json::Value) {
+/// Asks the route of the front for one worker: the status and the body.
+async fn ground(port: u16, worker: &str) -> (u16, serde_json::Value) {
   let answer = reqwest::Client::new()
-    .get(format!("http://127.0.0.1:{}/run-ground/{worker}", server.port))
+    .get(format!("http://127.0.0.1:{}/run-ground/{worker}", port))
     .bearer_auth("secret")
     .send()
     .await
@@ -71,11 +71,11 @@ async fn ground(server: &standing::Standing, worker: &str) -> (u16, serde_json::
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_job_s_ground_is_its_orderer_s_account_s_and_its_worker_s_own_folders() {
-  let (_scratch, home, server) = standing().await;
+  let (_scratch, home, port) = standing().await;
   let data = home.path().join("data");
   let workspace = |agent: &str| format!("{}/agent-workspaces/{agent}/scratch", data.display());
 
-  let (status, body) = ground(&server, "w2").await;
+  let (status, body) = ground(port, "w2").await;
   let answered: RunGround = serde_json::from_value(body).unwrap();
 
   assert_eq!(status, 200);
@@ -96,9 +96,9 @@ async fn a_running_job_s_ground_is_its_orderer_s_account_s_and_its_worker_s_own_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_no_job_runs_on_and_an_orderer_filed_under_no_account_are_refused() {
-  let (_scratch, _home, server) = standing().await;
+  let (_scratch, _home, port) = standing().await;
 
-  let (status, body) = ground(&server, "w3").await;
+  let (status, body) = ground(port, "w3").await;
 
   assert_eq!(
     (status, body["code"].as_str()),
@@ -106,7 +106,7 @@ async fn a_worker_no_job_runs_on_and_an_orderer_filed_under_no_account_are_refus
     "an ended job is no ground"
   );
 
-  let (status, body) = ground(&server, "w4").await;
+  let (status, body) = ground(port, "w4").await;
 
   assert_eq!((status, body["code"].as_str()), (422, Some("no-owner")), "{body}");
 }

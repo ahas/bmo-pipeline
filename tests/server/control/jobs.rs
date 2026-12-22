@@ -15,6 +15,7 @@ use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
 use serde_json::{Value, json};
 
+use crate::support::access::seeded_front;
 use crate::support::binary;
 use crate::support::rows::{checkout_at, repository, supports};
 use crate::support::scratch::Scratch;
@@ -509,9 +510,7 @@ async fn a_running_assignment_whose_job_ended_is_released_as_the_assignments_are
     )
     .await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
 
   assert_eq!(get(port, token, "/assignments/7").await.1["state"], "released");
 
@@ -869,9 +868,7 @@ async fn a_job_that_ends_with_no_report_frees_its_worker() {
     )
     .await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let (status, ended) = patch(port, token, "/jobs/3", json!({ "state": "ended" })).await;
 
   assert_eq!(status, 200, "{ended}");
@@ -900,9 +897,7 @@ async fn an_assign_for_the_same_item_and_holder_answers_the_standing_hold() {
   repository(scratch.db(), "helper", &home.path().join("helper").to_string_lossy(), &[]).await;
   crate::support::rows::harness(scratch.db()).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let ask = json!({ "itemId": 41, "holderName": "harness", "assigneeName": "helper", "item": item() });
   let (status, first) = post(port, token, "/assignments", ask.clone()).await;
 
@@ -938,9 +933,7 @@ async fn an_assign_naming_a_checkout_takes_that_one_alone_and_is_refused_while_i
   crate::support::rows::harness(scratch.db()).await;
   supports(scratch.db(), "helper", 2).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let ask = |id: i64, assignee: &str| json!({ "itemId": id, "holderName": "harness", "assigneeName": assignee, "item": item() });
   let (status, named) = post(port, token, "/assignments", ask(61, "helper-w3")).await;
 
@@ -977,9 +970,7 @@ async fn an_assign_naming_no_assignee_goes_where_its_item_goes() {
     crate::support::rows::harness(scratch.db()).await;
   }
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let going_to = |id: i64, assignee: Option<&str>| {
     let mut item = item();
 
@@ -1035,9 +1026,7 @@ async fn a_hold_its_item_was_asked_for_again_after_is_released() {
     )
     .await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let (status, held) = get(port, token, "/assignments?state=held").await;
   let ids: Vec<i64> =
     held["items"].as_array().unwrap().iter().filter_map(|one| one["id"].as_i64()).collect();
@@ -1071,9 +1060,7 @@ async fn a_released_hold_reads_released_and_the_next_item_is_assigned() {
   repository(scratch.db(), "helper", &home.path().join("helper").to_string_lossy(), &[]).await;
   crate::support::rows::harness(scratch.db()).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let assignment = assigned(port, token, 41).await;
   let (status, released) =
     patch(port, token, &format!("/assignments/{assignment}"), json!({ "state": "released" })).await;
@@ -1112,8 +1099,7 @@ async fn a_session_s_end_frees_the_holds_it_took_and_leaves_a_running_job_s() {
     )
     .await;
 
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
   let answer = reqwest::Client::new()
     .delete(format!("http://127.0.0.1:{port}/sessions/supervisor-a"))
     .bearer_auth(token)

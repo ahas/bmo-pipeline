@@ -652,6 +652,14 @@ async fn until(shared: &Shared, done: impl Fn(&StandIn) -> bool) {
   panic!("the stand-in never came to the state looked for");
 }
 
+// Read until the watch has read the demand as it stands now: the second read from here is asked once the answer to
+// the first has been taken in.
+async fn read_again(shared: &Shared, demand: i64) {
+  let read = shared.lock().unwrap().reads.get(&demand).copied().unwrap_or_default();
+
+  until(shared, |stand_in| stand_in.reads.get(&demand).is_some_and(|reads| *reads > read + 1)).await;
+}
+
 // Read until the ledger holds no demand. A part let go gives its demand back on a task of its own, which
 // forgets the demand only once the master has answered the give-back, so the stand-in hears it first.
 async fn until_forgotten(db: &sea_orm::DatabaseConnection) {
@@ -1075,14 +1083,14 @@ async fn a_watch_ends_only_when_the_card_is_taken_or_the_demand_is_gone() {
   });
 
   // Granted, and then lent by its own caller: the watch stands through both.
-  tokio::time::sleep(Duration::from_millis(100)).await;
+  read_again(&shared, held.demand).await;
   shared.lock().unwrap().demands.get_mut(&held.demand).unwrap()["state"] = json!("lent");
-  tokio::time::sleep(Duration::from_millis(100)).await;
+  read_again(&shared, held.demand).await;
   assert!(!watched.is_finished(), "a card its caller lent is not taken");
 
   // Taken by the bench: its engine is stopped under the send, which the watch leaves as it stands.
   shared.lock().unwrap().demands.get_mut(&held.demand).unwrap()["taken"] = json!("bench");
-  tokio::time::sleep(Duration::from_millis(100)).await;
+  read_again(&shared, held.demand).await;
   assert!(!watched.is_finished(), "a lower tier's taking stops no send");
 
   {

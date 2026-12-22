@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use agency_jobs::words;
 use agency_server::worker_session::held::scope_of;
 
+use crate::support::access::seeded_front;
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
 use crate::support::standing;
@@ -136,8 +137,7 @@ async fn a_session_s_words_route_refuses_words_with_no_send_going_and_for_no_ses
 
   std::fs::create_dir_all(&data).unwrap();
 
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
-  let port = server.port;
+  let port = seeded_front(&scratch, home.path()).await;
 
   // The producer's agents stand on Claude Code, the road the run below is asked on, the seats, the asking supervisor
   // and the seeded login all one person's.
@@ -201,9 +201,13 @@ async fn a_session_s_words_route_refuses_words_with_no_send_going_and_for_no_ses
   // A session ended takes no words either.
   call(port, token, reqwest::Method::DELETE, &format!("/sessions/{session}"), None).await;
 
-  while get(port, token, &format!("/sessions/{session}")).await.0 != 404 {
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-  }
+  tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    while get(port, token, &format!("/sessions/{session}")).await.0 != 404 {
+      tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the ended session goes");
 
   assert_eq!(
     post(port, token, &path, json!({ "words": "more" })).await.1["code"],

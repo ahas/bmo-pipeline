@@ -751,10 +751,19 @@ async fn a_job_whose_item_s_model_cannot_answer_is_held_with_the_reason_and_neve
   item_names(&scratch, "deepseek", "deepseek-flash").await;
   deepseek_balance(&ground, 0.0).await;
 
-  let waited =
-    tokio::time::timeout(std::time::Duration::from_secs(3), carry_job(&ground, &job(), &mut carrier)).await;
+  let held_written = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+  });
 
-  assert!(waited.is_err(), "the job waits for its item's model");
+  let asked = job();
+
+  tokio::select! {
+    _ = carry_job(&ground, &asked, &mut carrier) => panic!("the job waits for its item's model"),
+    written = held_written => written.expect("the hold is written"),
+  }
+
   assert!(carrier.sends.is_empty(), "no send went out on another road: {:?}", carrier.sends);
 
   let held = job_column(&scratch, "held_for").await.unwrap_or_default();

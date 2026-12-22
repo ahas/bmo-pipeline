@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use crate::support::common;
 use crate::support::common::Scratch;
 use crate::support::common::herdr::HerdrModel;
+use crate::support::program::child_runs;
 
 // A program of the test's own, in a process group of its own so every process it starts is taken down with
 // it.
@@ -184,6 +185,8 @@ async fn a_call_blocked_on_a_pipe_is_cut_and_its_lines_carry_the_pid_and_duratio
   let mut said = vec![];
   let mut cut = None;
 
+  child_runs(program.pid, "cat").await;
+
   for step in 0..40 {
     let now = began + step * 100;
 
@@ -194,8 +197,6 @@ async fn a_call_blocked_on_a_pipe_is_cut_and_its_lines_carry_the_pid_and_duratio
 
       break;
     }
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
   let cut = cut.unwrap_or_else(|| panic!("the blocked call was cut within its clock: {said:?}"));
@@ -1084,6 +1085,7 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
   let record_for_writer = record.clone();
   let command_for_writer = command.clone();
   let trigger_for_writer = trigger.clone();
+  let notes_for_writer = notes.clone();
   let writing = tokio::spawn(async move {
     let mut pane = None;
 
@@ -1124,7 +1126,13 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
       ] } })],
     );
     std::fs::write(&trigger_for_writer, "").unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+      while !notes_for_writer.lock().unwrap().iter().any(|note| note.contains("cut after")) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    })
+    .await
+    .expect("the door cuts the blocked call");
     append(
       &record_for_writer,
       &[

@@ -13,11 +13,11 @@ use policy::fill_marks;
 use policy::job_prompt::JOB_PROMPT;
 use serde_json::{Value, json};
 
+use crate::support::access::seeded_front;
 use crate::support::git::{at, git};
 use crate::support::grounds::ground_on;
 use crate::support::rows::{repository, seats};
 use crate::support::scratch::Scratch;
-use crate::support::standing;
 
 const TOKEN: &str = "secret";
 
@@ -115,12 +115,11 @@ async fn a_seat_goes_back_to_the_checkout_it_last_worked_in() {
   std::fs::create_dir_all(&data).unwrap();
   helper(&scratch, home.path()).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
+  let port = seeded_front(&scratch, home.path()).await;
 
   // One seat holds two checkouts in turn, the second because the first was still its own.
-  let (first, one) = assign_as(server.port, 71, "seat-a").await;
-  let (second, other) = assign_as(server.port, 72, "seat-a").await;
+  let (first, one) = assign_as(port, 71, "seat-a").await;
+  let (second, other) = assign_as(port, 72, "seat-a").await;
 
   assert_eq!(
     (first, one["workerName"].as_str(), second, other["workerName"].as_str()),
@@ -129,16 +128,16 @@ async fn a_seat_goes_back_to_the_checkout_it_last_worked_in() {
   );
 
   let (own, also) = (one["id"].as_i64().unwrap(), other["id"].as_i64().unwrap());
-  release(server.port, own).await;
-  release(server.port, also).await;
+  release(port, own).await;
+  release(port, also).await;
 
   // Both stand free, so the lower one is free beside the one this seat last worked in — and it goes back there.
-  let (third, back) = assign_as(server.port, 73, "seat-a").await;
+  let (third, back) = assign_as(port, 73, "seat-a").await;
 
   assert_eq!((third, back["workerName"].as_str()), (201, Some("helper-w3")), "{back}");
 
   // A seat that never worked in this repository takes the lowest free slot, which its own last one is not.
-  let (fourth, fresh) = assign_as(server.port, 74, "seat-b").await;
+  let (fourth, fresh) = assign_as(port, 74, "seat-b").await;
 
   assert_eq!((fourth, fresh["workerName"].as_str()), (201, Some("helper-w2")), "{fresh}");
 }
@@ -152,12 +151,11 @@ async fn every_launch_holds_a_support_checkout_of_its_own_and_never_the_base() {
   std::fs::create_dir_all(&data).unwrap();
   helper(&scratch, home.path()).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
+  let port = seeded_front(&scratch, home.path()).await;
   let mut taken = vec![];
 
   for item in [61, 62, 63, 64] {
-    let (status, held) = assign(server.port, item).await;
+    let (status, held) = assign(port, item).await;
 
     assert_eq!(status, 201, "{held}");
     taken.push(held["workerName"].as_str().unwrap_or_default().to_owned());
@@ -192,9 +190,8 @@ async fn an_ended_job_s_copy_is_parked_and_taken_away() {
   git(&["-C", &at(&base), "commit", "-q", "--allow-empty", "-m", "start"]);
   helper(&scratch, home.path()).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
-  let (status, held) = assign(server.port, 85).await;
+  let port = seeded_front(&scratch, home.path()).await;
+  let (status, held) = assign(port, 85).await;
 
   assert_eq!(status, 201, "{held}");
 
@@ -215,7 +212,7 @@ async fn an_ended_job_s_copy_is_parked_and_taken_away() {
       vec![name.clone().into()],
     )
     .await;
-  release(server.port, held["id"].as_i64().unwrap()).await;
+  release(port, held["id"].as_i64().unwrap()).await;
 
   clear_after_job(&ground, &name).await.unwrap();
 
@@ -250,7 +247,7 @@ struct Made {
   tree: std::path::PathBuf,
   slot: std::path::PathBuf,
   assignment: i64,
-  _server: standing::Standing,
+  port: u16,
 }
 
 async fn made(scratch: &Scratch) -> Made {
@@ -263,9 +260,8 @@ async fn made(scratch: &Scratch) -> Made {
   git(&["-C", &at(&base), "commit", "-q", "--allow-empty", "-m", "start"]);
   helper(scratch, home.path()).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
-  let (status, held) = assign(server.port, 85).await;
+  let port = seeded_front(&scratch, home.path()).await;
+  let (status, held) = assign(port, 85).await;
 
   assert_eq!(status, 201, "{held}");
 
@@ -286,7 +282,7 @@ async fn made(scratch: &Scratch) -> Made {
     tree,
     slot,
     assignment,
-    _server: server,
+    port,
   }
 }
 
@@ -300,7 +296,7 @@ async fn end_job(scratch: &Scratch, made: &Made) {
       vec![made.name.clone().into()],
     )
     .await;
-  release(made._server.port, made.assignment).await;
+  release(made.port, made.assignment).await;
 }
 
 // A removal cut off partway: the worktree's `.git` gone, the rest of its folder left behind.
@@ -391,10 +387,8 @@ async fn host_work_starts_in_an_empty_workbench_of_its_own() {
   )
   .await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
-  let ((first, one), (second, other)) =
-    tokio::join!(assign_to(server.port, 91, None), assign_to(server.port, 92, None));
+  let port = seeded_front(&scratch, home.path()).await;
+  let ((first, one), (second, other)) = tokio::join!(assign_to(port, 91, None), assign_to(port, 92, None));
 
   assert_eq!((first, second), (201, 201), "{one} {other}");
 
@@ -442,9 +436,8 @@ async fn a_machine_with_no_room_holds_no_checkout_and_says_why() {
     )
     .await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
-  let (status, refused) = assign(server.port, 71).await;
+  let port = seeded_front(&scratch, home.path()).await;
+  let (status, refused) = assign(port, 71).await;
 
   assert_eq!((status, refused["code"].as_str()), (422, Some("machine-room-held")), "{refused}");
   assert!(
@@ -502,9 +495,9 @@ async fn a_support_count_is_no_field_of_a_repository() {
   std::fs::create_dir_all(&data).unwrap();
   helper(&scratch, home.path()).await;
 
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
+  let port = seeded_front(&scratch, home.path()).await;
   let answer = reqwest::Client::new()
-    .patch(format!("http://127.0.0.1:{}/repositories/helper", server.port))
+    .patch(format!("http://127.0.0.1:{}/repositories/helper", port))
     .bearer_auth(TOKEN)
     .json(&json!({ "supportCount": 3, "label": "Helper" }))
     .send()
@@ -564,17 +557,18 @@ async fn two_items_of_one_repository_start_together_on_two_idle_agents() {
   // started for it.
   scratch.run(r#"DELETE FROM "claude_accounts""#, vec![]).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
+  // The process shares what it keeps of a job by its id across the tests, so these launches number from their own.
+  scratch
+    .run(r#"SELECT setval(pg_get_serial_sequence('jobs', 'id'), 9500)"#, vec![])
+    .await;
+  let port = seeded_front(&scratch, home.path()).await;
   let ((first, one), (second, other)) =
-    tokio::join!(assign_as(server.port, 81, "harness"), assign_as(server.port, 82, "harness"));
+    tokio::join!(assign_as(port, 81, "harness"), assign_as(port, 82, "harness"));
 
   assert_eq!((first, second), (201, 201), "{one} {other}");
 
-  let ((first, job), (second, also)) = tokio::join!(
-    launch_on(server.port, &one, 81, "worker-01"),
-    launch_on(server.port, &other, 82, "worker-02")
-  );
+  let ((first, job), (second, also)) =
+    tokio::join!(launch_on(port, &one, 81, "worker-01"), launch_on(port, &other, 82, "worker-02"));
 
   assert_eq!((first, second), (201, 201), "both start: {job} {also}");
 
@@ -649,9 +643,12 @@ async fn an_item_naming_no_repository_starts_in_an_empty_workbench_with_none_mar
   helper(&scratch, home.path()).await;
   scratch.run(r#"DELETE FROM "claude_accounts""#, vec![]).await;
 
-  crate::support::grounds::standalone(&data);
-  let server = standing::stand_server(home.path(), &data, &scratch.address(), TOKEN);
-  let (status, held) = assign_to(server.port, 93, None).await;
+  // The process shares what it keeps of a job by its id across the tests, so these launches number from their own.
+  scratch
+    .run(r#"SELECT setval(pg_get_serial_sequence('jobs', 'id'), 9510)"#, vec![])
+    .await;
+  let port = seeded_front(&scratch, home.path()).await;
+  let (status, held) = assign_to(port, 93, None).await;
 
   assert_eq!((status, held["repositoryName"].as_str()), (201, Some(host.as_str())), "{held}");
   assert!(
@@ -659,7 +656,7 @@ async fn an_item_naming_no_repository_starts_in_an_empty_workbench_with_none_mar
     "its directory is made under the data root"
   );
 
-  let (status, job) = launch_on(server.port, &held, 93, "worker-01").await;
+  let (status, job) = launch_on(port, &held, 93, "worker-01").await;
 
   assert_eq!(status, 201, "{job}");
 
@@ -677,7 +674,7 @@ async fn an_item_naming_no_repository_starts_in_an_empty_workbench_with_none_mar
   // change that gives such an item a place.
   scratch.run(r#"UPDATE "repositories" SET "host" = 0"#, vec![]).await;
 
-  let (status, refused) = assign_to(server.port, 94, None).await;
+  let (status, refused) = assign_to(port, 94, None).await;
 
   assert_eq!(
     (status, refused["code"].as_str(), refused["next"].as_str().is_some()),

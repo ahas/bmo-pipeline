@@ -17,6 +17,7 @@ use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::support::access::seeded_front;
 use crate::support::git::{at, web_checkout};
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
@@ -237,10 +238,10 @@ async fn a_worker_with_a_running_job_reads_as_working_on_it() {
   }
   seeded(&scratch).await;
 
-  let server = crate::support::standing::stand_server(home.path(), &data, &scratch.address(), "secret");
+  let port = seeded_front(&scratch, home.path()).await;
   let read = |name: &'static str| async move {
     reqwest::Client::new()
-      .get(format!("http://127.0.0.1:{}/repositories/{name}", server.port))
+      .get(format!("http://127.0.0.1:{}/repositories/{name}", port))
       .bearer_auth("secret")
       .send()
       .await

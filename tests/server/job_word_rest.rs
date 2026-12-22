@@ -236,7 +236,7 @@ impl Resting {
 
   // The program records the words put into it as queued, as a real one does.
   async fn records_as_queued(&self, words: &str) -> Infallible {
-    loop {
+    for _ in 0..600 {
       if let Some((_, given)) = self.given().into_iter().find(|(_, given)| given.contains(words)) {
         let line = json!({ "type": "queue-operation", "operation": "enqueue", "content": given,
                            "timestamp": stamp(now_ms()) });
@@ -248,6 +248,8 @@ impl Resting {
 
       tokio::time::sleep(Duration::from_millis(50)).await;
     }
+
+    panic!("the program was never handed {words:?}");
   }
 
   // Every word still kept for the job, as its next send would carry them.
