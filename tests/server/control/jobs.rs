@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use super::assert_answers_the_job_schema;
 use crate::support::grounds::{OrderEntry, deepseek_balance, seeded_with, set_provider_order, signed_in};
-use agency_server::control::{Front, router};
+
 use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
 use serde_json::{Value, json};
 
-use crate::support::access::seeded_front;
+use crate::support::access::{TOKEN, front, seeded_front};
 use crate::support::binary;
 use crate::support::rows::{checkout_at, repository, supports};
 use crate::support::scratch::Scratch;
@@ -500,6 +500,10 @@ async fn a_running_assignment_whose_job_ended_is_released_as_the_assignments_are
       vec![],
     )
     .await;
+  // The process shares what it carries by job id across the tests, so this job numbers from its own.
+  scratch
+    .run(r#"SELECT setval(pg_get_serial_sequence('jobs', 'id'), 9522)"#, vec![])
+    .await;
   scratch
     .run(
       r#"INSERT INTO "jobs" ("item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
@@ -863,13 +867,13 @@ async fn a_job_that_ends_with_no_report_frees_its_worker() {
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
               "token_count", "started_at", "prompt")
-         VALUES (3, 41, 1, 'harness', 7, 'helper', 'running', 0, $1, '# A harmless item')"#,
+         VALUES (9520, 41, 1, 'harness', 7, 'helper', 'running', 0, $1, '# A harmless item')"#,
       vec![agency_server::now_ms().into()],
     )
     .await;
 
   let port = seeded_front(&scratch, home.path()).await;
-  let (status, ended) = patch(port, token, "/jobs/3", json!({ "state": "ended" })).await;
+  let (status, ended) = patch(port, token, "/jobs/9520", json!({ "state": "ended" })).await;
 
   assert_eq!(status, 200, "{ended}");
   assert_eq!((ended["state"].as_str(), ended["outcome"].as_str()), (Some("ended"), None), "{ended}");
@@ -1094,7 +1098,7 @@ async fn a_session_s_end_frees_the_holds_it_took_and_leaves_a_running_job_s() {
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
               "token_count", "started_at", "prompt")
-         VALUES (3, 42, 1, 'supervisor-a', 8, 'helper', 'running', 0, $1, '# A harmless item')"#,
+         VALUES (9521, 42, 1, 'supervisor-a', 8, 'helper', 'running', 0, $1, '# A harmless item')"#,
       vec![agency_server::now_ms().into()],
     )
     .await;
@@ -1496,12 +1500,8 @@ async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
   // A test server reaches no peer, so the routes are served in this process over the job service's stand-in.
   let (peers, vars) = crate::support::peers::stand().await;
   let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let port = listener.local_addr().unwrap().port();
-  let token = "secret";
-  let app = router(Arc::new(Front::new(token.to_owned(), ground.clone()).unwrap()));
-
-  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+  let port = front(ground.clone()).await;
+  let token = TOKEN;
 
   let db = scratch.db();
 
