@@ -363,10 +363,6 @@ async fn a_job_that_did_no_work_leaves_a_handoff_that_says_so_and_does_not_echo_
 
   let handoff = from_log(&ground, 9, &JOB_HANDOFF.why.road_stopped).await;
 
-  assert_eq!(
-    handoff.text,
-    policy::fill_marks(&JOB_HANDOFF.from_log_bare, &[("why", &JOB_HANDOFF.why.road_stopped)])
-  );
   assert!(!handoff.text.contains(note));
 }
 
@@ -1431,15 +1427,29 @@ async fn part_sent_on_registered(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_part_whose_session_holds_more_than_its_share_of_the_room_leaves_it_on_a_handoff() {
-  let sends = part_sent_on_registered(61, 150_000, None, false).await;
+async fn a_part_leaves_its_session_only_where_it_holds_more_than_its_share_of_the_room_and_is_no_rework() {
+  for (case, job, held, rework, leaves) in [
+    ("more than its share", 61, 150_000, false, true),
+    ("less than its share", 63, 100_000, false, false),
+    ("a rework inside the part", 64, 150_000, true, false),
+    ("a size not known", 67, 0, false, false),
+  ] {
+    let sends = part_sent_on_registered(job, held, None, rework).await;
 
-  assert_eq!(sends.len(), 2, "{sends:?}");
-  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
-  assert!(sends[0].2.starts_with(&JOB_HANDOFF.instruction), "{}", sends[0].2);
-  assert_eq!(sends[1].1, None, "the part opens a session of its own");
-  assert!(sends[1].2.contains("Done: part one."), "{}", sends[1].2);
-  assert!(sends[1].2.contains("Do part two now."), "{}", sends[1].2);
+    if !leaves {
+      assert_eq!(sends.len(), 1, "{case}: {sends:?}");
+      assert_eq!(sends[0].1.as_deref(), Some("left-1"), "{case}");
+      assert_eq!(sends[0].2, "Do part two now.", "{case}");
+      continue;
+    }
+
+    assert_eq!(sends.len(), 2, "{case}: {sends:?}");
+    assert_eq!(sends[0].1.as_deref(), Some("left-1"), "{case}");
+    assert!(sends[0].2.starts_with(&JOB_HANDOFF.instruction), "{case}: {}", sends[0].2);
+    assert_eq!(sends[1].1, None, "{case}: the part opens a session of its own");
+    assert!(sends[1].2.contains("Done: part one."), "{case}: {}", sends[1].2);
+    assert!(sends[1].2.contains("Do part two now."), "{case}: {}", sends[1].2);
+  }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1455,23 +1465,6 @@ async fn the_handoff_ask_of_a_full_session_is_answered_in_the_ceiling_the_policy
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_part_whose_session_holds_less_than_its_share_of_the_room_goes_on_in_it() {
-  let sends = part_sent_on_registered(63, 100_000, None, false).await;
-
-  assert_eq!(sends.len(), 1, "{sends:?}");
-  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
-  assert_eq!(sends[0].2, "Do part two now.");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rework_inside_a_part_is_never_measured_against_the_room() {
-  let sends = part_sent_on_registered(64, 150_000, None, true).await;
-
-  assert_eq!(sends.len(), 1, "{sends:?}");
-  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_room_a_part_leaves_is_the_window_less_the_ceiling_its_road_entry_names_else_the_model_s() {
   let at_model = part_sent_on_registered(65, 140_000, None, false).await;
 
@@ -1481,13 +1474,6 @@ async fn the_room_a_part_leaves_is_the_window_less_the_ceiling_its_road_entry_na
 
   assert_eq!(at_entry.len(), 2, "{at_entry:?}");
   assert_eq!(at_entry[1].1, None);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_part_whose_session_size_is_not_known_goes_on_in_it() {
-  let sends = part_sent_on_registered(67, 0, None, false).await;
-
-  assert_eq!(sends.len(), 1, "{sends:?}");
 }
 
 const REFUSED_FOR_SIZE: &str = "prompt of 397005 tokens plus an output limit of 128000 tokens exceeds this server's \

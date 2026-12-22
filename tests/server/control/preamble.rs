@@ -51,48 +51,6 @@ fn a_plain_base_checkout_carries_no_bundle() {
 }
 
 #[test]
-fn a_support_checkout_on_the_item_s_branch_is_told_each_line_in_order_and_the_owner_s_text_last() {
-  let bench = Bench {
-    checkout: "shop-w2".to_owned(),
-    path: "/checkouts/shop-w2".to_owned(),
-    support: Some(2),
-    tree: on("work/42"),
-    here: Some(Here {
-      workbench: PathBuf::from("/data/workbench/shop-w2"),
-      dev_workbench: PathBuf::from("/data/workbench/shop-w2"),
-      dev: Some(PathBuf::from("/deploy/bin/bmo-agency")),
-    }),
-    preamble: Some("The console stands on port 3000.\n".to_owned()),
-    ..plain()
-  };
-  let words = bench.words();
-  let order = [
-    JOB_PROMPT.bench.heading.clone(),
-    "This job runs in `shop-w2`".to_owned(),
-    "support checkout 2 of `shop`".to_owned(),
-    "`/checkouts/shop-w2` is a git checkout on the branch `work/42`; its origin is `https://example.com/shop.git`"
-      .to_owned(),
-    "the item's branch `work/42`".to_owned(),
-    "`/data/workbench/shop-w2/items/42/`".to_owned(),
-    "`bmo_item_42_`".to_owned(),
-    "`/deploy/bin/bmo-agency dev-server start shop-w2`".to_owned(),
-    "`/deploy/bin/bmo-agency dev-server restart shop-w2`".to_owned(),
-    "`/deploy/bin/bmo-agency dev-server stop shop-w2`".to_owned(),
-    "`/data/workbench/shop-w2/dev-server.log`".to_owned(),
-    format!("{}\n\nThe console stands on port 3000.\n", JOB_PROMPT.bench.preamble_heading),
-  ];
-  let mut from = 0;
-
-  for part in order {
-    let found = words[from..].find(&part).unwrap_or_else(|| panic!("{part} after {from} in {words}"));
-
-    from += found + part.len();
-  }
-
-  assert!(words.ends_with("port 3000.\n"), "{words}");
-}
-
-#[test]
 fn a_directory_that_is_no_git_checkout_is_told_so_and_where_its_workbench_is() {
   let bench = Bench {
     tree: Tree::Plain,

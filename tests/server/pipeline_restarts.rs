@@ -436,17 +436,15 @@ async fn told_again_before_the_start(scene: &mut Scene, source: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_after_agency_restarted_while_the_job_waited_for_a_seat_tells_its_supply_again() {
-  let mut scene = Scene::new().await;
+  for (case, registered, source) in
+    [("a personal supply", false, "personal"), ("a model the person owns", true, "owned")]
+  {
+    println!("case: {case}");
 
-  told_again_before_the_start(&mut scene, "personal").await;
-}
+    let mut scene = if registered { Scene::registered().await } else { Scene::new().await };
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_send_on_a_model_the_person_owns_after_agency_restarted_while_the_job_waited_for_a_seat_tells_its_supply_again()
- {
-  let mut scene = Scene::registered().await;
-
-  told_again_before_the_start(&mut scene, "owned").await;
+    told_again_before_the_start(&mut scene, source).await;
+  }
 }
 
 #[tokio::test(flavor = "multi_thread")]

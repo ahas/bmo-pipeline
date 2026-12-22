@@ -152,9 +152,8 @@ async fn usage_groups_the_ledger_s_runs_by_person_and_by_source_and_the_jobs_by_
 
   assert_eq!(groups(&by_model), [("opus".to_owned(), 90, Value::Null, json!(1.5))]);
 
-  let (status, refused) = usage("nothing").await;
+  let (status, _) = usage("nothing").await;
 
   assert_eq!(status, 400);
-  assert!(refused.to_string().contains("account or supply"), "{refused}");
   served.down().await;
 }

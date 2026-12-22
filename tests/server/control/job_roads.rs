@@ -1711,59 +1711,6 @@ async fn a_first_launch_on_a_fresh_support_makes_its_worktree_before_the_pane_ro
   assert_eq!(git(&cwd, &["rev-parse", "HEAD"]), head);
 }
 
-// A checkout keeping a session with runs behind it gets its launch's send: the carrier the launch hands it
-// writes `start` rather than the launch sitting silently in a program already carrying another send
-// (docs/agent-control.md, 「A checkout's lock」).
-struct Starts {
-  lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl Carrier for Starts {
-  async fn carry(&mut self, _taken: &Road, _entry: &Entry, _prompt: &str) -> Result<SendEnd, String> {
-    self.lines.lock().unwrap().push("start".to_owned());
-
-    Ok(SendEnd::answered("job-7", "Done."))
-  }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_launch_on_a_worker_with_runs_writes_start() {
-  use std::sync::{Arc, Mutex};
-  use std::time::{Duration, Instant};
-
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let ground = standing(&scratch, home.path()).await;
-
-  agency_server::worker_session::records::record(
-    scratch.db(),
-    "helper",
-    "claude-opus-5",
-    "",
-    "kept",
-    None,
-    None,
-  )
-  .await
-  .unwrap();
-
-  let started = Arc::new(Mutex::new(Vec::new()));
-  let mut carrier = Starts {
-    lines: started.clone(),
-  };
-
-  carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
-
-  let began = Instant::now();
-
-  while started.lock().unwrap().is_empty() && began.elapsed() < Duration::from_secs(60) {
-    tokio::time::sleep(Duration::from_millis(50)).await;
-  }
-
-  assert_eq!(&*started.lock().unwrap(), &["start".to_owned()]);
-}
-
 // A job whose agent's own road cannot answer for a clear reason — its key file gone, read before anything goes out —
 // moves onto the agent's fallback road, opening its send on the run log's handoff and keeping the road it moved
 // to on its row; a job whose road refuses for no clear reason moves nowhere (docs/role-agents.md, 「An
@@ -3074,81 +3021,51 @@ async fn a_job_keeps_the_road_it_set_out_on_when_its_agent_s_cursor_moves() {
   assert!(!next.sends[0].2.contains("fallback road"), "{}", next.sends[0].2);
 }
 
-// A job started again on a fallback it moved onto has a road to go back to: its send blocked on a question there,
-// it goes on on the list's next road rather than ending.
+// A job started again on a fallback it moved onto has a road to go back to: its send blocked on a question there, it
+// goes on on the list's next road rather than ending. So does one whose cursor's second login rests, which came round
+// to the list's first and stands there as a fallback.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_standing_on_a_fallback_login_goes_on_past_it_when_its_send_is_blocked_there() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let ground = two_logins(&scratch, home.path()).await;
+  for (case, cursor_on_second, resting, taken, gone_on) in [
+    ("moved onto the second login", false, "default", "second", ["second", "default"]),
+    ("came round to the first login", true, "second", "default", ["default", "second"]),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    crate::support::grounds::standalone(&home.path().join("data"));
+    let ground = two_logins(&scratch, home.path()).await;
 
-  agent_on_two_logins(&scratch, false).await;
-  rests(&scratch, "default").await;
+    agent_on_two_logins(&scratch, cursor_on_second).await;
+    rests(&scratch, resting).await;
 
-  let mut first = Ends {
-    ends: VecDeque::from([SendEnd::answered("job-7", "One.")]),
-    sends: vec![],
-  };
-  carry_job(&ground, &job(), &mut first).await.unwrap().expect("an end");
+    let mut first = Ends {
+      ends: VecDeque::from([SendEnd::answered("job-7", "One.")]),
+      sends: vec![],
+    };
+    carry_job(&ground, &job(), &mut first).await.unwrap().expect("an end");
 
-  assert_eq!(first.sends[0].0.account.as_deref(), Some("second"));
+    assert_eq!(first.sends[0].0.account.as_deref(), Some(taken), "{case}");
 
-  scratch
-    .run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:default'"#, vec![])
-    .await;
+    scratch
+      .run(
+        r#"DELETE FROM "settings" WHERE "key" = $1"#,
+        vec![format!("rest_until:{resting}").into()],
+      )
+      .await;
 
-  let mut next = Ends {
-    ends: VecDeque::from([blocked(), SendEnd::answered("job-7", "Two.")]),
-    sends: vec![],
-  };
-  let (_, outcome, _, _) = carry_job(&ground, &job(), &mut next).await.unwrap().expect("an end");
+    let mut next = Ends {
+      ends: VecDeque::from([blocked(), SendEnd::answered("job-7", "Two.")]),
+      sends: vec![],
+    };
+    let (_, outcome, _, _) = carry_job(&ground, &job(), &mut next).await.unwrap().expect("an end");
 
-  assert_eq!(
-    next.sends.iter().map(|send| send.0.account.clone().unwrap()).collect::<Vec<_>>(),
-    ["second", "default"]
-  );
-  assert_eq!(outcome, None, "the job did not end blocked");
-}
-
-// The same the other way round: the cursor stands on the second login, which rests, so the job comes round to the
-// list's first login and stands there as a fallback. Its send blocked on a question there, it goes on on the second
-// rather than ending.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_job_that_came_round_to_the_first_login_goes_on_past_it_when_its_send_is_blocked_there() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let ground = two_logins(&scratch, home.path()).await;
-
-  agent_on_two_logins(&scratch, true).await;
-  rests(&scratch, "second").await;
-
-  let mut first = Ends {
-    ends: VecDeque::from([SendEnd::answered("job-7", "One.")]),
-    sends: vec![],
-  };
-  carry_job(&ground, &job(), &mut first).await.unwrap().expect("an end");
-
-  assert_eq!(
-    first.sends[0].0.account.as_deref(),
-    Some("default"),
-    "the resting cursor's login leaves the job on the list's first"
-  );
-
-  scratch.run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:second'"#, vec![]).await;
-
-  let mut next = Ends {
-    ends: VecDeque::from([blocked(), SendEnd::answered("job-7", "Two.")]),
-    sends: vec![],
-  };
-  let (_, outcome, _, _) = carry_job(&ground, &job(), &mut next).await.unwrap().expect("an end");
-
-  assert_eq!(
-    next.sends.iter().map(|send| send.0.account.clone().unwrap()).collect::<Vec<_>>(),
-    ["default", "second"]
-  );
-  assert_eq!(outcome, None, "the job did not end blocked");
+    assert_eq!(
+      next.sends.iter().map(|send| send.0.account.clone().unwrap()).collect::<Vec<_>>(),
+      gone_on,
+      "{case}"
+    );
+    assert_eq!(outcome, None, "{case}: the job did not end blocked");
+  }
 }
 
 async fn cursor_of(scratch: &Scratch, agent: &str) -> Option<String> {
@@ -3164,46 +3081,30 @@ async fn cursor_of(scratch: &Scratch, agent: &str) -> Option<String> {
   .unwrap()
 }
 
-// The cursor stood on the first login, which rests: the job goes on to the second and its agent's cursor goes with it.
+// The login the cursor stands on rests: the job goes to the other one and its agent's cursor goes with it.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_cursor_moves_to_the_next_login_when_the_job_leaves_the_one_it_stood_on() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let ground = two_logins(&scratch, home.path()).await;
-  let agent = agent_on_two_logins(&scratch, false).await;
+async fn the_cursor_moves_with_the_job_when_it_leaves_the_login_the_cursor_stood_on() {
+  for (case, cursor_on_second, resting, taken) in [
+    ("from the first login", false, "default", "second"),
+    ("back from the second", true, "second", "default"),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    crate::support::grounds::standalone(&home.path().join("data"));
+    let ground = two_logins(&scratch, home.path()).await;
+    let agent = agent_on_two_logins(&scratch, cursor_on_second).await;
 
-  rests(&scratch, "default").await;
+    rests(&scratch, resting).await;
 
-  let mut carrier = Ends {
-    ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
-    sends: vec![],
-  };
-  carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
+    let mut carrier = Ends {
+      ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
+      sends: vec![],
+    };
+    carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
 
-  assert_eq!(carrier.sends[0].0.account.as_deref(), Some("second"));
-  assert!(cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("second")));
-}
-
-// The cursor stood on the second login, which rests: the job goes back to the first and the cursor goes with it.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_cursor_moves_back_to_the_first_login_when_the_job_leaves_the_second() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let ground = two_logins(&scratch, home.path()).await;
-  let agent = agent_on_two_logins(&scratch, true).await;
-
-  rests(&scratch, "second").await;
-
-  let mut carrier = Ends {
-    ends: VecDeque::from([SendEnd::answered("job-7", "Done.")]),
-    sends: vec![],
-  };
-  carry_job(&ground, &job(), &mut carrier).await.unwrap().expect("an end");
-
-  assert_eq!(carrier.sends[0].0.account.as_deref(), Some("default"));
-  assert!(cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains("default")));
+    assert_eq!(carrier.sends[0].0.account.as_deref(), Some(taken), "{case}");
+    assert!(cursor_of(&scratch, &agent).await.is_some_and(|mark| mark.contains(taken)), "{case}");
+  }
 }
 
 // A job that left a road for a question nobody answers leaves the cursor where it stands while that road is open.

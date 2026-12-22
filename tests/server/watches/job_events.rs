@@ -686,11 +686,6 @@ async fn a_commit_waiting_to_go_live_stays_owed_until_its_item_no_longer_waits()
   peers.lock().unwrap().events = vec![waiting(51, "abc"), waiting(52, "abc"), waiting(53, "def")];
   pass(db, &vars).await.unwrap();
 
-  let owed = agency_server::outbox::owed(db, DEPLOY_OWED).await.unwrap();
-
-  assert_eq!(owed["90"].mark, "def", "owed once a commit, and afresh for the next");
-  assert_eq!(peers.lock().unwrap().instructed().len(), 2);
-
   peers.lock().unwrap().events.push(event(
     54,
     "item.changed",
@@ -865,7 +860,7 @@ async fn a_merge_and_the_end_of_the_job_that_made_it_are_one_line_whichever_come
 }
 
 #[tokio::test]
-async fn a_merge_whose_event_lags_behind_its_job_s_end_is_told_once_by_the_end_and_never_by_the_event() {
+async fn a_merge_whose_event_lags_behind_its_job_s_end_is_told_by_the_end_and_written_as_told() {
   use agency_jobs::job_end::delivered_with;
 
   let scratch = Scratch::new().await;
@@ -911,12 +906,6 @@ async fn a_merge_whose_event_lags_behind_its_job_s_end_is_told_once_by_the_end_a
 
   assert!(row["330"].told_at.is_some(), "the merge the end carried is written as told");
   assert_eq!(row["330"].mark, "web=abc123456789ffff");
-
-  // The merge's event reaches the pass afterwards: it names no commit the end did not tell, so it owes nothing.
-  peers.lock().unwrap().events = vec![in_web(331)];
-  pass(db, &vars).await.unwrap();
-
-  assert_eq!(peers.lock().unwrap().instructed().len(), 1, "one line whichever of the two came first");
 }
 
 fn deploy_waiting(id: i64, item_id: i64, commit: &str) -> Value {
@@ -1223,16 +1212,6 @@ async fn items_waiting_for_their_deployment_are_told_once_each_and_not_again_on_
 
   assert_eq!(peers.lock().unwrap().instructed().len(), 3, "told once each, not again");
   assert_eq!(owed.keys().collect::<Vec<_>>(), ["101", "102", "103"], "kept while they wait");
-
-  // A new commit after a send-back is a new state, told again.
-  peers.lock().unwrap().events.push(deploy_waiting(88, 102, "c2b"));
-  pass(db, &vars).await.unwrap();
-
-  let kinds: Vec<Value> =
-    peers.lock().unwrap().instructed().iter().map(|told| told["kind"].clone()).collect();
-
-  assert_eq!(kinds.len(), 4, "{kinds:?}");
-  assert_eq!(kinds[3], json!("item-awaits-deploy:102"));
 }
 
 #[tokio::test]

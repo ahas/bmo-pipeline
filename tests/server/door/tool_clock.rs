@@ -984,33 +984,25 @@ fn wrote(notes: &Arc<Mutex<Vec<String>>>, text: &str) -> bool {
   notes.lock().unwrap().iter().any(|line| line.contains(text))
 }
 
-// A job's send whose program blocks on a pipe: the door cuts the call by its clock, the model is handed the
-// failed result, and the send ends with its answer rather than waiting for ever. The job's watch still hands
-// the door its send's hard bound beside the call clock.
+// A send whose program blocks on a pipe, as the call that held a role's slot for over an hour did: the door cuts
+// the call by its clock, the model is handed the failed result, and the send ends with its answer rather than
+// waiting for ever. A job's watch still hands the door its send's hard bound beside the call clock; a role's run is
+// held to the same call clock with no job and no bound.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_door_cuts_a_job_send_s_blocked_call_and_the_send_ends() {
-  let notes = Arc::new(Mutex::new(Vec::new()));
-  let watch = watched_as(
-    &notes,
-    Some(JobMark {
-      job: 41,
-      item: Some(7),
-    }),
-  );
+async fn the_door_cuts_a_blocked_call_of_a_job_s_send_or_a_role_s_run_and_the_send_ends() {
+  let mark = JobMark {
+    job: 41,
+    item: Some(7),
+  };
 
-  assert!(watch.2.is_some(), "a job's send keeps its hard bound");
-  cut_and_answered("job-41", "worker", watch, &notes).await;
-}
+  for (run, role, job) in [("job-41", "worker", Some(mark)), ("role-helper-1", "helper", None)] {
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let bounded = job.is_some();
+    let watch = watched_as(&notes, job);
 
-// A role's run whose program blocks on a pipe, as the call that held a role's slot for over an hour did: it is
-// held to the same call clock with no job and no bound, the call is cut, and the run goes on to its answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_door_cuts_a_role_run_s_blocked_call_and_the_run_goes_on() {
-  let notes = Arc::new(Mutex::new(Vec::new()));
-  let watch = watched_as(&notes, None);
-
-  assert!(watch.2.is_none(), "a role's run has no hard bound");
-  cut_and_answered("role-helper-1", "helper", watch, &notes).await;
+    assert_eq!(watch.2.is_some(), bounded, "{run}: a job's send alone has a hard bound");
+    cut_and_answered(run, role, watch, &notes).await;
+  }
 }
 
 // One send put into a pane whose program makes a call that blocks on a pipe, watched with `watch`: the door

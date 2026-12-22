@@ -115,8 +115,7 @@ async fn a_running_job_s_lease_is_renewed_or_taken_again_and_one_another_holds_i
 }
 
 #[tokio::test]
-async fn an_ended_job_s_lease_kept_for_its_close_is_renewed_until_the_close_ends_it_and_never_taken_again()
-{
+async fn an_ended_job_s_kept_lease_is_renewed_while_it_stands_and_not_taken_again_once_closed() {
   let scratch = Scratch::new().await;
   let calls: Calls = Arc::default();
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

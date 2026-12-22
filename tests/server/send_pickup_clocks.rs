@@ -656,37 +656,33 @@ async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<S
 // the words offered to it from outside go in as their speaker composed them; a role's send keeps the clock's
 // sentence, and no line carries a lead or a marker. The two go in as the look that can take each comes.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_room_s_picked_up_send_is_told_the_cut_as_one_tagged_line() {
+async fn a_picked_up_send_is_told_the_cut_as_its_kind_of_send_is_and_the_offered_words_as_they_are() {
   let room_line = "[chat:5][user:7][message:9][time:12-11 16:09]: look at this";
-  let typed = words_put_into("round-5", Some(5), room_line).await;
 
-  assert_eq!(typed.len(), 2, "the cut and the offered line were typed: {typed:?}");
-  assert!(
-    typed.iter().any(|words| words == room_line),
-    "a room's words go in as the room's line: {typed:?}"
-  );
+  for (case, run, chat, offered) in [
+    ("a room's send", "round-5", Some(5), room_line),
+    ("a role's send", "role-5", None, "words said to the role"),
+  ] {
+    let typed = words_put_into(run, chat, offered).await;
 
-  let cut = typed.iter().find(|words| *words != room_line).unwrap();
+    assert_eq!(typed.len(), 2, "{case}: the cut and the offered line were typed: {typed:?}");
+    assert!(typed.iter().any(|words| words == offered), "{case}: the words go in as said: {typed:?}");
 
-  assert!(
-    cut.starts_with("[session][time:") && cut.contains("]: call cut: "),
-    "the cut is one session line: {cut}"
-  );
-  assert!(!cut.contains('\n'), "{cut}");
-  assert!(!cut.contains("<<"), "{cut}");
-  assert!(!cut.contains("go on without it"), "no old sentence stands in it: {cut}");
-}
+    let cut = typed.iter().find(|words| *words != offered).unwrap();
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_role_s_picked_up_send_keeps_the_clock_s_sentence() {
-  let typed = words_put_into("role-5", None, "words said to the role").await;
+    if chat.is_none() {
+      assert!(cut.starts_with("The tool call ") && !cut.contains("[session]"), "{case}: {cut}");
+      continue;
+    }
 
-  assert_eq!(typed.len(), 2, "{typed:?}");
-  assert!(typed.iter().any(|words| words == "words said to the role"), "{typed:?}");
-
-  let cut = typed.iter().find(|words| *words != "words said to the role").unwrap();
-
-  assert!(cut.starts_with("The tool call ") && !cut.contains("[session]"), "{cut}");
+    assert!(
+      cut.starts_with("[session][time:") && cut.contains("]: call cut: "),
+      "{case}: the cut is one session line: {cut}"
+    );
+    assert!(!cut.contains('\n'), "{case}: {cut}");
+    assert!(!cut.contains("<<"), "{case}: {cut}");
+    assert!(!cut.contains("go on without it"), "{case}: no old sentence stands in it: {cut}");
+  }
 }
 
 #[test]

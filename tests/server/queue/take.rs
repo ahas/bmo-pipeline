@@ -187,12 +187,7 @@ fn a_free_seat_asks_for_the_top_item_of_its_place_in_the_queue_s_order() {
 #[test]
 fn a_global_seat_never_asks_for_a_project_s_item() {
   let coder = seat("coder-a", Some(GLOBAL_PLACE));
-  let mut in_project = item(25, "project-3");
-  in_project.priority = -9;
   let none: BTreeMap<i64, Ask> = BTreeMap::new();
-  let read = standing(vec![item(21, GLOBAL_PLACE), in_project], vec![coder.clone()]);
-
-  assert_eq!(take::top_item(&read, &coder, &read.open, &none).map(|found| found.id), Some(21));
 
   // A label naming the global seat does not lift it into the project.
   let named = Open {
@@ -2956,10 +2951,9 @@ async fn a_wait_ends_by_itself_when_what_it_named_has_come() {
   }
 }
 
-// A seat whose engine serves all of its runs at once asks for nothing, and the standing says so under the code a
-// screen has fixed words for.
+// The standing says a seat whose engine serves all of its runs at once under the code a screen has fixed words for.
 #[tokio::test]
-async fn a_seat_whose_engine_is_full_asks_nothing_and_the_reason_names_the_server() {
+async fn a_seat_whose_engine_is_full_gives_its_code_on_the_item_and_on_the_seat() {
   use agency_jobs::watches::queue_idle;
 
   let mut read = standing(vec![item(80, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);

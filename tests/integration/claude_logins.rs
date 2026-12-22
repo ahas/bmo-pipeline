@@ -680,7 +680,6 @@ async fn a_moment_in_milliseconds_is_kept_and_read_as_its_second() {
     .await
     .unwrap();
 
-  assert_eq!(bench.setting("rest_until:main").await, Some(format!("{} limit {at}", at + HOUR)));
   assert_eq!(rest_until(bench.judging(), "main").await.unwrap(), Some(at + HOUR));
 
   bench

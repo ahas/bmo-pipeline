@@ -150,13 +150,11 @@ async fn picked_up_send_ending_on(reason: &str) {
 }
 
 #[tokio::test]
-async fn a_picked_up_send_refused_its_connection_waits_for_its_road() {
-  picked_up_send_ending_on(REFUSED).await;
-}
-
-#[tokio::test]
-async fn a_picked_up_send_the_gateway_had_no_table_for_waits_for_its_road() {
-  picked_up_send_ending_on(NO_TABLE).await;
+async fn a_picked_up_send_refused_its_connection_or_its_table_waits_for_its_road() {
+  for (case, ending) in [("the connection refused", REFUSED), ("the gateway had no table", NO_TABLE)] {
+    println!("case: {case}");
+    picked_up_send_ending_on(ending).await;
+  }
 }
 
 #[tokio::test]

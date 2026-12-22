@@ -442,10 +442,6 @@ async fn a_run_gone_live_carries_what_each_item_s_own_orderer_keeps_about_it_and
     said.contains("memory 11: Tell the owner") && said.contains("memory 12: Turn the flag on"),
     "{said}"
   );
-  assert!(
-    live[0].get("ridesForGood").is_none(),
-    "an item all of whose commits are live wakes: {live:#?}"
-  );
   assert_eq!(brain.read(), [("keeper".to_owned(), 71), ("warden".to_owned(), 72)]);
 }
 

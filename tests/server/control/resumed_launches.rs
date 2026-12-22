@@ -231,46 +231,73 @@ async fn resumed_by(scratch: &Scratch, holder: &str) -> (Value, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resume_takes_the_stopped_stage_s_seat_and_names_the_job_it_resumes() {
-  let scratch = Scratch::new().await;
+async fn a_resume_takes_the_seat_of_the_stage_its_job_stopped_at_and_names_that_job() {
+  type Ended = (i64, &'static str, Option<&'static str>, Option<i64>);
 
-  // The job that stopped in the implementation, and a later one that stopped in the investigation.
-  ended_at(&scratch, RESUMING, 5, "stopped", None, Some(2)).await;
-  ended_at(&scratch, RESUMING, 6, "stopped", None, Some(1)).await;
+  // Each case: the jobs that ran on the item, the one whose review never opened, the job resumed, its role, and the
+  // stage whose seat is taken.
+  let cases: [(&str, _, Vec<Ended>, Option<i64>, i64, Option<&str>, &str, &str); 3] = [
+    (
+      "a later job stopped in the investigation",
+      RESUMING,
+      vec![(5, "stopped", None, Some(2)), (6, "stopped", None, Some(1))],
+      None,
+      5,
+      Some("coder"),
+      "2",
+      "coder",
+    ),
+    (
+      "ended past its verification without its close",
+      UNCLOSED,
+      vec![
+        (5, "stopped", None, Some(2)),
+        (6, "ended", None, None),
+        (7, "ended", Some("failed"), None),
+      ],
+      Some(7),
+      6,
+      Some("verifier"),
+      "3",
+      "verifier",
+    ),
+    (
+      "stopped during its close",
+      CLOSING,
+      vec![(5, "stopped", None, None)],
+      None,
+      5,
+      None,
+      "3",
+      "verifier",
+    ),
+  ];
 
-  let (resumed, taken) = resumed_by(&scratch, RESUMING).await;
+  for (case, item, ended, unreviewed, from, role, stage, seat) in cases {
+    let scratch = Scratch::new().await;
 
-  assert_eq!(resumed["resumedFrom"], 5, "{resumed}");
-  assert_eq!(resumed["roleName"], "coder", "{resumed}");
-  assert_eq!(taken["2"]["role"], "coder", "{taken}");
-  assert!(taken.get("1").is_none(), "{taken}");
-}
+    for (id, state, outcome, at) in ended {
+      ended_at(&scratch, item, id, state, outcome, at).await;
+    }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_job_ended_past_its_verification_without_its_close_is_resumed_on_the_verification() {
-  let scratch = Scratch::new().await;
+    if let Some(id) = unreviewed {
+      scratch
+        .run(r#"UPDATE "jobs" SET "review_stages" = NULL WHERE "id" = $1"#, vec![id.into()])
+        .await;
+    }
 
-  // An earlier stop, the job that ended with an answer past its verification, and a launch that opened no review.
-  ended_at(&scratch, UNCLOSED, 5, "stopped", None, Some(2)).await;
-  ended_at(&scratch, UNCLOSED, 6, "ended", None, None).await;
-  ended_at(&scratch, UNCLOSED, 7, "ended", Some("failed"), None).await;
-  scratch.run(r#"UPDATE "jobs" SET "review_stages" = NULL WHERE "id" = 7"#, vec![]).await;
+    let (resumed, taken) = resumed_by(&scratch, item).await;
 
-  let (resumed, taken) = resumed_by(&scratch, UNCLOSED).await;
+    assert_eq!(resumed["resumedFrom"], from, "{case}: {resumed}");
 
-  assert_eq!(resumed["resumedFrom"], 6, "{resumed}");
-  assert_eq!(resumed["roleName"], "verifier", "{resumed}");
-  assert_eq!(taken["3"]["role"], "verifier", "{taken}");
-}
+    if let Some(role) = role {
+      assert_eq!(resumed["roleName"], role, "{case}: {resumed}");
+    }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_job_stopped_during_its_close_is_resumed_on_the_verification() {
-  let scratch = Scratch::new().await;
+    assert_eq!(taken[stage]["role"], seat, "{case}: {taken}");
 
-  ended_at(&scratch, CLOSING, 5, "stopped", None, None).await;
-
-  let (resumed, taken) = resumed_by(&scratch, CLOSING).await;
-
-  assert_eq!(resumed["resumedFrom"], 5, "{resumed}");
-  assert_eq!(taken["3"]["role"], "verifier", "{taken}");
+    if stage == "2" {
+      assert!(taken.get("1").is_none(), "{case}: {taken}");
+    }
+  }
 }

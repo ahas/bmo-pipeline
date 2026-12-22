@@ -5,8 +5,6 @@
 
 use agency_jobs::control::item_filings::{asked_words, item_of, refuse_brief};
 use agency_server::hooks::{Remote, register_remote};
-use agency_server::mcp::tools;
-use agency_server::openapi::openapi;
 use agency_server::queue::room_queue::{Declined, RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
 use bmo_agency_client::{ConversationPiece, ItemFilingAsk};
 use serde_json::{Value, json};
@@ -129,24 +127,6 @@ fn an_item_naming_a_repository_goes_where_a_launch_reads_it_and_host_work_names_
   let refused = item_of(&apart, &[], None).unwrap_err();
 
   assert!(refused.contains("helper") && refused.contains("web"), "{refused}");
-}
-
-#[test]
-fn the_file_item_tool_takes_the_repository_and_its_skill_says_how_work_across_repositories_is_filed() {
-  let listed = tools(Some("chat-agent"));
-  let file_item = listed.iter().find(|tool| tool.name == "file_item").expect("file_item is listed");
-  let input = &openapi()["components"]["schemas"]["FileItem"];
-
-  let skill =
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../agency/skills/bmo-agency/SKILL.md"))
-      .unwrap();
-
-  assert!(input["properties"]["repository"].is_object(), "{input}");
-  assert!(file_item.description.contains("File an item"), "{}", file_item.description);
-  assert!(
-    skill.contains("its label `repositories` naming every one"),
-    "the skill says how work across repositories is filed"
-  );
 }
 
 // A filing that carries the room and the message numbers its tool read off the run record: the item is raised

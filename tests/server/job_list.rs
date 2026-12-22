@@ -95,59 +95,24 @@ async fn the_newest_jobs_come_first_and_pages_go_back_by_before_and_forward_by_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn running_narrows_to_the_jobs_starting_or_running_or_to_every_other() {
+async fn each_filter_narrows_the_jobs_listed() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let server = served(&scratch, &home).await;
+  let cases: [(&str, &str, &[i64]); 8] = [
+    ("starting or running", "running=true", &[5, 3]),
+    ("neither starting nor running", "running=false", &[6, 4, 2, 1]),
+    ("one state", "state=ended", &[6, 4, 1]),
+    ("several states", "state=running,starting", &[5, 3]),
+    ("one item", "itemId=11", &[6, 3, 1]),
+    ("one room", "roomId=-6", &[5, 4, 2]),
+    ("one worker", "workerName=worker-a", &[5, 3, 1]),
+    ("one holder", "holderName=harness-b", &[4, 3]),
+  ];
 
-  assert_eq!(ids(server.port, "/jobs?running=true").await, [5, 3]);
-  assert_eq!(ids(server.port, "/jobs?running=false").await, [6, 4, 2, 1]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn state_narrows_to_one_state_or_several_comma_separated() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-
-  assert_eq!(ids(server.port, "/jobs?state=ended").await, [6, 4, 1]);
-  assert_eq!(ids(server.port, "/jobs?state=running,starting").await, [5, 3]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn item_id_narrows_to_one_item_s_jobs() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-
-  assert_eq!(ids(server.port, "/jobs?itemId=11").await, [6, 3, 1]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn room_id_narrows_to_one_room_s_jobs() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-
-  assert_eq!(ids(server.port, "/jobs?roomId=-6").await, [5, 4, 2]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn worker_name_narrows_to_one_worker_s_jobs() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-
-  assert_eq!(ids(server.port, "/jobs?workerName=worker-a").await, [5, 3, 1]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn holder_name_narrows_to_one_holder_s_jobs() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let server = served(&scratch, &home).await;
-
-  assert_eq!(ids(server.port, "/jobs?holderName=harness-b").await, [4, 3]);
+  for (case, query, listed) in cases {
+    assert_eq!(ids(server.port, &format!("/jobs?{query}")).await, listed, "{case}");
+  }
 }
 
 #[tokio::test(flavor = "multi_thread")]

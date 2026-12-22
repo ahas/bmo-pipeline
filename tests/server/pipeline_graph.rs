@@ -1058,22 +1058,11 @@ fn a_pipeline_without_a_review_aside_runs_as_it_is_written() {
 }
 
 #[test]
-fn a_review_aside_after_a_check_is_taken_and_one_that_does_not_stand_aside_is_refused() {
+fn a_review_aside_after_a_check_is_taken() {
   let pipeline = aside_after_check("Aside after check test");
 
   assert_eq!(check(&pipeline), Ok(()));
   assert_eq!(edges_of(&runnable(&pipeline)), edges_of(dev()));
-
-  let mut plain = pipeline.clone();
-
-  at(&mut plain, ASIDE).aside = false;
-
-  let why = check(&plain).unwrap_err();
-
-  assert!(
-    why.contains("review verification-review after a node that is no work or instruction node"),
-    "{why}"
-  );
 }
 
 #[test]

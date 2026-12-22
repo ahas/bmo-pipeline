@@ -176,43 +176,30 @@ async fn resumed_on(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_launched_stage_whose_node_names_an_agent_by_its_key_runs_on_it() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let grounded = ground_with_seats(&scratch, home.path()).await;
-  let graph = graph("Node key test", Some("pinned-coder"), None);
+async fn a_launched_stage_whose_node_names_an_agent_by_its_key_or_label_runs_on_it() {
+  // A label reads as the item's agent= label does.
+  for (case, graph_name, named, holder) in [
+    ("by its key", "Node key test", "pinned-coder", "node-key-holder"),
+    ("by its label", "Node label test", "the pinned one", "node-label-holder"),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let grounded = ground_with_seats(&scratch, home.path()).await;
+    let graph = graph(graph_name, Some(named), None);
 
-  install(graph.clone()).unwrap();
+    install(graph.clone()).unwrap();
 
-  let (resumed, taken, seats) =
-    resumed_on(&scratch, home.path(), grounded, &graph, "node-key-holder", json!({})).await;
+    let (resumed, taken, seats) =
+      resumed_on(&scratch, home.path(), grounded, &graph, holder, json!({})).await;
 
-  assert_eq!(resumed["roleName"], "coder", "{resumed}");
-  assert_eq!(taken["2"]["agent"], "pinned-coder", "{taken}");
-  assert_eq!(seats["stages"][CODER]["agent"], "pinned-coder", "{seats}");
-  assert!(
-    seats["stages"]["verification"]["agent"].is_null(),
-    "a node naming none runs as its role: {seats}"
-  );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_launched_stage_whose_node_names_an_agent_by_its_label_runs_on_it() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let grounded = ground_with_seats(&scratch, home.path()).await;
-  let graph = graph("Node label test", Some("the pinned one"), None);
-
-  install(graph.clone()).unwrap();
-
-  let (_resumed, taken, seats) =
-    resumed_on(&scratch, home.path(), grounded, &graph, "node-label-holder", json!({})).await;
-
-  assert_eq!(
-    taken["2"]["agent"], "pinned-coder",
-    "the label reads as the item's agent= label does: {taken}"
-  );
-  assert_eq!(seats["stages"][CODER]["agent"], "the pinned one", "{seats}");
+    assert_eq!(resumed["roleName"], "coder", "{case}: {resumed}");
+    assert_eq!(taken["2"]["agent"], "pinned-coder", "{case}: {taken}");
+    assert_eq!(seats["stages"][CODER]["agent"], named, "{case}: {seats}");
+    assert!(
+      seats["stages"]["verification"]["agent"].is_null(),
+      "{case}: a node naming none runs as its role: {seats}"
+    );
+  }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -313,47 +300,49 @@ async fn carried_on(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stage_of_a_graph_installed_after_the_launch_takes_the_agent_its_node_references() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
-  let graph = graph("Late key test", Some("pinned-coder"), None);
+async fn a_stage_of_a_graph_installed_after_the_launch_takes_the_agent_its_node_references_or_declares() {
+  for (case, job, declared) in [("a referenced agent", 861, false), ("a declared one", 862, true)] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
+    let graph = if declared {
+      graph("Late declare test", None, Some(declares("deepseek-flash")))
+    } else {
+      graph("Late key test", Some("pinned-coder"), None)
+    };
+    let name = declaration_name(&graph.name, graph.find(CODER).unwrap());
 
-  install(graph.clone()).unwrap();
-  // The account the launch was for pays, so it holds a key of its own for the road the seat stands on.
-  scratch
-    .run(
-      r#"INSERT INTO "personal_supply" ("owner_account", "road", "secret", "place", "added_at")
-         VALUES ($1, 'deepseek', 'key', 1, 0)"#,
-      vec![OWNER.into()],
-    )
-    .await;
+    let payer = if declared {
+      stand(&ground, graph.clone()).await.unwrap();
+      None
+    } else {
+      install(graph.clone()).unwrap();
+      // The account the launch was for pays, so it holds a key of its own for the road the seat stands on.
+      scratch
+        .run(
+          r#"INSERT INTO "personal_supply" ("owner_account", "road", "secret", "place", "added_at")
+             VALUES ($1, 'deepseek', 'key', 1, 0)"#,
+          vec![OWNER.into()],
+        )
+        .await;
+      Some(OWNER)
+    };
 
-  let row = carried_on(&scratch, ground, &graph, 861, Some(OWNER)).await;
+    let row = carried_on(&scratch, ground, &graph, job, payer).await;
 
-  assert_eq!(row["agent"], "pinned-coder", "{row}");
-  assert_eq!(
-    (&row["provider"], &row["model"]),
-    (&json!("deepseek"), &json!("deepseek-flash")),
-    "{row}"
-  );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stage_of_a_graph_installed_after_the_launch_takes_the_seat_given_of_its_node_s_declaration() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
-  let graph = graph("Late declare test", None, Some(declares("deepseek-flash")));
-  let name = declaration_name(&graph.name, graph.find(CODER).unwrap());
-
-  stand(&ground, graph.clone()).await.unwrap();
-
-  let row = carried_on(&scratch, ground, &graph, 862, None).await;
-
-  assert_eq!(row["agent"], format!("{name}-p"), "{row}");
-  assert_eq!(row["role"], "coder", "{row}");
-  assert_eq!(row["model"], "deepseek-flash", "{row}");
+    if declared {
+      assert_eq!(row["agent"], format!("{name}-p"), "{case}: {row}");
+      assert_eq!(row["role"], "coder", "{case}: {row}");
+      assert_eq!(row["model"], "deepseek-flash", "{case}: {row}");
+    } else {
+      assert_eq!(row["agent"], "pinned-coder", "{case}: {row}");
+      assert_eq!(
+        (&row["provider"], &row["model"]),
+        (&json!("deepseek"), &json!("deepseek-flash")),
+        "{case}: {row}"
+      );
+    }
+  }
 }
 
 #[tokio::test(flavor = "multi_thread")]

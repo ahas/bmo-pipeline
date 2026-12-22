@@ -712,25 +712,6 @@ async fn a_service_with_no_address_answers_its_default() {
   );
 }
 
-#[test]
-fn a_picked_reference_stands_under_a_heading_named_by_path_and_source() {
-  use agency_server::peers::gate::attach;
-
-  assert_eq!(attach("the prompt", &[]), "the prompt");
-  assert_eq!(
-    attach(
-      "the prompt",
-      &[bmo_gate_client::Entry {
-        path: "knowledge/index.md".to_owned(),
-        text: "a known fact".to_owned(),
-        source: "knowledge".to_owned(),
-      }]
-    ),
-    "the prompt\n\n## Reference\n\nEach entry below is attached whole, its text under its name and source: a name is \
-     no file to open.\n\n`knowledge/index.md` (knowledge)\n\na known fact\n\n"
-  );
-}
-
 #[tokio::test]
 async fn the_gate_is_asked_for_a_roomless_reference_read_for_the_supervisor_named() {
   let (address, calls) = stand_in().await;

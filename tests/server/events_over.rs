@@ -63,11 +63,10 @@ async fn published_in_order(refused: u32) {
 }
 
 #[tokio::test]
-async fn events_are_posted_in_the_order_they_were_published_under_the_control_token() {
-  published_in_order(0).await;
-}
-
-#[tokio::test]
-async fn events_a_draining_agency_refuses_are_posted_in_order_once_it_takes_them() {
-  published_in_order(2).await;
+async fn events_are_posted_in_published_order_under_the_control_token_though_a_draining_agency_refuses_them_first()
+ {
+  for (case, refusals) in [("taken at once", 0), ("refused twice first", 2)] {
+    println!("case: {case}");
+    published_in_order(refusals).await;
+  }
 }

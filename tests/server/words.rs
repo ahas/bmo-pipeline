@@ -128,7 +128,7 @@ async fn a_word_is_told_in_the_first_report_after_it_and_in_no_later_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sessions_words_route_takes_words_only_while_a_send_goes_in_it() {
+async fn a_session_s_words_route_refuses_words_with_no_send_going_and_for_no_session() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let data = home.path().join("data");
@@ -212,7 +212,7 @@ async fn a_sessions_words_route_takes_words_only_while_a_send_goes_in_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repository_s_words_are_the_owners_and_wait_while_another_send_holds_the_worker() {
+async fn a_repository_s_words_are_refused_to_another_sender_and_while_another_send_holds_the_worker() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let data = home.path().join("data");

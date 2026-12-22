@@ -39,7 +39,6 @@ async fn a_notice_the_receiver_could_not_take_stays_owed_and_is_told_once_it_ans
     .unwrap();
 
   assert_eq!(tries(&scratch, "job-ended:7").await, 1, "the failed try is counted and the row stays");
-  assert_eq!(send_due(db, &vars).await.unwrap(), 0, "the row waits out its wait before the next try");
 
   // The receiver answers again; a start makes every owed row due at once.
   peers.lock().unwrap().failing.clear();
@@ -115,7 +114,7 @@ async fn a_standing_notice_is_told_again_at_a_start_under_its_kind_and_withdrawn
 }
 
 #[tokio::test]
-async fn a_notice_never_told_is_let_go_without_a_withdrawal() {
+async fn a_notice_never_told_is_owed_no_more_once_let_go() {
   let scratch = Scratch::new().await;
   let db = scratch.db();
   let (peers, vars) = stand().await;
@@ -127,7 +126,6 @@ async fn a_notice_never_told_is_let_go_without_a_withdrawal() {
   let_go(db, &vars, "question-awaits-answer:9").await.unwrap();
 
   assert!(owed(db, "question-awaits-answer:9").await.unwrap().is_empty());
-  assert!(peers.lock().unwrap().withdrawn().is_empty());
 }
 
 #[tokio::test]

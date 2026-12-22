@@ -231,45 +231,47 @@ async fn launched(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_launch_with_a_given_plan_takes_the_coder_s_seat_and_keeps_the_plan() {
-  let scratch = Scratch::new().await;
-  let held = new_item(json!({ "found": "Step 3 is this item's." }));
+async fn a_given_plan_takes_the_coder_s_seat_is_passed_over_after_a_closed_commit_and_refuses_where_it_cannot_be_made()
+ {
   // The queue names the seat it chose in the `agent` label.
   let chosen = json!({ "plan-from": "52", "agent": "coder-02" });
+  let held = new_item(json!({ "found": "Step 3 is this item's." }));
+  let closed = new_item(json!({ "closeRecord": [{ "commit": "abc", "repository": "helper" }] }));
+  let unchosen = json!({ "plan-from": "52" });
+
+  let scratch = Scratch::new().await;
   let (status, job, taken, finding) = launched(&scratch, chosen, held, Some(REPORT)).await;
 
-  assert_eq!(status, 201, "{job}");
-  assert_eq!(job["roleName"], "coder", "{job}");
-  assert_eq!(taken["2"]["role"], "coder", "{taken}");
-  assert_eq!(taken["2"]["agent"], "coder-02", "{taken}");
-  assert!(taken.get("1").is_none(), "{taken}");
+  assert_eq!(status, 201, "a given plan: {job}");
+  assert_eq!(job["roleName"], "coder", "a given plan: {job}");
+  assert_eq!(taken["2"]["role"], "coder", "a given plan: {taken}");
+  assert_eq!(taken["2"]["agent"], "coder-02", "a given plan: {taken}");
+  assert!(taken.get("1").is_none(), "a given plan: {taken}");
 
   let finding = finding.unwrap();
 
-  assert!(finding.contains(REPORT) && finding.contains("Step 3 is this item's."), "{finding}");
-}
+  assert!(
+    finding.contains(REPORT) && finding.contains("Step 3 is this item's."),
+    "a given plan: {finding}"
+  );
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_launch_of_an_item_whose_commit_closed_starts_at_the_investigation() {
   let scratch = Scratch::new().await;
-  let held = new_item(json!({ "closeRecord": [{ "commit": "abc", "repository": "helper" }] }));
-  let (status, job, taken, finding) =
-    launched(&scratch, json!({ "plan-from": "52" }), held, Some(REPORT)).await;
+  let (status, job, taken, finding) = launched(&scratch, unchosen.clone(), closed, Some(REPORT)).await;
 
-  assert_eq!(status, 201, "{job}");
-  assert_eq!(job["roleName"], "scout", "{job}");
-  assert_eq!(taken["1"]["role"], "scout", "{taken}");
-  assert_eq!(finding, None);
-}
+  assert_eq!(status, 201, "a closed commit: {job}");
+  assert_eq!(job["roleName"], "scout", "a closed commit: {job}");
+  assert_eq!(taken["1"]["role"], "scout", "a closed commit: {taken}");
+  assert_eq!(finding, None, "a closed commit");
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_launch_whose_plan_cannot_be_made_is_refused_and_writes_no_job() {
   let scratch = Scratch::new().await;
-  let (status, refused, ..) =
-    launched(&scratch, json!({ "plan-from": "52" }), new_item(json!({})), None).await;
+  let (status, refused, ..) = launched(&scratch, unchosen, new_item(json!({})), None).await;
 
-  assert_eq!((status, refused["code"].as_str()), (409, Some("no-plan")), "{refused}");
-  assert_eq!(scratch.count(r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = 51"#, vec![]).await, 0);
+  assert_eq!((status, refused["code"].as_str()), (409, Some("no-plan")), "no plan to make: {refused}");
+  assert_eq!(
+    scratch.count(r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = 51"#, vec![]).await,
+    0,
+    "no plan to make"
+  );
 }
 
 // A job that holds a plan as it opens starts at the implementation, is told the plan and no investigation, and hands

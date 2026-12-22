@@ -1061,7 +1061,7 @@ async fn a_hold_its_item_was_asked_for_again_after_is_released() {
 
 // A hold given back frees the worker for the next item.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_release_frees_the_worker_for_the_next_item() {
+async fn a_released_hold_reads_released_and_the_next_item_is_assigned() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let data = home.path().join("data");

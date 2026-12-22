@@ -41,40 +41,46 @@ fn member(report: Option<&str>, outcome: Option<&str>) -> Value {
 }
 
 // A job's end is one line naming the item and how it ended: the report its review passed, the lease its close ends
-// and the worker are read from the job's record and the item (docs/job-review.md, 「The job's end」).
+// and the worker are read from the job's record and the item. The checks owed once the change is live ride the line
+// of a job that ended, and of no other; one whose send ended short says why (docs/job-review.md, 「The job's end」).
 #[test]
-fn an_ended_job_s_order_is_one_line_naming_the_item_and_how_it_ended() {
-  let said = order(
-    &member(Some("The change landed in commit abc123.\n\nWhat is left: a deploy."), None),
-    &[],
-  );
+fn an_ended_job_s_order_is_one_line_naming_the_item_how_it_ended_and_what_is_owed() {
+  let stopped = |report, outcome| {
+    let mut stopped = member(report, outcome);
 
-  assert_eq!(said, "Job#2224 done");
+    stopped["state"] = json!("stopped");
+    stopped
+  };
+  let mut looped = stopped(Some("It kept listing the same folder."), Some("stopped"));
 
-  let mut stopped = member(Some("Stopped on the owner's word."), Some("stopped"));
+  looped["endCause"] = json!("loop");
 
-  stopped["state"] = json!("stopped");
-
-  assert_eq!(order(&stopped, &[]), "Job#2224 stopped");
-  assert_eq!(order(&member(None, Some("failed")), &[]), "Job#2224 failed");
-  assert_eq!(order(&member(None, Some("blocked")), &[]), "Job#2224 blocked");
-}
-
-// The checks owed once the change is live ride the line of a job that ended, and of no other.
-#[test]
-fn an_ended_job_s_order_names_the_checks_owed_once_it_is_live() {
   let checks = ["Read the new column.".to_owned(), "Open the page.".to_owned()];
+  let done = member(Some("The change landed in commit abc123.\n\nWhat is left: a deploy."), None);
+  let cases: [(&str, Value, &[String], &str); 8] = [
+    ("done with a report", done, &[], "Job#2224 done"),
+    (
+      "stopped",
+      stopped(Some("Stopped on the owner's word."), Some("stopped")),
+      &[],
+      "Job#2224 stopped",
+    ),
+    ("failed", member(None, Some("failed")), &[], "Job#2224 failed"),
+    ("blocked", member(None, Some("blocked")), &[], "Job#2224 blocked"),
+    (
+      "done with checks owed",
+      member(None, None),
+      &checks,
+      "Job#2224 done; checks owed once it is live: Read the new column.; Open the page.",
+    ),
+    ("stopped with checks named", stopped(None, Some("stopped")), &checks, "Job#2224 stopped"),
+    ("ended short", looped, &[], "Job#2224 stopped: ended short, loop"),
+    ("ended as it should", member(Some("Done."), None), &[], "Job#2224 done"),
+  ];
 
-  assert_eq!(
-    order(&member(None, None), &checks),
-    "Job#2224 done; checks owed once it is live: Read the new column.; Open the page."
-  );
-
-  let mut stopped = member(None, Some("stopped"));
-
-  stopped["state"] = json!("stopped");
-
-  assert_eq!(order(&stopped, &checks), "Job#2224 stopped");
+  for (case, member, checks, line) in cases {
+    assert_eq!(order(&member, checks), line, "{case}");
+  }
 }
 
 #[test]
@@ -580,16 +586,4 @@ async fn a_test_server_s_environment_carries_no_peer_of_the_deployment() {
       "the test server inherited {name}"
     );
   }
-}
-
-// A job whose send ended short says why, in a line of its own; one that ended as it should says nothing of it.
-#[test]
-fn a_job_that_ended_short_says_why() {
-  let mut looped = member(Some("It kept listing the same folder."), Some("stopped"));
-
-  looped["state"] = json!("stopped");
-  looped["endCause"] = json!("loop");
-
-  assert_eq!(order(&looped, &[]), "Job#2224 stopped: ended short, loop");
-  assert_eq!(order(&member(Some("Done."), None), &[]), "Job#2224 done");
 }

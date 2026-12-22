@@ -300,7 +300,7 @@ fn generated<T: JsonSchema>() -> Value {
 }
 
 #[tokio::test]
-async fn a_tool_called_under_a_record_naming_no_data_root_is_refused_before_agency_is_asked() {
+async fn a_tool_called_under_a_record_naming_no_data_root_is_refused_naming_it() {
   let answer = jobs_tool::call(&Session::default(), "bmo/file_item", json!({})).await;
 
   assert!(answer.is_error);

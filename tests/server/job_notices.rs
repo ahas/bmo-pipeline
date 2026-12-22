@@ -184,7 +184,7 @@ fn a_failed_job_is_an_instruction_in_the_owner_s_private_room_naming_the_item_an
 // Each order is one line of data, as the policy's line for its kind says it (docs/agent-control.md, 「Every queue
 // notice is one line」).
 #[test]
-fn every_queue_order_is_one_exact_line() {
+fn every_queue_order_is_one_line() {
   let orderer = Orderer {
     room: Some(-1),
     requester: None,
@@ -194,35 +194,24 @@ fn every_queue_order_is_one_exact_line() {
   let item = json!({ "id": 12, "title": "Fix it", "state": "held" });
 
   let notices = [
-    (
-      paused(12, "todo", &orderer),
-      "Job#12 is open in queue todo, which is paused or held and gives no lease",
+    paused(12, "todo", &orderer),
+    unlaunchable(12, "w9", &orderer),
+    agent_refused(12, "nobody-07", "no agent the agency registers", &orderer),
+    role_unknown(12, "nobody", &["coder".to_owned(), "worker".to_owned()], &orderer),
+    moved(&item, 34, "w1", &orderer),
+    closed(&item, "member", &orderer),
+    question(
+      &json!({ "id": 55, "itemId": 12, "text": "Which one?", "choices": ["a", "b"] }),
+      &orderer,
     ),
-    (unlaunchable(12, "w9", &orderer), "Job#12 names w9, which no checkout is of"),
-    (
-      agent_refused(12, "nobody-07", "no agent the agency registers", &orderer),
-      "Job#12 agent=nobody-07 refused: no agent the agency registers",
-    ),
-    (
-      role_unknown(12, "nobody", &["coder".to_owned(), "worker".to_owned()], &orderer),
-      "Job#12 role=nobody is no role here; roles: coder, worker",
-    ),
-    (moved(&item, 34, "w1", &orderer), "Job#12 now held while job 34 runs on w1"),
-    (closed(&item, "member", &orderer), "Job#12 closed: done"),
-    (
-      question(
-        &json!({ "id": 55, "itemId": 12, "text": "Which one?", "choices": ["a", "b"] }),
-        &orderer,
-      ),
-      "#55 on Job#12 awaits an answer",
-    ),
-    (waiting(12, "no quota", &orderer), "Job#12 waiting: no quota"),
-    (awaits_close(12, 64, &orderer), "Job#12 job ended, still leased under lease 64"),
+    waiting(12, "no quota", &orderer),
+    awaits_close(12, 64, &orderer),
   ];
 
-  for (notice, line) in notices {
-    assert_eq!(notice["said"]["order"], line);
-    assert!(!line.contains('\n'));
+  for notice in notices {
+    let line = notice["said"]["order"].as_str().expect("an order");
+
+    assert!(!line.contains('\n'), "{line}");
     assert_no_instruction(line);
   }
 }

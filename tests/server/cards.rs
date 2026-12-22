@@ -263,7 +263,7 @@ fn key_file(dir: &tempfile::TempDir) -> String {
 }
 
 #[tokio::test]
-async fn a_run_waits_with_no_clock_until_its_demand_is_granted_and_gives_it_back_at_its_end() {
+async fn a_run_waits_until_its_demand_is_granted_and_gives_it_back_at_its_end() {
   let scratch = Scratch::new().await;
   let data = tempfile::tempdir().unwrap();
   let (master, shared) = stand_in(4, false, &key_file(&data)).await;
@@ -1105,7 +1105,7 @@ async fn a_watch_ends_only_when_the_card_is_taken_or_the_demand_is_gone() {
 }
 
 #[tokio::test]
-async fn a_sends_watch_marks_its_run_once_its_card_is_taken_and_finishes_clean() {
+async fn a_sends_watch_stops_its_run_once_its_card_is_taken_and_tells_by_whom_once() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (master, shared) = stand_in(1, false, &key_file(&home)).await;

@@ -283,7 +283,7 @@ async fn a_note_reaching_the_plan_asks_none_of_its_work_now() {
 }
 
 #[tokio::test]
-async fn a_note_added_to_a_running_job_s_item_reaches_its_next_send_and_is_never_lost() {
+async fn a_note_added_to_a_running_job_s_item_is_kept_until_a_send_takes_it() {
   let scratch = Scratch::new().await;
   let db = scratch.db().clone();
   let note = |id: i64, actor: &str, text: &str| {

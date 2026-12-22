@@ -306,7 +306,13 @@ fn every_place_of_the_road_answers_its_own_code() {
     ("nothing of it is going", "waiting", read(item(20, "open", json!({}))), vec![]),
   ];
   for (name, code, standing, carried) in cases {
-    assert_eq!(judged(1, standing, &carried)["state"].as_str(), Some(code), "{name}");
+    let row = judged(1, standing, &carried);
+
+    assert_eq!(row["state"].as_str(), Some(code), "{name}");
+
+    if code == "waiting-model" {
+      assert_eq!(row["jobWaiting"], Value::Null, "a hold naming no kind says no wait: {row}");
+    }
   }
 }
 
@@ -786,52 +792,86 @@ fn a_hold_on_the_engine_its_send_runs_on_waits_for_its_model_whatever_it_waits_b
 }
 
 #[test]
-fn a_hold_naming_no_kind_is_told_by_the_jobs_own_state_and_says_no_wait() {
-  let starting = Standing {
-    item: Some(item(7, "open", json!({}))),
-    job: Some(held_job(31, "starting")),
-    ..Default::default()
-  };
-
-  assert_eq!(judged(7, starting, &[])["state"], "waiting-seat");
-
-  let running = Standing {
-    item: Some(item(7, "open", json!({}))),
-    job: Some(held_job(31, "running")),
-    ..Default::default()
-  };
-  let row = judged(7, running, &[]);
-
-  assert_eq!(row["state"], "waiting-model", "{row}");
-  assert_eq!(row["jobWaiting"], Value::Null, "{row}");
-}
-
-#[test]
-fn an_item_whose_review_waits_the_owners_word_keeps_its_review_and_says_the_question() {
-  let on = job_waits::Waiting {
+fn a_job_under_review_is_told_by_what_it_waits_for() {
+  let answer = job_waits::Waiting {
     kind: agency_server::job_hold::ANSWER,
     question: Some(91),
     parked: Some(true),
     ..job_waits::Waiting::default()
   };
-  let standing = waiting(
-    Standing {
-      item: Some(item(7, "open", json!({}))),
-      job: Some(Job {
-        parked: true,
-        question: Some(91),
-        ..job(31, "reviewing", 0, None)
-      }),
-      ..Default::default()
-    },
-    on,
-  );
-  let row = judged(7, standing, &[]);
+  let asked = Job {
+    parked: true,
+    question: Some(91),
+    ..job(31, "reviewing", 0, None)
+  };
+  let seat = job_waits::Waiting {
+    kind: agency_server::job_hold::SEAT,
+    since: Some(700),
+    seat: Some("coder".to_owned()),
+    ..job_waits::Waiting::default()
+  };
+  let held = Job {
+    step: Some("work".to_owned()),
+    check: Some("promises".to_owned()),
+    review_since: Some(500),
+    ..held_for(31, "reviewing", "seat", Some("coder"), 700)
+  };
+  let review = job_waits::Waiting {
+    kind: agency_server::job_hold::REVIEW,
+    since: Some(500),
+    parked: Some(false),
+    orderer: Some("bmo".to_owned()),
+    check: Some("promises".to_owned()),
+    ..job_waits::Waiting::default()
+  };
+  let ordered = Job {
+    check: Some("promises".to_owned()),
+    orderer: Some("bmo".to_owned()),
+    review_since: Some(500),
+    ..job(31, "reviewing", 0, None)
+  };
+  let cases = [
+    (
+      "the owner's word",
+      asked,
+      answer,
+      "reviewing",
+      json!({ "for": "answer", "question": 91, "parked": true }),
+    ),
+    // The wait is told from the hold, not from the review.
+    (
+      "the seat of its rework",
+      held,
+      seat,
+      "waiting-seat",
+      json!({ "for": "seat", "seat": "coder", "since": 700 }),
+    ),
+    (
+      "its orderer's review",
+      ordered,
+      review,
+      "reviewing",
+      json!({ "for": "review", "check": "promises", "orderer": "bmo", "since": 500 }),
+    ),
+  ];
 
-  assert_eq!(row["state"], "reviewing", "{row}");
-  assert_eq!(row["jobWaiting"]["for"], "answer", "{row}");
-  assert_eq!(row["jobWaiting"]["question"], 91, "{row}");
-  assert_eq!(row["jobWaiting"]["parked"], true, "{row}");
+  for (case, job, wait, state, told) in cases {
+    let standing = waiting(
+      Standing {
+        item: Some(item(7, "open", json!({}))),
+        job: Some(job),
+        ..Default::default()
+      },
+      wait,
+    );
+    let row = judged(7, standing, &[]);
+
+    assert_eq!(row["state"], state, "{case}: {row}");
+
+    for (key, value) in told.as_object().unwrap() {
+      assert_eq!(&row["jobWaiting"][key.as_str()], value, "{case}, {key}: {row}");
+    }
+  }
 }
 
 #[test]
@@ -859,68 +899,4 @@ fn a_job_that_makes_no_progress_answers_the_moment_of_each_mark_and_clears_with_
   let clear = judged(9, read(item(9, "leased", json!({}))), &[]);
 
   assert_eq!((&clear["jobStalled"], &clear["jobLooping"]), (&json!(null), &json!(null)));
-}
-
-#[test]
-fn a_rejected_review_waiting_for_the_seat_of_its_rework_is_waiting_for_that_seat_not_reviewing() {
-  let wait = job_waits::Waiting {
-    kind: agency_server::job_hold::SEAT,
-    since: Some(700),
-    seat: Some("coder".to_owned()),
-    ..job_waits::Waiting::default()
-  };
-  let standing = waiting(
-    Standing {
-      item: Some(item(7, "open", json!({}))),
-      job: Some(Job {
-        step: Some("work".to_owned()),
-        check: Some("promises".to_owned()),
-        review_since: Some(500),
-        ..held_for(31, "reviewing", "seat", Some("coder"), 700)
-      }),
-      ..Default::default()
-    },
-    wait,
-  );
-  let row = judged(7, standing, &[]);
-
-  assert_eq!(row["state"], "waiting-seat", "{row}");
-  assert_eq!(row["jobWaiting"]["for"], "seat", "{row}");
-  assert_eq!(row["jobWaiting"]["seat"], "coder", "{row}");
-  assert_eq!(
-    row["jobWaiting"]["since"], 700,
-    "the wait is told from the hold, not from the review: {row}"
-  );
-}
-
-#[test]
-fn a_review_whose_report_stands_before_its_orderer_is_reviewing_and_says_the_check_and_since_when() {
-  let wait = job_waits::Waiting {
-    kind: agency_server::job_hold::REVIEW,
-    since: Some(500),
-    parked: Some(false),
-    orderer: Some("bmo".to_owned()),
-    check: Some("promises".to_owned()),
-    ..job_waits::Waiting::default()
-  };
-  let standing = waiting(
-    Standing {
-      item: Some(item(7, "open", json!({}))),
-      job: Some(Job {
-        check: Some("promises".to_owned()),
-        orderer: Some("bmo".to_owned()),
-        review_since: Some(500),
-        ..job(31, "reviewing", 0, None)
-      }),
-      ..Default::default()
-    },
-    wait,
-  );
-  let row = judged(7, standing, &[]);
-
-  assert_eq!(row["state"], "reviewing", "{row}");
-  assert_eq!(row["jobWaiting"]["for"], "review", "{row}");
-  assert_eq!(row["jobWaiting"]["check"], "promises", "{row}");
-  assert_eq!(row["jobWaiting"]["orderer"], "bmo", "{row}");
-  assert_eq!(row["jobWaiting"]["since"], 500, "{row}");
 }

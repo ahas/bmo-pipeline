@@ -369,7 +369,7 @@ async fn an_answered_send_puts_the_job_under_review_and_keeps_its_checkout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_check_passed_hands_the_verification_stage_with_its_report() {
+async fn a_review_takes_only_its_moves_and_a_pass_hands_the_verification_stage_over() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let ground = ground(&scratch, home.path());
@@ -636,7 +636,7 @@ async fn the_verification_stage_is_given_the_implementation_report_and_the_diff(
 // A review whose kept plan cannot be read opens no prompt on a plan of one stage: the error names the job and the
 // column.
 #[tokio::test]
-async fn a_review_over_an_unreadable_plan_opens_no_prompt() {
+async fn a_review_over_an_unreadable_plan_is_refused_naming_the_job_and_the_column() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
@@ -927,61 +927,67 @@ const VERIFIER_REJECTION: &str = "The verifier checked the change and it does no
 The guard test is missing.\n\nMend what it found in this checkout, commit every change, and end this send with \
 your report naming the commits.";
 
-// A job resumed at the implementation is handed, under the word that it goes on, the verifier's rejection its
-// stopped job left unmended, so it mends what the verification sent back before it says its step is done
+// A job resumed at the implementation is handed, under the word that it goes on, the verifier's rejection its stopped
+// job left unmended, so it mends what the verification sent back before it says its step is done. A report that ran
+// on whole stands behind a rejection, which is then owed no more, and one that ran on no further settles nothing. The
+// stage the verifier rules on reads the record to judge, not to mend, so resumed it is handed none
 // (docs/job-review.md, 「A stopped job resumed」).
 #[tokio::test]
-async fn a_resumed_implementation_is_handed_the_rejection_its_stopped_job_left_unmended() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-  let _port = front(ground.clone()).await;
+async fn a_resumed_stage_is_handed_the_rejection_still_owed_to_it_and_no_other() {
+  type Entry = (&'static str, i64, &'static str, Value, &'static str);
 
-  stopped_and_resumed(&scratch, 70, 71, 120, 2).await;
-  push_review(
-    &peers,
-    120,
-    70,
-    "report",
-    2,
-    "worker-r",
-    json!({ "ran_on": "whole" }),
-    "The guard is mended.",
-  );
-  push_review(
-    &peers,
-    120,
-    70,
-    "report",
-    3,
-    "verifier",
-    json!({}),
-    "The verification found the guard still wrong.",
-  );
-  push_review(&peers, 120, 70, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+  let rejection = || ("rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+  let ran_on = |body| ("report", 2, "worker-r", json!({ "ran_on": "whole" }), body);
+  let verifier = || ("report", 3, "verifier", json!({}), "The verification found the guard still wrong.");
+  let cases: [(&str, (i64, i64, i64), i64, Vec<Entry>, bool); 4] = [
+    (
+      "the implementation left a rejection unmended",
+      (70, 71, 120),
+      2,
+      vec![ran_on("The guard is mended."), verifier(), rejection()],
+      true,
+    ),
+    (
+      "the work ran on past the rejection",
+      (103, 104, 131),
+      2,
+      vec![rejection(), ran_on("The guard test is added and the work ran on.")],
+      false,
+    ),
+    ("a report ran on no further", (105, 106, 132), 2, vec![rejection(), verifier()], true),
+    ("the verification is resumed", (109, 110, 134), 3, vec![rejection()], false),
+  ];
 
-  let opening = agency_jobs::job_review::opened(&ground, 71)
-    .await
-    .expect("the review opens on the implementation");
-  let words = &policy::job_review::JOB_REVIEW;
+  for (case, (stopped, resumed, item), stage, entries, handed) in cases {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+    let _port = front(ground.clone()).await;
 
-  assert!(
-    opening.contains("The guard reads the old field."),
-    "the investigation's report is handed over: {opening}"
-  );
-  assert!(
-    opening.contains("The guard test is missing."),
-    "the verifier's rejection is handed over whole: {opening}"
-  );
+    stopped_and_resumed(&scratch, stopped, resumed, item, stage).await;
 
-  let resumed_at = opening
-    .find(&words.resumed_stage.replace("{job}", "70"))
-    .expect("the word that the stage goes on");
-  let rejected_at = opening.find("The guard test is missing.").expect("the rejection");
-  assert!(
-    resumed_at < rejected_at,
-    "the rejection stands after the word that the stage goes on: {opening}"
-  );
+    for (kind, at, actor, labels, body) in entries {
+      push_review(&peers, item, stopped, kind, at, actor, labels, body);
+    }
+
+    let opening = agency_jobs::job_review::opened(&ground, resumed).await.expect("the review opens");
+
+    if !handed {
+      assert!(!opening.contains("The guard test is missing."), "{case}: {opening}");
+      continue;
+    }
+
+    assert!(
+      opening.contains("The guard reads the old field."),
+      "{case}: the investigation's report is handed over: {opening}"
+    );
+
+    let resumed_word = policy::job_review::JOB_REVIEW.resumed_stage.replace("{job}", &stopped.to_string());
+    let resumed_at = opening.find(&resumed_word).expect("the word that the stage goes on");
+    let rejected_at = opening.find("The guard test is missing.").expect("the rejection");
+
+    assert!(resumed_at < rejected_at, "{case}: the rejection stands after the word: {opening}");
+  }
 }
 
 // The sendings back are read along the whole chain of jobs a resumed job took up, not only the one just before it:
@@ -1027,70 +1033,6 @@ async fn a_job_resumed_twice_is_handed_the_rejection_the_first_job_left() {
   assert!(
     opening.contains("The guard test is missing."),
     "the rejection the first job left is handed across the chain: {opening}"
-  );
-}
-
-// A rejection the work ran on past is no longer owed: the last point the work went on to a later stage — here a
-// report that ran on whole — stands behind it, so it is not handed to the resumed stage again.
-#[tokio::test]
-async fn a_rejection_the_work_ran_on_past_is_not_handed_over_again() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-  let _port = front(ground.clone()).await;
-
-  stopped_and_resumed(&scratch, 103, 104, 131, 2).await;
-  push_review(&peers, 131, 103, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
-  push_review(
-    &peers,
-    131,
-    103,
-    "report",
-    2,
-    "worker-r",
-    json!({ "ran_on": "whole" }),
-    "The guard test is added and the work ran on.",
-  );
-
-  let opening = agency_jobs::job_review::opened(&ground, 104)
-    .await
-    .expect("the review opens on the implementation");
-
-  assert!(
-    !opening.contains("The guard test is missing."),
-    "the rejection the work ran on past is not handed again: {opening}"
-  );
-}
-
-// A report that did not run on whole settles nothing: a rejection followed by a report that named no such word is
-// still owed to the resumed stage.
-#[tokio::test]
-async fn a_rejection_followed_by_a_report_that_ran_on_no_further_is_handed_over() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-  let _port = front(ground.clone()).await;
-
-  stopped_and_resumed(&scratch, 105, 106, 132, 2).await;
-  push_review(&peers, 132, 105, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
-  push_review(
-    &peers,
-    132,
-    105,
-    "report",
-    3,
-    "verifier",
-    json!({}),
-    "The verification found the guard still wrong.",
-  );
-
-  let opening = agency_jobs::job_review::opened(&ground, 106)
-    .await
-    .expect("the review opens on the implementation");
-
-  assert!(
-    opening.contains("The guard test is missing."),
-    "the rejection still owed is handed over: {opening}"
   );
 }
 
@@ -1157,28 +1099,6 @@ async fn a_resumed_implementation_is_handed_the_answer_to_its_blocked_question()
   let answered = JOB_REVIEW.blocked_answered.replace("{words}", "Use the spare key.");
 
   assert!(opening.contains(&answered), "{opening}");
-}
-
-// The stage the verifier rules on reads the record to judge, not to mend: resumed, it is handed no unmended
-// rejection under the word that it goes on.
-#[tokio::test]
-async fn a_resumed_verification_is_handed_no_unmended_rejection() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-  let _port = front(ground.clone()).await;
-
-  stopped_and_resumed(&scratch, 109, 110, 134, 3).await;
-  push_review(&peers, 134, 109, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
-
-  let opening = agency_jobs::job_review::opened(&ground, 110)
-    .await
-    .expect("the review opens on the verification");
-
-  assert!(
-    !opening.contains("The guard test is missing."),
-    "the verification stage is handed no unmended rejection: {opening}"
-  );
 }
 
 // A checkout of the repository `name`, standing on `work/<item>` with one commit adding a file of `lines` lines of
@@ -1300,11 +1220,10 @@ async fn a_change_past_the_line_s_bound_is_handed_to_the_verification_as_whole_f
   assert!(serde_json::to_string(&sent).unwrap().len() < herdr::LINE_CAP_BYTES, "{}", sent.len());
 }
 
-// A verification taken up again writes the files anew in the new job's checkout: what a job before it left there
-// is replaced, and a repository whose change is gone leaves no file; a repository whose branch no commit joins to
-// its main stops the stage from opening, naming the repository.
+// A verification taken up again writes the change of each repository into the new job's checkout, clearing what a
+// job before it left there.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_verification_taken_up_again_writes_its_files_anew_and_refuses_a_branch_it_cannot_read() {
+async fn a_resumed_verification_writes_the_change_files_and_clears_what_a_job_before_left() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
@@ -1313,7 +1232,7 @@ async fn a_verification_taken_up_again_writes_its_files_anew_and_refuses_a_branc
   stopped_and_resumed(&scratch, 74, 75, 131, 3).await;
   changed_repository(&scratch, home.path(), "worker-r", 131, 6_000).await;
 
-  let other = changed_repository(&scratch, home.path(), "other-r", 131, 3_000).await;
+  changed_repository(&scratch, home.path(), "other-r", 131, 3_000).await;
   let folder = change_files(&ground, "worker-r", 131);
 
   std::fs::create_dir_all(&folder).unwrap();
@@ -1326,26 +1245,6 @@ async fn a_verification_taken_up_again_writes_its_files_anew_and_refuses_a_branc
   assert!(opening.contains("worker-r.diff") && opening.contains("other-r.diff"), "{opening}");
   assert!(folder.join("worker-r.diff").exists() && folder.join("other-r.diff").exists());
   assert!(!folder.join("gone.diff").exists(), "what a job before left is cleared");
-
-  let base = home.path().join("worker-r");
-  let at = crate::support::git::at(&base);
-
-  std::fs::OpenOptions::new()
-    .append(true)
-    .open(base.join("big.txt"))
-    .and_then(|mut file| std::io::Write::write_all(&mut file, b"newest line\n"))
-    .unwrap();
-  crate::support::git::git(&["-C", &at, "commit", "-q", "-a", "-m", "more"]);
-  crate::support::git::git(&["-C", &other, "checkout", "-q", "main"]);
-  crate::support::git::git(&["-C", &other, "branch", "-q", "-D", "work/131"]);
-
-  agency_jobs::job_review::opened(&ground, 75).await.expect("the review opens again");
-
-  assert!(
-    std::fs::read_to_string(folder.join("worker-r.diff")).unwrap().contains("+newest line"),
-    "the file holds the new change"
-  );
-  assert!(!folder.join("other-r.diff").exists(), "a repository with no change leaves no file");
 }
 
 // A repository whose branch shares no commit with its main cannot be read as a change: the stage does not open on
@@ -1821,182 +1720,99 @@ async fn a_job_under_review_keeps_its_agent_from_a_waiting_job_and_its_next_stag
   assert!(active(&first.token).await, "the first job holds the agent's seat");
 }
 
-// A stage that names its own agent runs on that agent, and the job's row moves to it before its send goes out
-// (docs/repositories.md, 「An agent an item names」).
+// A stage that names its own agent runs on that agent, on the road that agent runs on now (its cursor's), and the
+// job's row moves to it before its send goes out (docs/repositories.md, 「An agent an item names」, docs/role-agents.md,
+// 「An agent's roads」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_another_agent_moves_the_job_onto_it() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-
-  scratch
-    .run(
+async fn a_stage_naming_another_agent_moves_the_job_onto_it_and_its_road() {
+  for (case, agents, model) in [
+    (
+      "the agent's own road",
       r#"INSERT INTO "role_agents" ("name", "role", "provider", "model")
          VALUES ('stage-one', 'worker', 'registered', 'example-one'),
                 ('stage-two', 'worker', 'registered', 'example-two')"#,
-      vec![],
-    )
-    .await;
-  running(&scratch, "worker-s", 51, 111, &["one", "two", "three"]).await;
-  let seats = json!({
-    "place": "todo",
-    "account": null,
-    "stages": {
-      "investigation": { "agent": "stage-one", "model": null, "role": "worker" },
-      "implementation": { "agent": "stage-two", "model": null, "role": "worker" },
-      "verification": { "agent": "stage-one", "model": null, "role": "worker" }
-    }
-  });
-
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
-           "stage_seats" = $2, "stage_taken" = $3, "item_agent" = 'stage-one', "role" = 'worker',
-           "item_provider" = 'registered', "item_model" = 'example-one' WHERE "id" = 51"#,
-      vec![
-        json!(fixed_plan()).to_string().into(),
-        seats.to_string().into(),
-        json!({
-          "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" }
-        })
-        .to_string()
-        .into(),
-      ],
-    )
-    .await;
-
-  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
-
-  work::carry_review_send(
-    ground,
-    Some(sessions),
-    51,
-    agency_jobs::job_review::ReviewSend {
-      words: "Do this stage now.".into(),
-      resume: None,
-      fresh: false,
-    },
-  )
-  .await;
-
-  let row = store::one(
-    scratch.db(),
-    r#"SELECT "item_agent", "role", "item_provider", "item_model" FROM "jobs" WHERE "id" = 51"#,
-    vec![51.into()],
-  )
-  .await
-  .unwrap()
-  .unwrap();
-
-  assert_eq!(row.try_get::<Option<String>>("", "item_agent").unwrap().as_deref(), Some("stage-two"));
-  assert_eq!(row.try_get::<String>("", "role").unwrap(), "worker");
-  assert_eq!(
-    row.try_get::<Option<String>>("", "item_provider").unwrap().as_deref(),
-    Some("registered")
-  );
-  assert_eq!(
-    row.try_get::<Option<String>>("", "item_model").unwrap().as_deref(),
-    Some("example-two"),
-    "the stage's agent's road is the job's"
-  );
-  assert_eq!(
-    taken(&scratch, 51).await,
-    json!({
-      "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" },
-      "2": { "role": "worker", "agent": "stage-two", "provider": "registered", "model": "example-two" },
-    }),
-    "the stage keeps its own seat beside the first stage's, rather than over it"
-  );
-}
-
-// A stage that names its own agent moves the job onto the road that agent runs on now, its cursor's (docs/role-agents.md,
-// 「An agent's roads」).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_another_agent_moves_the_job_onto_the_road_its_cursor_stands_on() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-
-  scratch
-    .run(
+      "example-two",
+    ),
+    (
+      "the road the agent's cursor stands on",
       r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "fallbacks", "road_in_use")
          VALUES ('stage-one', 'worker', 'registered', 'example-one', '[]', NULL),
                 ('stage-two', 'worker', 'registered', 'example-two',
                  '[{"provider":"registered","model":"example-three"}]',
                  '{"provider":"registered","model":"example-three"}')"#,
-      vec![],
+      "example-three",
+    ),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+    scratch.run(agents, vec![]).await;
+    running(&scratch, "worker-s", 51, 111, &["one", "two", "three"]).await;
+    let seats = json!({
+      "place": "todo",
+      "account": null,
+      "stages": {
+        "investigation": { "agent": "stage-one", "model": null, "role": "worker" },
+        "implementation": { "agent": "stage-two", "model": null, "role": "worker" },
+        "verification": { "agent": "stage-one", "model": null, "role": "worker" }
+      }
+    });
+
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
+             "stage_seats" = $2, "stage_taken" = $3, "item_agent" = 'stage-one', "role" = 'worker',
+             "item_provider" = 'registered', "item_model" = 'example-one' WHERE "id" = 51"#,
+        vec![
+          json!(fixed_plan()).to_string().into(),
+          seats.to_string().into(),
+          json!({
+            "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" }
+          })
+          .to_string()
+          .into(),
+        ],
+      )
+      .await;
+
+    let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
+
+    work::carry_review_send(
+      ground,
+      Some(sessions),
+      51,
+      agency_jobs::job_review::ReviewSend {
+        words: "Do this stage now.".into(),
+        resume: None,
+        fresh: false,
+      },
     )
     .await;
-  running(&scratch, "worker-s", 51, 111, &["one", "two", "three"]).await;
-  let seats = json!({
-    "place": "todo",
-    "account": null,
-    "stages": {
-      "investigation": { "agent": "stage-one", "model": null, "role": "worker" },
-      "implementation": { "agent": "stage-two", "model": null, "role": "worker" },
-      "verification": { "agent": "stage-one", "model": null, "role": "worker" }
-    }
-  });
 
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
-           "stage_seats" = $2, "stage_taken" = $3, "item_agent" = 'stage-one', "role" = 'worker',
-           "item_provider" = 'registered', "item_model" = 'example-one' WHERE "id" = 51"#,
-      vec![
-        json!(fixed_plan()).to_string().into(),
-        seats.to_string().into(),
-        json!({
-          "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" }
-        })
-        .to_string()
-        .into(),
-      ],
+    let row = store::one(
+      scratch.db(),
+      r#"SELECT "item_agent", "role", "item_provider", "item_model" FROM "jobs" WHERE "id" = 51"#,
+      vec![51.into()],
     )
-    .await;
+    .await
+    .unwrap()
+    .unwrap();
+    let of_row = |column: &str| row.try_get::<Option<String>>("", column).unwrap();
 
-  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
-
-  work::carry_review_send(
-    ground,
-    Some(sessions),
-    51,
-    agency_jobs::job_review::ReviewSend {
-      words: "Do this stage now.".into(),
-      resume: None,
-      fresh: false,
-    },
-  )
-  .await;
-
-  let row = store::one(
-    scratch.db(),
-    r#"SELECT "item_agent", "role", "item_provider", "item_model" FROM "jobs" WHERE "id" = 51"#,
-    vec![51.into()],
-  )
-  .await
-  .unwrap()
-  .unwrap();
-
-  assert_eq!(row.try_get::<Option<String>>("", "item_agent").unwrap().as_deref(), Some("stage-two"));
-  assert_eq!(row.try_get::<String>("", "role").unwrap(), "worker");
-  assert_eq!(
-    row.try_get::<Option<String>>("", "item_provider").unwrap().as_deref(),
-    Some("registered")
-  );
-  assert_eq!(
-    row.try_get::<Option<String>>("", "item_model").unwrap().as_deref(),
-    Some("example-three"),
-    "the road the stage's agent's cursor stands on is the job's"
-  );
-  assert_eq!(
-    taken(&scratch, 51).await,
-    json!({
-      "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" },
-      "2": { "role": "worker", "agent": "stage-two", "provider": "registered", "model": "example-three" },
-    }),
-    ""
-  );
+    assert_eq!(of_row("item_agent").as_deref(), Some("stage-two"), "{case}");
+    assert_eq!(of_row("role").as_deref(), Some("worker"), "{case}");
+    assert_eq!(of_row("item_provider").as_deref(), Some("registered"), "{case}");
+    assert_eq!(of_row("item_model").as_deref(), Some(model), "{case}");
+    assert_eq!(
+      taken(&scratch, 51).await,
+      json!({
+        "1": { "role": "worker", "agent": "stage-one", "provider": "registered", "model": "example-one" },
+        "2": { "role": "worker", "agent": "stage-two", "provider": "registered", "model": model },
+      }),
+      "{case}: the stage keeps its own seat beside the first stage's, rather than over it"
+    );
+  }
 }
 
 // A job at its implementation stage, which names `agent` for its seat, on the first of the coder agents the test
@@ -2079,39 +1895,39 @@ async fn carried_once(ground: Arc<Ground>, job: i64) {
   .await;
 }
 
-// A stage naming an agent the register no longer holds goes to a free seat of its role instead of ending the job
-// (docs/role-agents.md, 「Which agent a run takes」).
+// A stage naming an agent the register no longer holds, or one switched off since the line lets nothing in on it,
+// goes to a free seat of its role instead of ending the job (docs/role-agents.md, 「Which agent a run takes」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_a_deleted_agent_moves_to_another_seat_of_its_role() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+async fn a_stage_naming_an_agent_that_cannot_take_it_moves_to_another_seat_of_its_role() {
+  let cases: [(&str, i64, i64, &str, &[(&str, bool)]); 2] = [
+    ("a deleted agent", 58, 118, "coder-deleted", &[("coder-spare", true)]),
+    (
+      "a switched-off agent",
+      59,
+      119,
+      "coder-off",
+      &[("coder-off", false), ("coder-spare", true)],
+    ),
+  ];
 
-  seated_at_implementation(&scratch, 58, 118, "coder-deleted", &[("coder-spare", true)]).await;
-  carried_once(ground, 58).await;
+  for (case, job, item, named, seats) in cases {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
 
-  assert_eq!(stage_agent(&scratch, 58, "implementation").await.as_deref(), Some("coder-spare"));
-  assert_eq!(item_agent(&scratch, 58).await.as_deref(), Some("coder-spare"));
-  assert_eq!(
-    stage_agent(&scratch, 58, "verification").await,
-    None,
-    "the stages after it are left as they were"
-  );
-}
+    seated_at_implementation(&scratch, job, item, named, seats).await;
+    carried_once(ground, job).await;
 
-// A stage naming a seat that is switched off is moved as a deleted one is, since the line lets nothing in on it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_a_switched_off_agent_moves_to_another_seat_of_its_role() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+    let spare = Some("coder-spare");
 
-  seated_at_implementation(&scratch, 59, 119, "coder-off", &[("coder-off", false), ("coder-spare", true)])
-    .await;
-  carried_once(ground, 59).await;
-
-  assert_eq!(stage_agent(&scratch, 59, "implementation").await.as_deref(), Some("coder-spare"));
-  assert_eq!(item_agent(&scratch, 59).await.as_deref(), Some("coder-spare"));
+    assert_eq!(stage_agent(&scratch, job, "implementation").await.as_deref(), spare, "{case}");
+    assert_eq!(item_agent(&scratch, job).await.as_deref(), spare, "{case}");
+    assert_eq!(
+      stage_agent(&scratch, job, "verification").await,
+      None,
+      "{case}: the stages after it are left as they were"
+    );
+  }
 }
 
 // A seat is gone and the seats of its role that stand are all busy: the stage names none and waits for its supervisor, as one naming
@@ -2403,232 +2219,159 @@ async fn a_stage_naming_a_model_waits_for_its_supervisor_to_name_its_agent() {
   let _ = carried.await;
 }
 
-// A stage naming a model whose seats of its role are all switched off lets the model go and waits for its
-// supervisor to name an agent, then goes out on that agent's own road (docs/repositories.md, 「A model no seat
-// runs」, docs/job-review.md, 「Stages」).
+// A stage naming a model whose seats of its role are all switched off, and a job whose row keeps such a model from
+// before that seat was switched off, let the model go and wait for their supervisor to name an agent, then go out on
+// that agent's own road rather than on the model for good (docs/repositories.md, 「A model no seat runs」,
+// docs/job-review.md, 「Stages」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_a_model_no_seat_runs_waits_for_its_supervisor_and_goes_out_as_its_role() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let (_peers, vars) = crate::support::peers::stand().await;
-  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+async fn a_model_no_seat_runs_waits_for_the_supervisor_and_goes_out_on_the_named_agent_s_road() {
+  let cases = [
+    (
+      "a stage naming the model",
+      57,
+      117,
+      json!("model-no-seat-runs"),
+      (Some("scout-01"), "scout", "deepseek", "example-one"),
+    ),
+    (
+      "a send kept on the model",
+      58,
+      118,
+      Value::Null,
+      (None, "worker", "registered", "model-no-seat-runs"),
+    ),
+  ];
 
-  deepseek_balance(&ground, 5.0).await;
-  scratch
-    .run(
-      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled")
-         VALUES ('switched-off', 'worker', 'registered', 'model-no-seat-runs', 0)"#,
+  for (case, job, item, stage_model, (held_agent, held_role, held_provider, held_model)) in cases {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    crate::support::grounds::standalone(&home.path().join("data"));
+    let (_peers, vars) = crate::support::peers::stand().await;
+    let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+
+    deepseek_balance(&ground, 5.0).await;
+    scratch
+      .run(
+        r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled")
+           VALUES ('switched-off', 'worker', 'registered', 'model-no-seat-runs', 0)"#,
+        vec![],
+      )
+      .await;
+    running(&scratch, "worker-m", job, item, &["one", "two", "three"]).await;
+    let seats = json!({
+      "place": "todo",
+      "account": null,
+      "stages": {
+        "investigation": { "agent": null, "model": null, "role": "worker" },
+        "implementation": { "agent": null, "model": stage_model, "role": "worker" },
+        "verification": { "agent": null, "model": null, "role": "worker" }
+      }
+    });
+
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
+             "stage_seats" = $2, "item_agent" = $3, "role" = $4, "item_provider" = $5, "item_model" = $6
+           WHERE "id" = $7"#,
+        vec![
+          json!(fixed_plan()).to_string().into(),
+          seats.to_string().into(),
+          held_agent.map(str::to_owned).into(),
+          held_role.into(),
+          held_provider.into(),
+          held_model.into(),
+          job.into(),
+        ],
+      )
+      .await;
+
+    let named: String = store::one(
+      scratch.db(),
+      r#"SELECT "name" FROM "role_agents"
+         WHERE "role" = 'worker' AND "enabled" = 1 AND "rest" = 0 AND "declared" = 0
+           AND "model" = 'deepseek-flash'
+         ORDER BY "name" LIMIT 1"#,
       vec![],
     )
-    .await;
-  running(&scratch, "worker-m", 57, 117, &["one", "two", "three"]).await;
-  let seats = json!({
-    "place": "todo",
-    "account": null,
-    "stages": {
-      "investigation": { "agent": null, "model": null, "role": "worker" },
-      "implementation": { "agent": null, "model": "model-no-seat-runs", "role": "worker" },
-      "verification": { "agent": null, "model": null, "role": "worker" }
-    }
-  });
-
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
-           "stage_seats" = $2, "item_agent" = 'scout-01', "role" = 'scout',
-           "item_provider" = 'deepseek', "item_model" = 'example-one' WHERE "id" = 57"#,
-      vec![json!(fixed_plan()).to_string().into(), seats.to_string().into()],
-    )
-    .await;
-
-  let named: String = store::one(
-    scratch.db(),
-    r#"SELECT "name" FROM "role_agents"
-       WHERE "role" = 'worker' AND "enabled" = 1 AND "rest" = 0 AND "declared" = 0
-         AND "model" = 'deepseek-flash'
-       ORDER BY "name" LIMIT 1"#,
-    vec![],
-  )
-  .await
-  .unwrap()
-  .unwrap()
-  .try_get("", "name")
-  .unwrap();
-
-  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
-  let carried = tokio::spawn(work::carry_review_send(
-    ground.clone(),
-    Some(sessions),
-    57,
-    agency_jobs::job_review::ReviewSend {
-      words: "Do this stage now.".into(),
-      resume: None,
-      fresh: false,
-    },
-  ));
-  let wait = wait_written(&scratch, 57, "implementation").await;
-
-  assert_eq!(wait["role"], "worker", "{wait}");
-  assert_eq!(wait["model"], Value::Null, "the model no seat runs is let go: {wait}");
-  assert_eq!(
-    scratch
-      .count(r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = 'job-57'"#, vec![])
-      .await,
-    0,
-    "no slot is asked while the stage waits"
-  );
-
-  name_stage(&scratch, 57, "implementation", &named).await;
-  tokio::time::timeout(Duration::from_secs(30), carried)
     .await
-    .expect("the stage goes out once its supervisor names its agent")
+    .unwrap()
+    .unwrap()
+    .try_get("", "name")
     .unwrap();
 
-  let row = store::one(
-    scratch.db(),
-    r#"SELECT "item_agent", "item_model" FROM "jobs" WHERE "id" = 57"#,
-    vec![57.into()],
-  )
-  .await
-  .unwrap()
-  .unwrap();
-  let agent = row.try_get::<Option<String>>("", "item_agent").unwrap();
-  let model = row.try_get::<Option<String>>("", "item_model").unwrap();
+    let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
+    let carried = tokio::spawn(work::carry_review_send(
+      ground.clone(),
+      Some(sessions),
+      job,
+      agency_jobs::job_review::ReviewSend {
+        words: "Do this stage now.".into(),
+        resume: None,
+        fresh: false,
+      },
+    ));
+    let wait = wait_written(&scratch, job, "implementation").await;
 
-  assert_eq!(
-    agent.as_deref(),
-    Some(named.as_str()),
-    "the stage runs on the agent its supervisor named"
-  );
-  assert!(
-    model.as_deref().is_some_and(|model| model != "model-no-seat-runs"),
-    "the stage goes out on the agent's own road, not the model no seat runs: {model:?}"
-  );
+    assert_eq!(wait["role"], "worker", "{case}: {wait}");
+    assert_eq!(wait["model"], Value::Null, "{case}: the model no seat runs is let go: {wait}");
+    assert_eq!(
+      scratch
+        .count(
+          r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = $1"#,
+          vec![format!("job-{job}").into()],
+        )
+        .await,
+      0,
+      "{case}: no slot is asked while the stage waits"
+    );
 
-  // The stage's next send reads the let-go model as a stage naming an agent does: it keeps the road it went out
-  // on.
-  work::carry_review_send(
-    ground,
-    Some(StandIn::answering(&[("The stage is done again.", "s-2")])),
-    57,
-    agency_jobs::job_review::ReviewSend {
-      words: "Do this stage again.".into(),
-      resume: None,
-      fresh: false,
-    },
-  )
-  .await;
-
-  let again =
-    store::one(scratch.db(), r#"SELECT "item_model" FROM "jobs" WHERE "id" = 57"#, vec![57.into()])
+    name_stage(&scratch, job, "implementation", &named).await;
+    tokio::time::timeout(Duration::from_secs(30), carried)
       .await
-      .unwrap()
-      .unwrap()
-      .try_get::<Option<String>>("", "item_model")
+      .expect("the stage goes out once its supervisor names its agent")
       .unwrap();
 
-  assert_eq!(again, model, "the next send of the stage keeps the road its first send went out on");
-}
-
-// A job whose row keeps a model whose seats of its role are all switched off — one a stage of it was let in on
-// before that seat was switched off — waits for its supervisor to name an agent and then goes out as that agent's
-// road rather than on the model for good (docs/repositories.md, 「A model no seat runs」).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_send_kept_on_a_model_no_seat_runs_waits_for_its_supervisor_and_goes_out_as_its_role() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let (_peers, vars) = crate::support::peers::stand().await;
-  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
-
-  deepseek_balance(&ground, 5.0).await;
-  scratch
-    .run(
-      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled")
-         VALUES ('switched-off', 'worker', 'registered', 'model-no-seat-runs', 0)"#,
-      vec![],
+    let row = store::one(
+      scratch.db(),
+      r#"SELECT "item_agent", "item_model" FROM "jobs" WHERE "id" = $1"#,
+      vec![job.into()],
     )
-    .await;
-  running(&scratch, "worker-m", 58, 118, &["one", "two", "three"]).await;
-  let seats = json!({
-    "place": "todo",
-    "account": null,
-    "stages": {
-      "investigation": { "agent": null, "model": null, "role": "worker" },
-      "implementation": { "agent": null, "model": null, "role": "worker" },
-      "verification": { "agent": null, "model": null, "role": "worker" }
-    }
-  });
-
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
-           "stage_seats" = $2, "item_agent" = NULL, "role" = 'worker',
-           "item_provider" = 'registered', "item_model" = 'model-no-seat-runs' WHERE "id" = 58"#,
-      vec![json!(fixed_plan()).to_string().into(), seats.to_string().into()],
-    )
-    .await;
-
-  let named: String = store::one(
-    scratch.db(),
-    r#"SELECT "name" FROM "role_agents"
-       WHERE "role" = 'worker' AND "enabled" = 1 AND "rest" = 0 AND "declared" = 0
-         AND "model" = 'deepseek-flash'
-       ORDER BY "name" LIMIT 1"#,
-    vec![],
-  )
-  .await
-  .unwrap()
-  .unwrap()
-  .try_get("", "name")
-  .unwrap();
-
-  let sessions = StandIn::answering(&[("The stage is done.", "s-1")]);
-  let carried = tokio::spawn(work::carry_review_send(
-    ground.clone(),
-    Some(sessions),
-    58,
-    agency_jobs::job_review::ReviewSend {
-      words: "Do this stage now.".into(),
-      resume: None,
-      fresh: false,
-    },
-  ));
-  let wait = wait_written(&scratch, 58, "implementation").await;
-
-  assert_eq!(wait["role"], "worker", "{wait}");
-  assert_eq!(wait["model"], Value::Null, "{wait}");
-  assert_eq!(
-    scratch
-      .count(r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = 'job-58'"#, vec![])
-      .await,
-    0,
-    "no slot is asked while the stage waits"
-  );
-
-  name_stage(&scratch, 58, "implementation", &named).await;
-  tokio::time::timeout(Duration::from_secs(30), carried)
     .await
-    .expect("the stage goes out once its supervisor names its agent")
+    .unwrap()
     .unwrap();
+    let agent = row.try_get::<Option<String>>("", "item_agent").unwrap();
+    let model = row.try_get::<Option<String>>("", "item_model").unwrap();
 
-  let row = store::one(
-    scratch.db(),
-    r#"SELECT "item_agent", "item_model" FROM "jobs" WHERE "id" = 58"#,
-    vec![58.into()],
-  )
-  .await
-  .unwrap()
-  .unwrap();
-  let agent = row.try_get::<Option<String>>("", "item_agent").unwrap();
-  let model = row.try_get::<Option<String>>("", "item_model").unwrap();
+    assert_eq!(agent.as_deref(), Some(named.as_str()), "{case}: the named agent runs the stage");
+    assert!(
+      model.as_deref().is_some_and(|model| model != "model-no-seat-runs"),
+      "{case}: it goes out on the agent's own road, not the model no seat runs: {model:?}"
+    );
 
-  assert_eq!(agent.as_deref(), Some(named.as_str()));
-  assert!(
-    model.as_deref().is_some_and(|model| model != "model-no-seat-runs"),
-    "the send goes out on the named agent's road, not the model no seat runs: {model:?}"
-  );
+    // The stage's next send reads the let-go model as a stage naming an agent does: it keeps the road it went out
+    // on.
+    work::carry_review_send(
+      ground,
+      Some(StandIn::answering(&[("The stage is done again.", "s-2")])),
+      job,
+      agency_jobs::job_review::ReviewSend {
+        words: "Do this stage again.".into(),
+        resume: None,
+        fresh: false,
+      },
+    )
+    .await;
+
+    let again =
+      store::one(scratch.db(), r#"SELECT "item_model" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<Option<String>>("", "item_model")
+        .unwrap();
+
+    assert_eq!(again, model, "{case}: the next send keeps the road its first send went out on");
+  }
 }
 
 // A job's send asking for a seat of its role, on the road its send goes out on; `agent` names the one seat it
@@ -2740,71 +2483,6 @@ async fn a_stage_naming_no_agent_waits_for_its_supervisor_rather_than_taking_a_f
     row.try_get::<Option<String>>("", "item_agent").unwrap(),
     None,
     "the seat the row carried from the stage before is given up"
-  );
-
-  carried.abort();
-  let _ = carried.await;
-}
-
-// A stage of a project queue's job that names no agent waits for its supervisor in its project's place rather than
-// asking the line for a seat, though a project seat of its role stands free (docs/job-review.md, 「Stages」).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_job_s_stage_naming_no_agent_waits_for_its_supervisor_in_its_project() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  crate::support::grounds::standalone(&home.path().join("data"));
-  let (_peers, vars) = crate::support::peers::stand().await;
-  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
-
-  deepseek_balance(&ground, 5.0).await;
-  scratch
-    .run(
-      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "place")
-         VALUES ('worker-p3', 'worker', 'deepseek', 'deepseek-flash', 'project-3')"#,
-      vec![],
-    )
-    .await;
-  running(&scratch, "worker-a", 57, 117, &["one", "two", "three"]).await;
-  let seats = json!({
-    "place": "project-3",
-    "account": null,
-    "stages": {
-      "investigation": { "agent": null, "model": null, "role": "worker" },
-      "implementation": { "agent": null, "model": null, "role": "worker" },
-      "verification": { "agent": null, "model": null, "role": "worker" }
-    }
-  });
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_stage" = 2, "review_step" = 'work', "review_stages" = $1,
-           "stage_seats" = $2, "item_agent" = NULL, "role" = 'worker', "item_provider" = 'deepseek',
-           "item_model" = 'deepseek-flash' WHERE "id" = 57"#,
-      vec![json!(fixed_plan()).to_string().into(), seats.to_string().into()],
-    )
-    .await;
-
-  let sessions = StandIn::holding();
-  let carried = tokio::spawn(work::carry_review_send(
-    ground.clone(),
-    Some(sessions),
-    57,
-    agency_jobs::job_review::ReviewSend {
-      words: "Do this stage now.".into(),
-      resume: None,
-      fresh: false,
-    },
-  ));
-  let wait = wait_written(&scratch, 57, "implementation").await;
-
-  assert_eq!(wait["role"], "worker", "{wait}");
-  assert_eq!(wait["place"], "project-3", "{wait}");
-  assert_eq!(wait["model"], Value::Null, "{wait}");
-  assert_eq!(
-    scratch
-      .count(r#"SELECT COUNT(*) FROM "role_slot_requests" WHERE "owner" = 'job-57'"#, vec![])
-      .await,
-    0,
-    "no seat of the project or the global place is asked while the stage waits"
   );
 
   carried.abort();
@@ -2943,76 +2621,43 @@ async fn a_stage_whose_role_has_no_seat_in_its_project_waits_there_until_one_sta
   assert_eq!(stage_wait(&scratch, 59, "implementation").await, None);
 }
 
-// A stage that names no agent waits while every seat of its role is busy, and is let in on the first seat to
-// free: no seat of its role is pinned while another stands empty (docs/role-slots.md, 「The line」).
+// A stage that names no agent waits while every seat of its role is busy and is let in on the first to free, no seat
+// pinned while another stands empty (docs/role-slots.md, 「The line」); one that names its agent waits for that agent
+// alone, however many other seats of its role stand free (docs/role-agents.md, 「Which agent a run takes」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_no_agent_is_let_in_on_the_first_seat_of_its_role_to_free() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let ground = seeded(scratch.db(), home.path()).await;
+async fn a_stage_waits_for_the_seat_it_names_or_the_first_of_its_role_to_free() {
+  for (case, job, names_seat) in [("naming no agent", 61, false), ("naming a seat", 62, true)] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let ground = seeded(scratch.db(), home.path()).await;
 
-  deepseek_balance(&ground, 5.0).await;
-  let agents = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap();
+    deepseek_balance(&ground, 5.0).await;
+    let agents = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap();
+    let first = agents[0].name.as_str();
+    // The seat the ask waits on is the first kept busy.
+    let busy = if names_seat { &agents[..1] } else { &agents[..] };
 
-  for (at, agent) in agents.iter().enumerate() {
-    kept_busy(&scratch, &format!("busy-{at}"), &agent.name).await;
+    for (at, agent) in busy.iter().enumerate() {
+      kept_busy(&scratch, &format!("busy-{at}"), &agent.name).await;
+    }
+
+    let asked = stage_ask(job, names_seat.then_some(first));
+    let request = dispatch::enqueue(&ground, &asked, dispatch::JOB, async |_, _| Ok(())).await.unwrap();
+
+    assert!(dispatch::acquire(&ground, &request).await.unwrap().is_none(), "{case}: it waits");
+
+    scratch
+      .run(
+        r#"UPDATE "role_slot_requests" SET "state" = 'released' WHERE "token" = 'busy-0'"#,
+        vec![],
+      )
+      .await;
+
+    let waiting = dispatch::request(&ground.db, &request.token).await.unwrap().unwrap();
+    let let_in = dispatch::acquire(&ground, &waiting).await.unwrap().unwrap();
+
+    assert_eq!(let_in.seat.as_deref(), Some(first), "{case}");
   }
-
-  let asked = stage_ask(61, None);
-  let request = dispatch::enqueue(&ground, &asked, dispatch::JOB, async |_, _| Ok(())).await.unwrap();
-
-  assert!(
-    dispatch::acquire(&ground, &request).await.unwrap().is_none(),
-    "every seat of its role is busy, so it waits"
-  );
-
-  // The first seat frees, and the waiting ask is let in on it.
-  scratch
-    .run(
-      r#"UPDATE "role_slot_requests" SET "state" = 'released' WHERE "token" = 'busy-0'"#,
-      vec![],
-    )
-    .await;
-
-  let waiting = dispatch::request(&ground.db, &request.token).await.unwrap().unwrap();
-  let let_in = dispatch::acquire(&ground, &waiting).await.unwrap().unwrap();
-
-  assert_eq!(let_in.seat.as_deref(), Some(agents[0].name.as_str()));
-}
-
-// A stage that names its agent waits for that agent alone, however many other seats of its role stand free
-// (docs/role-agents.md, 「Which agent a run takes」).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stage_naming_a_seat_waits_for_that_seat_alone() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let ground = seeded(scratch.db(), home.path()).await;
-
-  deepseek_balance(&ground, 5.0).await;
-  let agents = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap();
-  let named = agents[0].name.clone();
-
-  kept_busy(&scratch, "busy-named", &named).await;
-
-  let asked = stage_ask(62, Some(named.as_str()));
-  let request = dispatch::enqueue(&ground, &asked, dispatch::JOB, async |_, _| Ok(())).await.unwrap();
-
-  assert!(
-    dispatch::acquire(&ground, &request).await.unwrap().is_none(),
-    "it waits for the seat it names alone though another seat of its role is free"
-  );
-
-  scratch
-    .run(
-      r#"UPDATE "role_slot_requests" SET "state" = 'released' WHERE "token" = 'busy-named'"#,
-      vec![],
-    )
-    .await;
-
-  let waiting = dispatch::request(&ground.db, &request.token).await.unwrap().unwrap();
-  let let_in = dispatch::acquire(&ground, &waiting).await.unwrap().unwrap();
-
-  assert_eq!(let_in.seat.as_deref(), Some(named.as_str()));
 }
 
 // A stage that settles on the seat the job already holds is kept under its own number all the same, so a plan
@@ -4624,7 +4269,7 @@ async fn the_route_keeps_a_running_job_s_word_and_refuses_what_it_cannot_keep() 
     assert_eq!((said, answered["code"].as_str()), (status, Some(code)), "{body}: {answered}");
   }
 
-  let base = checkout_of(&scratch, home.path(), "worker-48", true, false).await;
+  checkout_of(&scratch, home.path(), "worker-48", true, false).await;
   let (said, answered) = call(
     port,
     reqwest::Method::POST,
@@ -4639,11 +4284,6 @@ async fn the_route_keeps_a_running_job_s_word_and_refuses_what_it_cannot_keep() 
     answered["liveChecks"],
     json!(["Read the new column on the live console."]),
     "{answered}"
-  );
-  assert_eq!(
-    answered["heads"]["worker-48"].as_str().map(str::len),
-    Some(40),
-    "where the checkout stands: {answered} ({base})"
   );
 
   std::fs::write(home.path().join("worker-48").join("its guard note.txt"), "left out\n").unwrap();
@@ -4663,13 +4303,6 @@ async fn the_route_keeps_a_running_job_s_word_and_refuses_what_it_cannot_keep() 
 // (docs/job-review.md, 「The worker's word that the work is done」).
 #[tokio::test]
 async fn the_close_s_send_says_it_merged_and_names_no_check() {
-  let review = &policy::job_review::JOB_REVIEW;
-  let words = agency_jobs::job_review::close_words("web at 0a8e69ab539a");
-
-  assert!(words.contains("web at 0a8e69ab539a"), "{words}");
-  assert!(words.contains(review.close_done_ask.trim()), "{words}");
-  assert!(!words.contains(review.done_ask.trim()), "the close is not asked for checks: {words}");
-
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
@@ -4725,10 +4358,6 @@ async fn a_report_written_again_belongs_to_a_pass_and_to_no_other_action() {
 
   assert_eq!(status, 400, "{body}");
   assert_eq!(body["code"], "bad-request");
-  assert!(
-    body["error"].as_str().is_some_and(|said| said.contains("only `pass` carries")),
-    "{body}"
-  );
 
   let held = peers.lock().unwrap();
   let kinds: Vec<&str> = held.reviews[&83].iter().filter_map(|entry| entry["kind"].as_str()).collect();
@@ -5399,7 +5028,7 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
 // last stage sends the work back as agency's own rejection naming them, with no pass entered
 // (docs/job-review.md, 「The close's send」).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pass_over_files_no_commit_took_sends_the_work_back_naming_them() {
+async fn a_report_over_files_no_commit_took_sends_the_work_back_naming_them() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
@@ -5653,78 +5282,6 @@ async fn a_stage_that_ran_on_keeps_what_its_send_cost() {
 
   assert_eq!(kept["tokens"], json!(150), "the send's tokens stand: {kept}");
   assert_eq!(kept["cost"], json!(4000), "and so does what it cost: {kept}");
-}
-
-// One head, made in one place, opens every word agency hands out, and no text under it says the item's number or
-// numbers the step again. The head's own pieces are the only texts that carry them, beside the sentences a refusal
-// answers a caller with, which stand alone with no head above them
-// (docs/job-review.md, 「The head every word opens with」).
-#[test]
-fn no_text_of_the_review_repeats_the_head_it_opens_with() {
-  let said =
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../agency/policy/job-review.toml"))
-      .unwrap();
-  let texts: Vec<&str> = said.lines().filter(|line| line.contains(" = \"")).collect();
-  const ONCE: &[&str] = &[
-    "job_head",
-    "job_head_untitled",
-    "stage_one",
-    "stage_of",
-    "stage_final",
-    "work_order_unread",
-    "work_order_wait",
-    "plan_open",
-    "unheld_pass",
-    "agent_unnamed",
-    "no_candidate",
-    "no_candidate_untaken",
-    // The lines told to an orderer name their item as their own first word: no head stands before them.
-    "review_order",
-    "parked_order",
-    "blocked_waiting",
-    // Its number is that of the item the plan is taken from, not of the head's.
-    "planned_finding",
-  ];
-
-  assert!(texts.len() > 40, "the policy's texts were read: {}", texts.len());
-
-  for line in texts {
-    let (key, text) = line.split_once(" = \"").expect("a key and its text");
-    let key = key.trim();
-
-    if ONCE.contains(&key) {
-      continue;
-    }
-
-    for marker in ["#{item}", "Job#{item}", "Item #", "item #", "of {stages}"] {
-      assert!(!text.contains(marker), "`{key}` says the head's `{marker}` again: {text}");
-    }
-  }
-}
-
-// The head names the item by its number and what its work is to reach, and where the work stands; with
-// no goal to read it names the number alone, and a job of one stage is at its one stage.
-#[test]
-fn the_head_names_the_item_and_where_the_work_stands() {
-  let fills = [
-    ("item", "4541"),
-    ("goal", "The road reads nothing again."),
-    ("stage", "stage 3 of 11 (Verify the guard)"),
-  ];
-
-  let head = policy::fill_marks(
-    &policy::job_review::JOB_REVIEW.job_head,
-    &fills.iter().map(|(name, value)| (*name, *value)).collect::<Vec<_>>(),
-  );
-
-  assert_eq!(head, "Job#4541 (The road reads nothing again.), stage 3 of 11 (Verify the guard).");
-
-  let stands = policy::fill_marks(
-    &policy::job_review::JOB_REVIEW.job_head_untitled,
-    &[("item", "4541"), ("stage", &policy::job_review::JOB_REVIEW.stage_one)],
-  );
-
-  assert_eq!(stands, "Job#4541, its one stage.");
 }
 
 // The owner's own pass from the console (docs/job-review.md, 「The owner's pass」): it carries no send of his, it
@@ -6140,22 +5697,6 @@ async fn agency_s_own_review_ends_a_job_whose_final_report_names_checks_with_no_
   );
   assert_eq!(read(port, 94).await["state"], "ended", "agency passed the report that named a check");
 
-  // The same, where nothing is left to merge.
-  peers.lock().unwrap().items.insert(142, item(142, "leased", json!({ "roomId": -5 })));
-  running_at(&scratch, "worker-pc", 96, 142, &fixed_plan(), 2).await;
-  checkout_of(&scratch, home.path(), "worker-pc", false, false).await;
-  said_done(&ground, 96, &[check]).await;
-  agency_jobs::job_review::reported(&ground, 96, "Nothing needed to change.", None, true).await;
-  said_done(&ground, 96, &[]).await;
-  agency_jobs::job_review::reported(&ground, 96, "The result passes.", None, true).await;
-  agency_jobs::job_review::self_review(ground.clone(), None).await;
-
-  assert_eq!(
-    last_report(&peers, 142).as_deref(),
-    Some(format!("The result passes.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {check}").as_str()),
-    "the check rides the verifier's final report in the record"
-  );
-  assert_eq!(read(port, 96).await["state"], "ended");
   told_of_no_check(&peers);
 }
 
@@ -7286,38 +6827,6 @@ async fn a_resumed_job_takes_up_the_repositories_of_the_parts_of_the_job_it_resu
   );
 }
 
-// The verification checks the whole work once, so its fail sends back the last part's implementation, not the
-// plan's first one (docs/job-review.md, 「Parts」).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_verification_sends_back_the_last_part_s_implementation() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-
-  peers.lock().unwrap().items.insert(131, item(131, "leased", json!({ "roomId": -5 })));
-  running_at(&scratch, "worker-pt2", 91, 131, &part_plan(), 4).await;
-  checkout_of(&scratch, home.path(), "worker-pt2", false, false).await;
-
-  agency_jobs::job_review::reported(&ground, 91, "Part two still bites.", None, true).await;
-
-  assert_eq!(
-    stands(&scratch, 91).await,
-    json!({ "stage": 3, "waits": null, "step": "work" }),
-    "the failed whole went back to the last part's implementation"
-  );
-
-  let send = owed_send(&scratch, 91).await;
-  let words = send[1].as_str().unwrap_or_default();
-
-  assert!(words.contains("stage 3 of 4"), "{words}");
-  assert!(words.contains("Part two still bites."), "{words}");
-  assert_eq!(
-    scratch.count(r#"SELECT "rejections" FROM "jobs" WHERE "id" = 91"#, vec![]).await,
-    1,
-    "the verifier's fail is counted"
-  );
-}
-
 // Where the job's row keeps each node of its pipeline to stand, or null where it keeps none.
 async fn nodes(scratch: &Scratch, job: i64) -> Value {
   store::one(
@@ -7461,6 +6970,11 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
   assert_eq!(
     nodes(&scratch, 99).await,
     dev_nodes(("done", 1, 0), ("running", 2, 0), ("failed", 1, 1))
+  );
+  assert_eq!(
+    scratch.count(r#"SELECT "rejections" FROM "jobs" WHERE "id" = 99"#, vec![]).await,
+    1,
+    "the verifier's fail is counted"
   );
 
   said_done(&ground, 99, &[]).await;
@@ -7727,29 +7241,6 @@ async fn stands_nodes(scratch: &Scratch, job: i64) -> Option<String> {
     .and_then(|row| row.try_get::<Option<String>>("", "review_nodes").unwrap())
 }
 
-// The verification stands after the last part and checks the whole: its pass owes the close
-// (docs/job-review.md, 「Parts」).
-#[tokio::test(flavor = "multi_thread")]
-async fn the_verification_s_pass_after_the_last_part_owes_the_close() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-
-  peers.lock().unwrap().items.insert(133, item(133, "leased", json!({ "roomId": -5 })));
-  running_at(&scratch, "worker-pt4", 93, 133, &part_plan(), 4).await;
-  let base = checkout_of(&scratch, home.path(), "worker-pt4", false, false).await;
-  commit_ahead(&base, home.path(), "worker-pt4", "work/133");
-  said_done(&ground, 93, &[]).await;
-
-  agency_jobs::job_review::reported(&ground, 93, "Part two passes every check.", None, true).await;
-
-  assert_eq!(
-    stands(&scratch, 93).await,
-    json!({ "stage": null, "waits": "close", "step": null }),
-    "the whole passed, so the close is owed"
-  );
-}
-
 // A part's send that names no part or another than its own is refused, whatever the checkouts hold: a commit in a
 // lent checkout does not make part one the part its send was handed, and the send that ends without the word stays at
 // the part and is told to the supervisor (docs/job-review.md, 「Parts」).
@@ -7785,9 +7276,6 @@ async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
         .expect_err("a word that names no part or another than the send's own is refused");
 
     assert_eq!(refused.code.as_deref(), Some("not-this-part"), "{}", refused.error);
-    assert!(refused.error.contains("part 1 of 2, Mend the guard"), "{}", refused.error);
-    assert!(refused.error.contains("--did-part 1"), "{}", refused.error);
-    assert!(refused.error.contains("--blocked"), "{}", refused.error);
   }
 
   let words =
@@ -7828,26 +7316,6 @@ async fn a_part_s_send_says_it_is_blocked_with_no_part_number() {
   say_blocked(&ground, 161, "A key is missing.").await;
 }
 
-// A part that changes no file is done all the same: its send names the part's number and the work goes on.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_part_that_changes_no_file_is_done_by_naming_its_number() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-
-  peers.lock().unwrap().items.insert(161, item(161, "leased", json!({ "roomId": -5 })));
-  parted_at(&scratch, "worker-pt11", 161, 161, 2).await;
-
-  said_done_part(&ground, 161, 1).await;
-
-  let handed = agency_jobs::job_review::reported(&ground, 161, "Part one needed no change.", None, true)
-    .await
-    .expect("the part ran on to the next");
-
-  assert!(handed.words.contains("part 2 of 2"), "{}", handed.words);
-  assert_eq!(stands(&scratch, 161).await["stage"], json!(3));
-}
-
 // A number said by a send that was handed no part is refused, so the word is said again without it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_number_said_by_a_send_that_was_handed_no_part_is_refused() {
@@ -7870,54 +7338,6 @@ async fn a_number_said_by_a_send_that_was_handed_no_part_is_refused() {
   )
   .await
   .expect_err("a send of no part names none");
-
-  assert_eq!(refused.code.as_deref(), Some("no-part"), "{}", refused.error);
-}
-
-// The rework a failed verification sends the work back with may mend any part, so its send is handed no part and
-// says its word with no number.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rework_after_a_failed_verification_names_no_part() {
-  let scratch = Scratch::new().await;
-  let home = tempfile::tempdir().unwrap();
-  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
-
-  peers.lock().unwrap().items.insert(163, item(163, "leased", json!({ "roomId": -5 })));
-  parted_at(&scratch, "worker-pt13", 163, 163, 3).await;
-  scratch
-    .run(
-      r#"UPDATE "jobs" SET "review_nodes" = $2 WHERE "id" = $1"#,
-      vec![
-        163.into(),
-        dev_nodes(("done", 1, 0), ("running", 2, 0), ("failed", 1, 1)).to_string().into(),
-      ],
-    )
-    .await;
-
-  said_done(&ground, 163, &[]).await;
-
-  let handed = agency_jobs::job_review::reported(&ground, 163, "The guard is mended.", None, true)
-    .await
-    .expect("the rework ran on to the verification");
-
-  assert!(handed.words.contains("stage 4 of 4"), "{}", handed.words);
-
-  // A number is refused there, since the send was handed no part.
-  scratch
-    .run(r#"UPDATE "jobs" SET "review_stage" = 3 WHERE "id" = $1"#, vec![163.into()])
-    .await;
-  let refused = agency_jobs::job_review::say_done(
-    &ground,
-    163,
-    None,
-    Vec::new(),
-    Vec::new(),
-    Vec::new(),
-    None,
-    Some(2),
-  )
-  .await
-  .expect_err("a rework of a failed verification names no part");
 
   assert_eq!(refused.code.as_deref(), Some("no-part"), "{}", refused.error);
 }

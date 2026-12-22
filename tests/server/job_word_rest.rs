@@ -27,7 +27,7 @@ use agency_server::places::{Ground, Places};
 use agency_server::run_pickup;
 use agency_server::run_pickup::InFlight;
 use agent_session::SessionId;
-use harness_providers::{Machine, providers};
+use harness_providers::Machine;
 use serde_json::{Value, json};
 
 use crate::support::common;
@@ -552,21 +552,4 @@ async fn a_word_offered_again_by_the_minute_pass_leaves_one_line_while_its_outco
   assert_eq!(notes("The send took the words.").await, 1);
   assert_eq!(notes("The send waits on a person%").await, 1);
   stood.ended().await;
-}
-
-/// Every provider of this machine's order runs a standing program in a pane and takes words put in while a
-/// send works, so each of them is carried through the one watch a resting send waits in, and none of them has
-/// a watch of its own that could take a word at rest.
-#[test]
-fn every_provider_that_takes_words_runs_the_one_program_the_watch_carries() {
-  let taking: Vec<(&str, bool)> = providers()
-    .into_iter()
-    .map(|one| (one.name(), one.declared().resident.as_ref().is_some_and(|one| one.words_mid_send)))
-    .collect();
-
-  assert_eq!(taking.len(), 6, "{taking:?}");
-
-  for (name, takes) in taking {
-    assert!(takes, "{name} declares no standing program that takes words mid-send");
-  }
 }

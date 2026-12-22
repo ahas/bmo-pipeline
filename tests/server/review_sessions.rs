@@ -367,11 +367,11 @@ async fn a_word_said_in_a_review_step_stands_through_the_send_s_end() {
   );
 }
 
-// Words said into a job are told by the end of the send they came in, and an answer after it carries none of them:
-// each send's own end reads which words its reports already told (docs/agent-control.md, 「Words for a running
+// Words said into a job stand in its report, and the record of what was told names that it heard them without
+// holding them (docs/agent-control.md, 「Words for a running
 // job」).
 #[tokio::test(flavor = "multi_thread")]
-async fn words_said_into_a_job_are_told_by_one_send_s_end_alone() {
+async fn words_said_into_a_job_stand_in_its_report_and_not_in_its_told_record() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   crate::support::grounds::standalone(&home.path().join("data"));

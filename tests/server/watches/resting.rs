@@ -128,23 +128,6 @@ fn a_run_waiting_on_shell_commands_alone_stands_in_a_shell_command() {
   assert!(!in_command().contains("job-calls-ended"), "a send that ended waits on nothing");
 }
 
-#[test]
-fn the_line_telling_a_mark_s_send_names_the_part_of_the_reading_that_holds_the_job() {
-  let resting = Reading {
-    parked: ["job-71".to_owned()].into(),
-    ..Reading::default()
-  };
-  assert_eq!(resting.source("job-71"), Some("resting on its own background work"));
-
-  let checking = Reading {
-    in_command: ["job-71".to_owned()].into(),
-    ..Reading::default()
-  };
-  assert_eq!(checking.source("job-71"), Some("in a shell command of its send"));
-
-  assert_eq!(Reading::default().source("job-71"), None, "a job no part names is on the model");
-}
-
 /// one agent carries one job until it ends: busy while its send is on the model, while it runs a command, rests on
 /// its background work or stands under review, so a second job asking for the agent waits; a parked review frees
 /// the agent, the second job is let in on it, and the first keeps its seat

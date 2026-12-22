@@ -888,7 +888,7 @@ async fn a_record_written_under_the_old_name_is_flushed_and_told_under_the_decla
 }
 
 #[tokio::test]
-async fn a_commit_waiting_again_is_not_raised_for_an_item_whose_room_is_bound_to_its_scope() {
+async fn a_stale_commit_s_raised_line_leaves_out_an_item_whose_room_is_bound_to_its_scope() {
   let scratch = Scratch::new().await;
   let db = scratch.db();
   let (peers, vars) = stand().await;

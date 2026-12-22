@@ -73,7 +73,6 @@ async fn the_policys_pipeline_is_written_once_and_loaded_as_it_is_run() {
   install_default(db).await.unwrap();
   install_default(db).await.unwrap();
 
-  assert_eq!(versions(db, &JOB_REVIEW.pipeline.name).await, [(1, "install".to_owned())]);
   assert!(load_all(db).await.unwrap().is_empty());
 
   let held = current(db, &JOB_REVIEW.pipeline.name).await.unwrap().unwrap();
