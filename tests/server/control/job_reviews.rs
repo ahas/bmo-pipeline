@@ -5704,6 +5704,8 @@ fn no_text_of_the_review_repeats_the_head_it_opens_with() {
     "review_order",
     "parked_order",
     "blocked_waiting",
+    // Its number is that of the item the plan is taken from, not of the head's.
+    "planned_finding",
   ];
 
   assert!(texts.len() > 40, "the policy's texts were read: {}", texts.len());

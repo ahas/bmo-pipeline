@@ -187,7 +187,7 @@ async fn a_launched_job_s_lease_holds_fixed_the_labels_and_fields_its_launch_rea
 
   let frozen = &asked[0].2["frozen"];
 
-  let mut labels: Vec<String> = ["agent", "role", "model", "repositories"]
+  let mut labels: Vec<String> = ["agent", "role", "model", "repositories", "plan-from"]
     .iter()
     .map(|label| (*label).to_owned())
     .collect();
