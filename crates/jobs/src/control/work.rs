@@ -990,7 +990,7 @@ pub const PIPELINE_LABEL: &str = "pipeline";
 
 /// The line a new job runs: the pipeline the item's `pipeline` label names, else the default one, at its latest
 /// version. Refused 409 `no-pipeline` where it is removed or was never written, and never replaced by another.
-async fn launched_pipeline(
+pub(super) async fn launched_pipeline(
   db: &sea_orm::DatabaseConnection,
   item: &Value,
 ) -> Result<Arc<Pipeline>, Refused> {
@@ -1021,11 +1021,12 @@ async fn launched_pipeline(
 }
 
 /// The stage and the plan of a launch whose item takes another's investigation; none for an item naming none. A
-/// plan that cannot be made refuses the launch, 409 `no-plan`.
-async fn given_plan_of(
+/// plan that cannot be made is refused `no-plan` with `status`.
+pub(super) async fn given_plan_of(
   ground: &Ground,
   item: &Value,
   pipeline: &Pipeline,
+  status: StatusCode,
 ) -> Result<Option<(i64, String)>, Refused> {
   let Some(from) = crate::given_plan::pointed(item) else {
     return Ok(None);
@@ -1034,7 +1035,7 @@ async fn given_plan_of(
   let plan = crate::given_plan::plan(&ground.db, service.as_ref(), item, from, pipeline)
     .await
     .map_err(|why| match why {
-      Unplanned::NoPlan(why) => Refused::new(StatusCode::CONFLICT, why).with_code("no-plan"),
+      Unplanned::NoPlan(why) => Refused::new(status, why).with_code("no-plan"),
       Unplanned::Unread(why) => {
         Refused::new(StatusCode::BAD_GATEWAY, format!("item #{from} could not be read: {why}"))
           .with_code("upstream-failed")
@@ -1124,7 +1125,7 @@ impl Route for CreateJob {
     // The plan the item takes from another's investigation, read from the job service's own item, which the
     // queue's copy does not carry whole; a launch it cannot be made for is refused before anything is written.
     let given = match held_by_service.as_ref().filter(|_| resumed.is_none()) {
-      Some(held) => given_plan_of(call.ground(), held, &pipeline).await?,
+      Some(held) => given_plan_of(call.ground(), held, &pipeline, StatusCode::CONFLICT).await?,
       None => None,
     };
     // Where the job starts: the stage it resumes, or the one its given plan starts it at, of a plan so long.

@@ -491,7 +491,14 @@ async fn job_service() -> (String, Arc<Mutex<Vec<Raised>>>) {
   let address = format!("http://{}", listener.local_addr().unwrap());
   let raised: Arc<Mutex<Vec<Raised>>> = Arc::default();
   let heard = raised.clone();
-  let app = Router::new().route(
+  // Item 52 stands, of the filing supervisor's account; no other does.
+  let held = get(|Route(id): Route<i64>| async move {
+    match id {
+      52 => (StatusCode::OK, axum::Json(json!({ "id": 52, "labels": { "account": "7" } }))),
+      _ => (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "no such item" }))),
+    }
+  });
+  let app = Router::new().route("/items/{id}", held).route(
     "/items",
     axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(item): axum::Json<Value>| {
       let heard = heard.clone();
@@ -516,6 +523,60 @@ async fn job_service() -> (String, Arc<Mutex<Vec<Raised>>>) {
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
   (address, raised)
+}
+
+// An item naming another's investigation as its plan is raised only where that plan can be made, its label as it
+// was written (docs/api.md, 「assignments and jobs」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filing_whose_given_plan_cannot_be_made_raises_nothing() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (jobs, raised) = job_service().await;
+  let vars = BTreeMap::from([
+    ("BMO_JOB_URL".to_owned(), jobs),
+    ("BMO_JOB_TOKEN".to_owned(), "job-token".to_owned()),
+  ]);
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let _relations = Stub::on(scratch.db(), &home.path().join("data")).await;
+
+  rows(&scratch, home.path()).await;
+
+  let port = front(ground.clone()).await;
+  let file = async |from: &str| {
+    send(
+      port,
+      reqwest::Method::POST,
+      "/item-filings",
+      None,
+      None,
+      json!({ "agentName": "sup-seven", "title": "t", "goal": "g", "queueName": "todo",
+              "repository": "repo-seven", "labels": { "plan-from": from } }),
+    )
+    .await
+  };
+
+  for (from, why) in [("soon", "no item number"), ("51", "does not exist"), ("52", "no finished")] {
+    let (status, answer) = file(from).await;
+
+    assert_eq!((status, &answer["code"]), (422, &json!("no-plan")), "{from}: {answer}");
+    assert!(answer["error"].as_str().unwrap().contains(why), "{from}: {answer}");
+  }
+
+  assert!(raised.lock().unwrap().is_empty());
+
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "review_finding")
+         VALUES (4, 52, 0, 'sup-seven', 4, 'repo-seven', 'ended', 0, 'work', 'The guard reads the old field.')"#,
+      vec![],
+    )
+    .await;
+
+  let (status, answer) = file("#52").await;
+
+  assert_eq!(status, 201, "{answer}");
+  assert_eq!(raised.lock().unwrap()[0].item["labels"]["plan-from"], "#52");
 }
 
 #[tokio::test(flavor = "multi_thread")]

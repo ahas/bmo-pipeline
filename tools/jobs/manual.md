@@ -16,12 +16,14 @@ Files an item in the job service. It is raised as the account owner's own word a
   carries them as his words read, not as you would have written them. A person the goal or the background names is
   named by their part in the work, such as the person who asked or the supervisor, never by a name only the room
   knows, and words quoted from them stand under that part: the job that reads them knows no one by name.
+  An item labelled `plan-from` runs no investigation of its own: it starts at the implementation.
 - `background`: what stands around the work — the situation, the constraint, the passage of the room's talk that a
   reader needs and the goal cannot hold. Leave it out where there is nothing to add.
 - `found`: what you found of the work before filing it, as far as you looked — a fault's cause, the place it stands
   (file and line where you saw it), what you checked it against, a choice you already made. The investigation
   starts from it instead of finding it again, so write what you saw, not guesses. Leave it out where you looked
-  into nothing.
+  into nothing. With `plan-from`, it says which part of that report is this item's work, and where it differs from
+  the report it stands.
 - `conversation`: the words the item was asked in, left out in almost every filing: agency writes the messages named
   in `answering`, each with who said it and when, as they were said. Name pieces only for words that stand in no
   message of those, such as a document's own terms or a word handed to you outside the room.
@@ -40,6 +42,11 @@ Files an item in the job service. It is raised as the account owner's own word a
   `policy/job-review.toml` (`investigation`, `implementation`, `verification`). The plan's stages run as the scout,
   the coder and the verifier; a stage's own label stands over its role, and the `role` label is checked but no
   longer chooses a stage's role.
+  Where another item's finished investigation already settled this work's cause, the places to change and the
+  tests, name it with `plan-from=<that item's number>`: its report is this item's plan, the job starts at the
+  implementation, whose seat `agent` and `model` then name, and the verification is as ever. Where any of it is
+  still unsettled, leave the label off. An item already filed takes the label as well, set before it starts. An
+  item one of whose commits has already been closed is investigated whatever the label says.
 - `priority`, `assigneeName` (the worker, the repository's name where `repository` names one), `requesterName`.
 
 ```
@@ -157,6 +164,7 @@ why.
 | `this session is held by no supervisor` | Call from a supervisor's session; nothing was filed, stopped or reviewed. |
 | `Your run holds the messages ...` | Name the messages this call answers, each one of those the sentence lists, in `answering`, and call again. |
 | `bad-request` | Fix the argument the sentence names and call again. |
+| `no-plan` | The item `plan-from` names gives no plan, for the reason the sentence says: file again once its investigation has finished, name the right item, or leave the label off so this one is investigated. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |
 | `foreign-repository` | The repository belongs to another account or unit, and your work may not run in it; tell the asker so. |
 | `too-many-checkouts` | Name fewer repositories in `repositories`, or split the work into items tied by a `series=<name>` label. |

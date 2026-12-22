@@ -23,6 +23,10 @@ use agency_server::peers::named::token;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::{ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE};
 use agency_server::queue::room_queue::{RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
+use agency_server::repositories::named_by;
+
+use crate::control::work::{given_plan_of, launched_pipeline};
+use crate::given_plan::PLAN_LABEL;
 
 /// The label naming the account whose supervisor filed the item, agency's alone.
 pub const ACCOUNT: &str = "account";
@@ -360,8 +364,18 @@ impl Route for FileItem {
       return Err(Refused::failed("no job service is named").with_code("upstream-failed"));
     };
 
-    // The plan and its mark are read before anything is filed, so an item is never raised onto a plan it would
-    // have to be mended off (docs/job-review.md, 「A stage that works on the live system」).
+    // An item asking for another's investigation as its plan is filed only where that plan can be made, so none is
+    // raised onto a launch that would be refused.
+    if let Some(said) = named_by(&item["labels"], PLAN_LABEL) {
+      let pipeline = launched_pipeline(&call.ground().db, &item).await?;
+      let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+
+      if given_plan_of(call.ground(), &item, &pipeline, unprocessable).await?.is_none() {
+        let why = format!("{PLAN_LABEL} names {said}, which is no item number");
+
+        return Err(Refused::new(unprocessable, why).with_code("no-plan"));
+      }
+    }
 
     let request = agency_server::transport_road::client(&url).post(format!("{url}/items"));
     // The item is raised as the account owner's own word, so it opens at once.
