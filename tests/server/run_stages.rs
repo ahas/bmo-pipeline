@@ -100,7 +100,7 @@ async fn worked(scratch: &Scratch, job: i64) -> Value {
 
 // A stage that ran on hands the next one over in the same writing, and the row stands at that stage before
 // its send goes out: the handed-over send's run keeps the next stage, not the one that ran on. The standing is
-// what the run-on's one writing leaves (crates/jobs/src/job_review.rs, `ran_out`), and this is what a send
+// what the run-on's one writing leaves (crates/jobs/src/job_review/run_on.rs, `ran_out`), and this is what a send
 // opening from it works; the running-on itself is told in `control::job_reviews`.
 #[tokio::test]
 async fn a_stage_that_ran_on_leaves_the_next_send_to_work_the_stage_it_handed_over() {
