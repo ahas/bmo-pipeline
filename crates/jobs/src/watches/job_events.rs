@@ -325,187 +325,259 @@ async fn told(
   match event["kind"].as_str().unwrap_or_default() {
     // An item's title is asked of the gate as the item is raised, so a worker reads it in its own language
     // (docs/worker-language.md, 「What agency translates on the way in」).
-    "item.created" => {
-      title_asked(gate, data);
-
-      if data["state"] == "open" {
-        moved_told(db, vars, service, data, "raised").await?;
-      }
-    }
-    "item.changed" => {
-      // A change that left the item's state where it was may be a new title; one kept already asks nothing more
-      // of the translator.
-      if data["previousState"].is_null() {
-        title_asked(gate, data);
-      }
-
-      deploy_told(db, vars, service, data).await?;
-
-      if let Some(was) = data["previousState"].as_str() {
-        moved_told(db, vars, service, data, was).await?;
-      }
-
-      let moved_to_done =
-        data["state"] == "done" && data["previousState"].as_str().is_some_and(|was| was != "done");
-
-      if !moved_to_done {
-        return Ok(());
-      }
-
-      let by = data["changedBy"].as_str().unwrap_or("the shared token");
-      let orderer = service.orderer_of(data).await?;
-
-      let own = by_orderer(db, by, &orderer).await;
-      let items: Vec<i64> = data["id"].as_i64().into_iter().collect();
-      let (notice, after_work) = after_work::attached(
-        &*front.ground().peers.brain,
-        orderer.ordered_by.as_deref(),
-        &items,
-        job_notices::closed(data, by, &orderer),
-      )
-      .await;
-
-      // Its own close is told only for what it keeps to do after it.
-      if own && !after_work {
-        return Ok(());
-      }
-
-      // A close by somebody else with nothing kept to do after it rides with the next round; one of its own with
-      // something kept does too where a job worked the item, since the orderer knows it went on, and wakes the
-      // orderer where none did.
-      let item = data["id"].as_i64().unwrap_or_default();
-      let rides = if after_work {
-        own && crate::job_rows::holds_item(db, item, 0).await.map_err(|why| why.detail)?
-      } else {
-        true
-      };
-      let notice = Notice::instruction(notice, Keep::Once);
-      let notice = if rides { notice.riding() } else { notice };
-
-      outbox::owe(db, vars, notice).await?;
-      println!("queue: item #{} closed by {by}, owed to its orderer", data["id"]);
-    }
+    "item.created" => item_created(db, vars, gate, service, data).await?,
+    "item.changed" => item_changed(db, vars, gate, front, service, data).await?,
     // The moment a held item's hold waited for has come, or can no longer come, for every moment it names: the job
     // service tells it as the item waited on changes, so its orderer hears it then and no pass looks for it.
-    "item.wait-ended" => {
-      let Some(id) = data["id"].as_i64() else { return Ok(()) };
-
-      if data["state"] != "held" || crate::watches::queue_idle::notices_off(data) {
-        return Ok(());
-      }
-
-      let orderer = service.orderer_of(data).await?;
-
-      outbox::owe(db, vars, Notice::instruction(job_notices::wait_ended(data, &orderer), Keep::Once))
-        .await?;
-      println!("queue: held item #{id} waits on nothing more, owed to its orderer");
-    }
+    "item.wait-ended" => item_wait_ended(db, vars, service, data).await?,
     // A note on the item of a job that runs is the job's, kept for it and handed to its send
     // (docs/agent-control.md, 「Words for a running job」); a note on any other item tells nobody.
-    "note.created" => {
-      if let Some(note) = crate::job_words::Note::of(data) {
-        crate::job_words::note_added(db, gate, vars, note).await?;
-      }
-    }
-    "question.created" => {
-      let Some(id) = data["id"].as_i64() else { return Ok(()) };
-
-      // An asker that tells of its question itself has already put it, or closed it unsent.
-      if data["toldByAsker"].as_bool().unwrap_or(false) {
-        return Ok(());
-      }
-
-      let orderer = question_orderer(service, vars, data).await?;
-
-      outbox::owe(db, vars, Notice::instruction(job_notices::question(data, &orderer), Keep::Kept)).await?;
-      println!("queue: question #{id} owed to its orderer");
-    }
-    "question.due" => {
-      let Some(question) = data["id"].as_i64() else { return Ok(()) };
-
-      // An ask the supervisor has let stand is put to the same supervisor again, in the notice already there, and
-      // nothing else is asked on that seat until it is answered (docs/agent-control.md, 「A free seat asks
-      // for the top item of its place」).
-      if crate::queue::take::retold_now(db, vars, service, question).await? {
-        return Ok(());
-      }
-
-      let orderer = question_orderer(service, vars, data).await?;
-
-      // A blocked job's question waits quietly: only the supervisor answers it, and it is told of on its own span.
-      if data["supervisorOnly"].as_bool() == Some(true)
-        && crate::job_review::blocked_due(db, vars, question, &orderer).await?
-      {
-        return Ok(());
-      }
-
-      crate::job_review::question_due(db, vars, question).await?;
-      outbox::owe(db, vars, Notice::instruction(job_notices::question_due(data, &orderer), Keep::Once))
-        .await?;
-      println!("queue: question #{question} past its due time, owed to its orderer");
-    }
-    "reply.created" => {
-      let settles = data["settles"].as_bool().unwrap_or(false);
-      let Some(question) = data["questionId"].as_i64().filter(|_| settles) else {
-        return Ok(());
-      };
-
-      // A question settled on its recommendation went unanswered: its item and its orderer are read before
-      // anything moves, so a read that fails leaves the event whole for the next pass, and the orderer's notice is
-      // owed last, so taking the event again never tells it twice.
-      let settled = if data["source"] == "recommendation" {
-        let asked = service.question(question).await?;
-        let orderer = match &asked {
-          Some(asked) => question_orderer(service, vars, asked).await?,
-          None => Orderer::default(),
-        };
-
-        Some(orderer)
-      } else {
-        None
-      };
-
-      // An ask of the ordered take is answered on this pass: `start` launches the item on the seat that asked, so
-      // the queue's order moves with the event of the answer, which this pass reads every `check_seconds` and not
-      // on a clock of its own (docs/agent-control.md, 「A free seat asks for the top item of its place」).
-      if let Err(why) = crate::queue::take::answered(
-        db,
-        vars,
-        front,
-        service,
-        question,
-        data["choice"].as_str().unwrap_or_default(),
-        data["text"].as_str(),
-      )
-      .await
-      {
-        eprintln!("queue: the answer to question #{question} was not carried out: {why}");
-
-        // The item the answer was for says so on its row: an answer that could not be carried out is never only a
-        // line in a log (docs/agent-control.md, 「A take that cannot work an item says so」).
-        if let Err(kept) = crate::queue::take::answer_failed(db, question, &why).await {
-          eprintln!("queue: what the answer could not do was not kept: {kept}");
-        }
-      }
-
-      let ground = front.ground().clone();
-      let sessions = crate::sessions::of_front(front);
-
-      if !crate::job_review::answered_blocked(ground, sessions, data).await {
-        crate::job_review::ruled(db, vars, data).await;
-      }
-
-      outbox::let_go(db, vars, &format!("{QUESTION_OWED}{question}")).await?;
-      println!("queue: question #{question} answered, its instruction let go");
-
-      if let Some(orderer) = settled {
-        let notice = job_notices::question_settled(data, &orderer);
-
-        outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
-        println!("queue: question #{question} settled on its recommendation, owed to its orderer");
-      }
-    }
+    "note.created" => note_created(db, vars, gate, data).await?,
+    "question.created" => question_created(db, vars, service, data).await?,
+    "question.due" => question_due(db, vars, service, data).await?,
+    "reply.created" => reply_created(db, vars, front, service, data).await?,
     _ => {}
+  }
+
+  Ok(())
+}
+
+// An `item.created` event.
+async fn item_created(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  gate: &Arc<dyn Gate>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  title_asked(gate, data);
+
+  if data["state"] == "open" {
+    moved_told(db, vars, service, data, "raised").await?;
+  }
+
+  Ok(())
+}
+
+// An `item.changed` event.
+async fn item_changed(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  gate: &Arc<dyn Gate>,
+  front: &Arc<agency_server::control::Front>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  // A change that left the item's state where it was may be a new title; one kept already asks nothing more
+  // of the translator.
+  if data["previousState"].is_null() {
+    title_asked(gate, data);
+  }
+
+  deploy_told(db, vars, service, data).await?;
+
+  if let Some(was) = data["previousState"].as_str() {
+    moved_told(db, vars, service, data, was).await?;
+  }
+
+  let moved_to_done =
+    data["state"] == "done" && data["previousState"].as_str().is_some_and(|was| was != "done");
+
+  if !moved_to_done {
+    return Ok(());
+  }
+
+  let by = data["changedBy"].as_str().unwrap_or("the shared token");
+  let orderer = service.orderer_of(data).await?;
+
+  let own = by_orderer(db, by, &orderer).await;
+  let items: Vec<i64> = data["id"].as_i64().into_iter().collect();
+  let (notice, after_work) = after_work::attached(
+    &*front.ground().peers.brain,
+    orderer.ordered_by.as_deref(),
+    &items,
+    job_notices::closed(data, by, &orderer),
+  )
+  .await;
+
+  // Its own close is told only for what it keeps to do after it.
+  if own && !after_work {
+    return Ok(());
+  }
+
+  // A close by somebody else with nothing kept to do after it rides with the next round; one of its own with
+  // something kept does too where a job worked the item, since the orderer knows it went on, and wakes the
+  // orderer where none did.
+  let item = data["id"].as_i64().unwrap_or_default();
+  let rides = if after_work {
+    own && crate::job_rows::holds_item(db, item, 0).await.map_err(|why| why.detail)?
+  } else {
+    true
+  };
+  let notice = Notice::instruction(notice, Keep::Once);
+  let notice = if rides { notice.riding() } else { notice };
+
+  outbox::owe(db, vars, notice).await?;
+  println!("queue: item #{} closed by {by}, owed to its orderer", data["id"]);
+
+  Ok(())
+}
+
+// An `item.wait-ended` event.
+async fn item_wait_ended(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  let Some(id) = data["id"].as_i64() else { return Ok(()) };
+
+  if data["state"] != "held" || crate::watches::queue_idle::notices_off(data) {
+    return Ok(());
+  }
+
+  let orderer = service.orderer_of(data).await?;
+
+  outbox::owe(db, vars, Notice::instruction(job_notices::wait_ended(data, &orderer), Keep::Once)).await?;
+  println!("queue: held item #{id} waits on nothing more, owed to its orderer");
+
+  Ok(())
+}
+
+// An `note.created` event.
+async fn note_created(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  gate: &Arc<dyn Gate>,
+  data: &Value,
+) -> Result<(), String> {
+  if let Some(note) = crate::job_words::Note::of(data) {
+    crate::job_words::note_added(db, gate, vars, note).await?;
+  }
+
+  Ok(())
+}
+
+// An `question.created` event.
+async fn question_created(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  let Some(id) = data["id"].as_i64() else { return Ok(()) };
+
+  // An asker that tells of its question itself has already put it, or closed it unsent.
+  if data["toldByAsker"].as_bool().unwrap_or(false) {
+    return Ok(());
+  }
+
+  let orderer = question_orderer(service, vars, data).await?;
+
+  outbox::owe(db, vars, Notice::instruction(job_notices::question(data, &orderer), Keep::Kept)).await?;
+  println!("queue: question #{id} owed to its orderer");
+
+  Ok(())
+}
+
+// An `question.due` event.
+async fn question_due(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  let Some(question) = data["id"].as_i64() else { return Ok(()) };
+
+  // An ask the supervisor has let stand is put to the same supervisor again, in the notice already there, and
+  // nothing else is asked on that seat until it is answered (docs/agent-control.md, 「A free seat asks
+  // for the top item of its place」).
+  if crate::queue::take::retold_now(db, vars, service, question).await? {
+    return Ok(());
+  }
+
+  let orderer = question_orderer(service, vars, data).await?;
+
+  // A blocked job's question waits quietly: only the supervisor answers it, and it is told of on its own span.
+  if data["supervisorOnly"].as_bool() == Some(true)
+    && crate::job_review::blocked_due(db, vars, question, &orderer).await?
+  {
+    return Ok(());
+  }
+
+  crate::job_review::question_due(db, vars, question).await?;
+  outbox::owe(db, vars, Notice::instruction(job_notices::question_due(data, &orderer), Keep::Once)).await?;
+  println!("queue: question #{question} past its due time, owed to its orderer");
+
+  Ok(())
+}
+
+// An `reply.created` event.
+async fn reply_created(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  front: &Arc<agency_server::control::Front>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  let settles = data["settles"].as_bool().unwrap_or(false);
+  let Some(question) = data["questionId"].as_i64().filter(|_| settles) else {
+    return Ok(());
+  };
+
+  // A question settled on its recommendation went unanswered: its item and its orderer are read before
+  // anything moves, so a read that fails leaves the event whole for the next pass, and the orderer's notice is
+  // owed last, so taking the event again never tells it twice.
+  let settled = if data["source"] == "recommendation" {
+    let asked = service.question(question).await?;
+    let orderer = match &asked {
+      Some(asked) => question_orderer(service, vars, asked).await?,
+      None => Orderer::default(),
+    };
+
+    Some(orderer)
+  } else {
+    None
+  };
+
+  // An ask of the ordered take is answered on this pass: `start` launches the item on the seat that asked, so
+  // the queue's order moves with the event of the answer, which this pass reads every `check_seconds` and not
+  // on a clock of its own (docs/agent-control.md, 「A free seat asks for the top item of its place」).
+  if let Err(why) = crate::queue::take::answered(
+    db,
+    vars,
+    front,
+    service,
+    question,
+    data["choice"].as_str().unwrap_or_default(),
+    data["text"].as_str(),
+  )
+  .await
+  {
+    eprintln!("queue: the answer to question #{question} was not carried out: {why}");
+
+    // The item the answer was for says so on its row: an answer that could not be carried out is never only a
+    // line in a log (docs/agent-control.md, 「A take that cannot work an item says so」).
+    if let Err(kept) = crate::queue::take::answer_failed(db, question, &why).await {
+      eprintln!("queue: what the answer could not do was not kept: {kept}");
+    }
+  }
+
+  let ground = front.ground().clone();
+  let sessions = crate::sessions::of_front(front);
+
+  if !crate::job_review::answered_blocked(ground, sessions, data).await {
+    crate::job_review::ruled(db, vars, data).await;
+  }
+
+  outbox::let_go(db, vars, &format!("{QUESTION_OWED}{question}")).await?;
+  println!("queue: question #{question} answered, its instruction let go");
+
+  if let Some(orderer) = settled {
+    let notice = job_notices::question_settled(data, &orderer);
+
+    outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
+    println!("queue: question #{question} settled on its recommendation, owed to its orderer");
   }
 
   Ok(())

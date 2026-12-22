@@ -122,6 +122,299 @@ pub mod outcome {
   pub const SEATED: &str = "seated";
 }
 
+// What one look of the take works with.
+struct Looking<'a> {
+  db: &'a DatabaseConnection,
+  vars: &'a BTreeMap<String, String>,
+  front: &'a Arc<Front>,
+  service: &'a JobService,
+  asker: &'a JobService,
+  standing: &'a Standing,
+  now: i64,
+}
+
+// What tending a standing item ask came to: nothing more for this look, its kept answer due, or the ask taken back.
+enum Tended {
+  Left,
+  Kept,
+  Withdrawn,
+}
+
+// The answer an open ask was found settled on carried out, a failure kept on the item's row.
+async fn answer_carried(looking: &Looking<'_>, question: i64, choice: &str, said: Option<&str>) {
+  let &Looking {
+    db,
+    vars,
+    front,
+    service,
+    ..
+  } = looking;
+
+  if let Err(why) = answered(db, vars, front, service, question, choice, said).await {
+    eprintln!("queue: the answer to question #{question} was not carried out: {why}");
+
+    if let Err(kept) = answer_failed(db, question, &why).await {
+      eprintln!("queue: what the answer could not do was not kept: {kept}");
+    }
+  }
+}
+
+// A standing ask about a stage: taken back where the seat can no longer take the wait, else its answer read or the
+// question told again.
+async fn stage_ask_tended(
+  looking: &Looking<'_>,
+  ask: &Ask,
+  wait: &StageWait,
+  seat: Option<&RoleAgent>,
+  failed: &mut BTreeMap<i64, Failure>,
+) {
+  let &Looking {
+    db,
+    vars,
+    service,
+    standing,
+    now,
+    ..
+  } = looking;
+
+  if !seat.is_some_and(|seat| serves_stage(seat, wait)) || standing.peak.contains_key(&ask.agent) {
+    let said = "the seat serves the stage's place, role or road no longer, or rests for peak hours";
+
+    match withdraw(db, vars, service, ask, said).await {
+      Ok(()) => {
+        if let Err(why) = stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await {
+          eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
+        }
+      }
+      Err(why) => {
+        eprintln!("queue: the {} stage ask of job {} was not taken back: {why}", wait.key, wait.job);
+        failed.insert(
+          wait.item,
+          Failure::of(Step::Withdraw, format!("its stage ask would not be taken back: {why}")),
+        );
+      }
+    }
+
+    return;
+  }
+
+  if ask.state == "open" {
+    match looking.asker.settled_answer(ask.question).await {
+      Ok(Some((choice, said))) => {
+        answer_carried(looking, ask.question, &choice, said.as_deref()).await;
+      }
+      answer => {
+        if let Err(why) = answer {
+          eprintln!(
+            "queue: the {} stage wait of job {} was not read for its answer: {why}",
+            wait.key, wait.job
+          );
+        }
+
+        if now - ask.told_at >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000)
+          && let Err(why) = tell_stage(db, vars, service, ask, seat, wait).await
+        {
+          eprintln!(
+            "queue: the {} stage wait of job {} was not asked about again: {why}",
+            wait.key, wait.job
+          );
+          failed.insert(
+            wait.item,
+            Failure::of(Step::Ask, format!("its stage ask would not be told again: {why}")),
+          );
+        }
+      }
+    }
+  }
+}
+
+// A standing ask about an item: held, kept, answered or told again while it still stands, else taken back.
+async fn item_ask_tended(
+  looking: &Looking<'_>,
+  ask: &Ask,
+  item: Option<&Open>,
+  seat: Option<&RoleAgent>,
+  failed: &mut BTreeMap<i64, Failure>,
+) -> Tended {
+  let &Looking {
+    db,
+    vars,
+    service,
+    standing,
+    now,
+    ..
+  } = looking;
+
+  let moved = item.is_none_or(|item| item.queue != ask.place);
+  let gone = seat.is_none_or(|seat| item.is_some_and(|item| !serves(seat, item)));
+  // A kept answer holds only while the item stands as it did when the answer was given and the seat still
+  // waits to carry it: an item changed or put on hold, or a seat resting or switched off, is asked about again.
+  let lapsed = ask.state == PENDING
+    && (item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default())
+      || seat.is_some_and(|seat| seat.rest || !seat.enabled));
+
+  // A seat whose peak hours began takes nothing, so what it asked and what was answered is taken back.
+  let peaking = standing.peak.contains_key(&ask.agent);
+
+  if !moved && !gone && !lapsed && !peaking {
+    if ask.state == PENDING {
+      return Tended::Kept;
+    } else if ask.state == "open" {
+      // The take reads the answer of its own open ask, and does not wait for the event of the reply to reach the
+      // queue's minute pass: an answered item is taken up, or set to wait, within one look. Where the reply's own
+      // event reaches the answer first, this reading finds the ask already taken and does nothing (the event
+      // watch carries it too), and where both reach it in the same moment the writing of the answer decides
+      // which one carries it out (docs/agent-control.md, 「An answered ask is carried out by the shorter road」).
+      match looking.asker.settled_answer(ask.question).await {
+        Ok(Some((choice, said))) => {
+          answer_carried(looking, ask.question, &choice, said.as_deref()).await;
+        }
+        // No answer stands on it yet: it is told again on its own span, as it was before this reading.
+        answer => {
+          if let Err(why) = answer {
+            eprintln!("queue: item #{}'s ask was not read for its answer: {why}", ask.item);
+          }
+
+          if now - ask.told_at >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000)
+            && let Err(why) = tell(db, vars, service, ask, seat, item).await
+          {
+            eprintln!("queue: item #{} was not asked about again: {why}", ask.item);
+            failed
+              .insert(ask.item, Failure::of(Step::Ask, format!("its ask would not be told again: {why}")));
+          }
+        }
+      }
+    }
+
+    return Tended::Left;
+  }
+
+  let said = if peaking {
+    "the seat rests for its provider's peak hours"
+  } else if ask.state == PENDING {
+    "the item changed, was taken or was put on hold, or the seat rests, is gone or has moved, so its kept \
+     answer is asked about again"
+  } else {
+    "the item was taken, changed state or was put on hold, or the seat serves its place no longer"
+  };
+
+  match withdraw(db, vars, service, ask, said).await {
+    Ok(()) => Tended::Withdrawn,
+    // This ask could not be taken back. The next look tries again, and the item says so on its row meanwhile;
+    // no other item waits on it.
+    Err(why) => {
+      eprintln!("queue: item #{}'s ask was not taken back: {why}", ask.item);
+      failed
+        .insert(ask.item, Failure::of(Step::Withdraw, format!("its ask would not be taken back: {why}")));
+
+      Tended::Left
+    }
+  }
+}
+
+// What one free seat asks in a look: the stage waiting for a seat first, else the top item of its place.
+async fn seat_asks(
+  looking: &Looking<'_>,
+  agent: &RoleAgent,
+  waits: &mut [StageWait],
+  open_questions: &mut BTreeSet<i64>,
+  held: &mut BTreeMap<i64, Ask>,
+  failed: &mut BTreeMap<i64, Failure>,
+) {
+  let &Looking {
+    db,
+    vars,
+    front,
+    service,
+    asker,
+    standing,
+    now,
+  } = looking;
+
+  // A stage waiting for its supervisor to give it a seat is asked about before the top item of the seat's
+  // place: the work of the job already stands with its checkout and lease, so it is cleared first
+  // (docs/agent-control.md, 「A free seat asks for the top item of its place」).
+  let wait_at = waits.iter().position(|wait| {
+    serves_stage(agent, wait)
+      && wait.question.is_none_or(|question| !open_questions.contains(&question))
+      && wait.why.is_none()
+      && wait
+        .refused_at
+        .is_none_or(|refused| now - refused >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000))
+  });
+
+  if let Some(at) = wait_at {
+    let wait = waits[at].clone();
+
+    match asked_stage(db, vars, service, asker, agent, &wait, now).await {
+      Ok(Some(ask)) => {
+        waits[at].question = Some(ask.question);
+        open_questions.insert(ask.question);
+        failed.remove(&wait.item);
+      }
+      Ok(None) => {}
+      Err(why) => {
+        eprintln!(
+          "queue: the seat {} did not ask for the {} stage of Job#{}: {why}",
+          agent.name, wait.key, wait.item
+        );
+        failed.insert(wait.item, Failure::of(Step::Ask, format!("its stage ask would not be put: {why}")));
+      }
+    }
+
+    return;
+  }
+
+  // An item is asked about only by a seat the item's account offers: open items are what build that
+  // account set, so no open item means no item ask of its own.
+  if !may_ask(standing, agent) {
+    return;
+  }
+
+  let Some(was) = top_item(standing, agent, &standing.open, held) else { return };
+
+  // The item is read again at the moment its ask is put. An answer carried out since this look read the
+  // queue — by the event of its reply, or by this look's own reading of it — lands on the item in between, and
+  // an ask about an item just set to wait, taken, held or ended would put the same question to the supervisor
+  // twice (docs/agent-control.md, 「A free seat asks for the top item of its place」).
+  let stands = match service.item(was.id).await {
+    Ok(Some(fresh)) => stands_to_ask(&fresh, was),
+    Ok(None) => None,
+    Err(why) => {
+      eprintln!("queue: item #{} was not read before its ask: {why}", was.id);
+
+      None
+    }
+  };
+
+  let Some(item) = stands else {
+    println!(
+      "queue: item #{was_id} is asked about no more this look: it moved, was taken, or was set to wait",
+      was_id = was.id
+    );
+
+    return;
+  };
+
+  match asked(db, vars, front, service, asker, agent, &item, now).await {
+    Ok(Some(ask)) => {
+      // The ask is up: a failure of an earlier look that could not put it, and one this look's own earlier
+      // seat left behind, are both worked by it.
+      failed.remove(&ask.item);
+      held.insert(ask.item, ask);
+    }
+    // The seat lost the write to another look and left; the item stays free for the next seat unless the
+    // winning ask stood on it.
+    Ok(None) => {}
+    // One seat that could not put its ask holds nothing up: the next seat asks, and the item says on its own
+    // row that the queue could not work it.
+    Err(why) => {
+      eprintln!("queue: the seat {} did not ask for item #{}: {why}", agent.name, item.id);
+      failed.insert(item.id, Failure::of(Step::Ask, format!("its ask would not be put: {why}")));
+    }
+  }
+}
+
 /// The whole of one look at the take: every ask whose item or seat moved is taken back, every open one still
 /// standing is kept told, every `start` answer kept for the machine's room or a free checkout is carried out once
 /// its block has passed, every wait whose named thing has come is taken off its item, and every seat that may ask
@@ -172,150 +465,32 @@ pub async fn pass(
 
   let mut failed: BTreeMap<i64, Failure> = BTreeMap::new();
 
+  let looking = Looking {
+    db,
+    vars,
+    front,
+    service: &service,
+    asker: &asker,
+    standing,
+    now,
+  };
+
   for ask in &asks {
     // An ask whose question a stage wait holds is about the stage and not about an item: its answer names the
     // stage a seat, and a wait a seat can no longer take is taken back.
-    if let Some(wait) = waits.iter().find(|wait| wait.question == Some(ask.question)).cloned() {
-      let seat = seats.get(ask.agent.as_str()).copied();
-
-      if !seat.is_some_and(|seat| serves_stage(seat, &wait)) || standing.peak.contains_key(&ask.agent) {
-        let said = "the seat serves the stage's place, role or road no longer, or rests for peak hours";
-
-        match withdraw(db, vars, &service, ask, said).await {
-          Ok(()) => {
-            if let Err(why) =
-              stage_wait_set(db, wait.job, &wait.key, |current| current.question = None).await
-            {
-              eprintln!("queue: the stage wait of job {} was not cleared: {why}", wait.job);
-            }
-          }
-          Err(why) => {
-            eprintln!("queue: the {} stage ask of job {} was not taken back: {why}", wait.key, wait.job);
-            failed.insert(
-              wait.item,
-              Failure::of(Step::Withdraw, format!("its stage ask would not be taken back: {why}")),
-            );
-          }
-        }
-
-        continue;
-      }
-
-      if ask.state == "open" {
-        match asker.settled_answer(ask.question).await {
-          Ok(Some((choice, said))) => {
-            if let Err(why) =
-              answered(db, vars, front, &service, ask.question, &choice, said.as_deref()).await
-            {
-              eprintln!("queue: the answer to question #{} was not carried out: {why}", ask.question);
-
-              if let Err(kept) = answer_failed(db, ask.question, &why).await {
-                eprintln!("queue: what the answer could not do was not kept: {kept}");
-              }
-            }
-          }
-          answer => {
-            if let Err(why) = answer {
-              eprintln!(
-                "queue: the {} stage wait of job {} was not read for its answer: {why}",
-                wait.key, wait.job
-              );
-            }
-
-            if now - ask.told_at >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000)
-              && let Err(why) = tell_stage(db, vars, &service, ask, seat, &wait).await
-            {
-              eprintln!(
-                "queue: the {} stage wait of job {} was not asked about again: {why}",
-                wait.key, wait.job
-              );
-              failed.insert(
-                wait.item,
-                Failure::of(Step::Ask, format!("its stage ask would not be told again: {why}")),
-              );
-            }
-          }
-        }
-      }
-
-      continue;
-    }
-
-    let item = items.get(&ask.item).copied();
     let seat = seats.get(ask.agent.as_str()).copied();
-    let moved = item.is_none_or(|item| item.queue != ask.place);
-    let gone = seat.is_none_or(|seat| item.is_some_and(|item| !serves(seat, item)));
-    // A kept answer holds only while the item stands as it did when the answer was given and the seat still
-    // waits to carry it: an item changed or put on hold, or a seat resting or switched off, is asked about again.
-    let lapsed = ask.state == PENDING
-      && (item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default())
-        || seat.is_some_and(|seat| seat.rest || !seat.enabled));
 
-    // A seat whose peak hours began takes nothing, so what it asked and what was answered is taken back.
-    let peaking = standing.peak.contains_key(&ask.agent);
-
-    if !moved && !gone && !lapsed && !peaking {
-      if ask.state == PENDING {
-        kept.push(ask.clone());
-      } else if ask.state == "open" {
-        // The take reads the answer of its own open ask, and does not wait for the event of the reply to reach the
-        // queue's minute pass: an answered item is taken up, or set to wait, within one look. Where the reply's own
-        // event reaches the answer first, this reading finds the ask already taken and does nothing (the event
-        // watch carries it too), and where both reach it in the same moment the writing of the answer decides
-        // which one carries it out (docs/agent-control.md, 「An answered ask is carried out by the shorter road」).
-        match asker.settled_answer(ask.question).await {
-          Ok(Some((choice, said))) => {
-            if let Err(why) =
-              answered(db, vars, front, &service, ask.question, &choice, said.as_deref()).await
-            {
-              eprintln!("queue: the answer to question #{} was not carried out: {why}", ask.question);
-
-              if let Err(kept) = answer_failed(db, ask.question, &why).await {
-                eprintln!("queue: what the answer could not do was not kept: {kept}");
-              }
-            }
-          }
-          // No answer stands on it yet: it is told again on its own span, as it was before this reading.
-          answer => {
-            if let Err(why) = answer {
-              eprintln!("queue: item #{}'s ask was not read for its answer: {why}", ask.item);
-            }
-
-            if now - ask.told_at >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000)
-              && let Err(why) = tell(db, vars, &service, ask, seat, item).await
-            {
-              eprintln!("queue: item #{} was not asked about again: {why}", ask.item);
-              failed.insert(
-                ask.item,
-                Failure::of(Step::Ask, format!("its ask would not be told again: {why}")),
-              );
-            }
-          }
-        }
-      }
+    if let Some(wait) = waits.iter().find(|wait| wait.question == Some(ask.question)).cloned() {
+      stage_ask_tended(&looking, ask, &wait, seat, &mut failed).await;
 
       continue;
     }
 
-    let said = if peaking {
-      "the seat rests for its provider's peak hours"
-    } else if ask.state == PENDING {
-      "the item changed, was taken or was put on hold, or the seat rests, is gone or has moved, so its kept \
-       answer is asked about again"
-    } else {
-      "the item was taken, changed state or was put on hold, or the seat serves its place no longer"
-    };
-
-    match withdraw(db, vars, &service, ask, said).await {
-      Ok(()) => {
+    match item_ask_tended(&looking, ask, items.get(&ask.item).copied(), seat, &mut failed).await {
+      Tended::Left => {}
+      Tended::Kept => kept.push(ask.clone()),
+      Tended::Withdrawn => {
         held.remove(&ask.item);
-      }
-      // This ask could not be taken back. The next look tries again, and the item says so on its row meanwhile;
-      // no other item waits on it.
-      Err(why) => {
-        eprintln!("queue: item #{}'s ask was not taken back: {why}", ask.item);
-        failed
-          .insert(ask.item, Failure::of(Step::Withdraw, format!("its ask would not be taken back: {why}")));
       }
     }
   }
@@ -357,89 +532,7 @@ pub async fn pass(
         continue;
       }
 
-      // A stage waiting for its supervisor to give it a seat is asked about before the top item of the seat's
-      // place: the work of the job already stands with its checkout and lease, so it is cleared first
-      // (docs/agent-control.md, 「A free seat asks for the top item of its place」).
-      let wait_at = waits.iter().position(|wait| {
-        serves_stage(agent, wait)
-          && wait.question.is_none_or(|question| !open_questions.contains(&question))
-          && wait.why.is_none()
-          && wait
-            .refused_at
-            .is_none_or(|refused| now - refused >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000))
-      });
-
-      if let Some(at) = wait_at {
-        let wait = waits[at].clone();
-
-        match asked_stage(db, vars, &service, &asker, agent, &wait, now).await {
-          Ok(Some(ask)) => {
-            waits[at].question = Some(ask.question);
-            open_questions.insert(ask.question);
-            failed.remove(&wait.item);
-          }
-          Ok(None) => {}
-          Err(why) => {
-            eprintln!(
-              "queue: the seat {} did not ask for the {} stage of Job#{}: {why}",
-              agent.name, wait.key, wait.item
-            );
-            failed
-              .insert(wait.item, Failure::of(Step::Ask, format!("its stage ask would not be put: {why}")));
-          }
-        }
-
-        continue;
-      }
-
-      // An item is asked about only by a seat the item's account offers: open items are what build that
-      // account set, so no open item means no item ask of its own.
-      if !may_ask(standing, agent) {
-        continue;
-      }
-
-      let Some(was) = top_item(standing, agent, &standing.open, &held) else { continue };
-
-      // The item is read again at the moment its ask is put. An answer carried out since this look read the
-      // queue — by the event of its reply, or by this look's own reading of it — lands on the item in between, and
-      // an ask about an item just set to wait, taken, held or ended would put the same question to the supervisor
-      // twice (docs/agent-control.md, 「A free seat asks for the top item of its place」).
-      let stands = match service.item(was.id).await {
-        Ok(Some(fresh)) => stands_to_ask(&fresh, was),
-        Ok(None) => None,
-        Err(why) => {
-          eprintln!("queue: item #{} was not read before its ask: {why}", was.id);
-
-          None
-        }
-      };
-
-      let Some(item) = stands else {
-        println!(
-          "queue: item #{was_id} is asked about no more this look: it moved, was taken, or was set to wait",
-          was_id = was.id
-        );
-
-        continue;
-      };
-
-      match asked(db, vars, front, &service, &asker, agent, &item, now).await {
-        Ok(Some(ask)) => {
-          // The ask is up: a failure of an earlier look that could not put it, and one this look's own earlier
-          // seat left behind, are both worked by it.
-          failed.remove(&ask.item);
-          held.insert(ask.item, ask);
-        }
-        // The seat lost the write to another look and left; the item stays free for the next seat unless the
-        // winning ask stood on it.
-        Ok(None) => {}
-        // One seat that could not put its ask holds nothing up: the next seat asks, and the item says on its own
-        // row that the queue could not work it.
-        Err(why) => {
-          eprintln!("queue: the seat {} did not ask for item #{}: {why}", agent.name, item.id);
-          failed.insert(item.id, Failure::of(Step::Ask, format!("its ask would not be put: {why}")));
-        }
-      }
+      seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &mut failed).await;
     }
   }
 

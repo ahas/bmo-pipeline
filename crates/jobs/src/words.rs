@@ -84,21 +84,13 @@ pub fn sender(ask: &WordsAsk) -> String {
   ask.by.as_deref().map(str::trim).filter(|by| !by.is_empty()).unwrap_or(OWNER).to_owned()
 }
 
-/// Words said to a repository's worker: the job's where one runs in one of its checkouts, into its send or kept
-/// for its next, or, where none runs there, carried in a send of its own on the worker's session. The owner's
-/// alone.
-pub async fn to_repository(
-  ground: Arc<Ground>,
+// The repository named and the job of its checkouts the words go by: the named worker's, else one with a send
+// under way, else the first.
+async fn repository_worker(
+  ground: &Ground,
   repository: &str,
-  ask: WordsAsk,
-) -> Result<WordsSent, Refused> {
-  if sender(&ask) != OWNER {
-    return Err(
-      Refused::new(StatusCode::FORBIDDEN, "words to a repository's worker are the owner's alone")
-        .with_code("not-the-sender"),
-    );
-  }
-
+  named: Option<&str>,
+) -> Result<(agency_server::repositories::Repository, Option<JobAt>), Refused> {
   let held = agency_server::repositories::named(&ground.db, repository)
     .await
     .map_err(|why| Refused::failed(why.detail))?
@@ -109,8 +101,7 @@ pub async fn to_repository(
       )
       .with_code("unknown-repository")
     })?;
-  let checkouts = checkouts_of(&ground, repository).await?;
-  let named = ask.worker.as_deref().map(str::trim).filter(|worker| !worker.is_empty());
+  let checkouts = checkouts_of(ground, repository).await?;
 
   if let Some(worker) = named
     && !checkouts.iter().any(|checkout| checkout.name == worker)
@@ -121,7 +112,7 @@ pub async fn to_repository(
     );
   }
 
-  let jobs = open_jobs(&ground, &checkouts).await?;
+  let jobs = open_jobs(ground, &checkouts).await?;
   let chosen = match named {
     Some(worker) => jobs.iter().find(|job| job.worker == worker).cloned(),
     None => {
@@ -137,6 +128,54 @@ pub async fn to_repository(
       working.or_else(|| jobs.first().cloned())
     }
   };
+
+  Ok((held, chosen))
+}
+
+// The words put into the worker's own send already running.
+async fn offered(
+  ground: &Arc<Ground>,
+  worker: &str,
+  run: String,
+  prompt: &str,
+) -> Result<WordsSent, Refused> {
+  let at = Where::of_worker(worker, &run);
+
+  write_line(ground, &at, "prompt", Some(WORD_LINE), prompt).await?;
+
+  let Some(mut offer) = aside::offer(&run, prompt, Vec::new()) else {
+    return Ok(WordsSent {
+      said: WordsSaid::Refused,
+      run: Some(run),
+      reason: Some("the word's send is not listening for words at this moment".to_owned()),
+      ..WordsSent::default()
+    });
+  };
+  let said = match (&mut offer.answer).await {
+    Ok(outcome) => outcome,
+    Err(_) => AsideOutcome::Refused,
+  };
+
+  refused_or_taken(ground, &at, run, said).await
+}
+
+/// Words said to a repository's worker: the job's where one runs in one of its checkouts, into its send or kept
+/// for its next, or, where none runs there, carried in a send of its own on the worker's session. The owner's
+/// alone.
+pub async fn to_repository(
+  ground: Arc<Ground>,
+  repository: &str,
+  ask: WordsAsk,
+) -> Result<WordsSent, Refused> {
+  if sender(&ask) != OWNER {
+    return Err(
+      Refused::new(StatusCode::FORBIDDEN, "words to a repository's worker are the owner's alone")
+        .with_code("not-the-sender"),
+    );
+  }
+
+  let named = ask.worker.as_deref().map(str::trim).filter(|worker| !worker.is_empty());
+  let (held, chosen) = repository_worker(&ground, repository, named).await?;
 
   // A job that runs in the checkout takes the words by its own road, into its send or kept for its next.
   if let Some(chosen) = &chosen
@@ -174,24 +213,7 @@ pub async fn to_repository(
   let running = { handing().get(&worker).cloned() };
 
   if let Some(run) = running {
-    let at = Where::of_worker(&worker, &run);
-
-    write_line(&ground, &at, "prompt", Some(WORD_LINE), &prompt).await?;
-
-    let Some(mut offer) = aside::offer(&run, &prompt, Vec::new()) else {
-      return Ok(WordsSent {
-        said: WordsSaid::Refused,
-        run: Some(run),
-        reason: Some("the word's send is not listening for words at this moment".to_owned()),
-        ..WordsSent::default()
-      });
-    };
-    let said = match (&mut offer.answer).await {
-      Ok(outcome) => outcome,
-      Err(_) => AsideOutcome::Refused,
-    };
-
-    return refused_or_taken(&ground, &at, run, said).await;
+    return offered(&ground, &worker, run, &prompt).await;
   }
 
   // A session whose role's order names no model on Claude Code cannot stand a send of the worker's own.

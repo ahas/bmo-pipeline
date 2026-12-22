@@ -155,6 +155,138 @@ pub enum Kept {
   Left(String),
 }
 
+// What the lease pass works each row with.
+struct Leasing<'a> {
+  db: &'a DatabaseConnection,
+  jobs: &'a JobService,
+  service: &'a Service<'a>,
+  tells: &'a Tells<'a>,
+  home: &'a Path,
+}
+
+// The lease an ended job kept for its close: given back where the deployment failed, else renewed until the close.
+async fn ended_lease(
+  leasing: &Leasing<'_>,
+  id: i64,
+  item: i64,
+  lease: i64,
+  checkouts: &mut Option<BTreeMap<String, PathBuf>>,
+) -> Result<Kept, Refusal> {
+  let &Leasing {
+    db,
+    jobs,
+    service,
+    tells,
+    home,
+  } = leasing;
+
+  Ok(if tells.deploy_failed(item, checkouts, home).await {
+    match service.give_back(lease).await {
+      Ok(()) => {
+        run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
+        println!("job {id}: the deployment of item #{item}'s commit failed, its lease {lease} given back");
+
+        // Written once the lease has ended, which holds nothing of the item any more.
+        let reason = [(WAIT_REASON_LABEL, Some(REASON_DEPLOY_FAILED))];
+
+        if let Err(why) = jobs.merge_labels(&[item], &reason).await {
+          eprintln!("job {id}: its item #{item} was not told why it waits: {why}");
+        }
+
+        Kept::Returned
+      }
+      Err(why) => {
+        eprintln!("job {id}: the lease {lease} on item #{item} was not given back: {why}");
+        Kept::Left(why)
+      }
+    }
+  } else {
+    // An ended job runs on nothing its item's next launch could change.
+    match service.renew(lease, &Value::Null).await {
+      Ok(true) => {
+        tells.unclosed(id, item, lease).await;
+        Kept::Renewed
+      }
+      Ok(false) => {
+        run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
+        println!("job {id}: the lease {lease} on item #{item} has ended with the item's close");
+        Kept::Closed
+      }
+      Err(why) => {
+        eprintln!(
+          "job {id}: the lease {lease} on item #{item}, kept for its close, was not renewed: {why}"
+        );
+        Kept::Left(why)
+      }
+    }
+  })
+}
+
+// A running job's row as the lease pass read it.
+struct Running<'a> {
+  id: i64,
+  item: i64,
+  lease: i64,
+  holder: &'a str,
+  worker: &'a str,
+  agent: Option<&'a str>,
+  nodes: Result<Option<String>, String>,
+}
+
+// A running job's lease renewed, or taken again where it had run out.
+async fn running_lease(leasing: &Leasing<'_>, row: Running<'_>) -> Result<Kept, Refusal> {
+  let &Leasing {
+    db, service, tells, ..
+  } = leasing;
+  let Running {
+    id,
+    item,
+    lease,
+    holder,
+    worker,
+    agent,
+    nodes,
+  } = row;
+
+  let pipeline = nodes.and_then(crate::job_review::pipeline_kept).unwrap_or_else(|why| {
+    eprintln!("job {id}: its lease holds the labels of the policy's pipeline: {why}");
+
+    crate::pipeline_graph::of(None)
+  });
+  let frozen = launch_frozen(id, agent, &pipeline);
+
+  Ok(match service.renew(lease, &frozen).await {
+    Ok(true) => Kept::Renewed,
+    Ok(false) => match service.take(item, holder, &frozen).await {
+      Ok(Took::Leased(taken)) => {
+        run(
+          db,
+          r#"UPDATE "jobs" SET "lease_id" = $1 WHERE "id" = $2"#,
+          vec![taken.into(), id.into()],
+        )
+        .await?;
+        println!("job {id}: the lease on item #{item} had run out, taken again as lease {taken}");
+        Kept::Taken(taken)
+      }
+      Ok(Took::Moved(held)) => {
+        let why = format!("the item is {}, so it is left as it stands", job_notices::moved_state(&held));
+
+        eprintln!("job {id}: the lease on item #{item} had run out and was not taken again: {why}");
+        tells.moved(id, worker, &held).await;
+        Kept::Left(why)
+      }
+      Err(why) => {
+        eprintln!("job {id}: the lease on item #{item} had run out and was not taken again: {why}");
+        Kept::Left(why)
+      }
+    },
+    Err(why) => {
+      eprintln!("job {id}: the lease {lease} on item #{item} was not renewed: {why}");
+      Kept::Left(why)
+    }
+  })
+}
+
 /// One pass over the running jobs, each one's lease renewed or taken again, and the ended jobs whose lease
 /// stands for the item's close, each one's renewed, given back where its commit's run failed, or let go once the
 /// service holds it no more. Deploy records are read under `home`. Answers each job with what was done; nothing
@@ -187,6 +319,13 @@ pub async fn pass(
   let mut ended = BTreeSet::new();
   let mut unclosed = BTreeSet::new();
   let mut checkouts = None;
+  let leasing = Leasing {
+    db,
+    jobs: &jobs,
+    service: &service,
+    tells: &tells,
+    home,
+  };
 
   for row in rows {
     let (Ok(id), Ok(item), Ok(lease), Ok(holder), Ok(worker), Ok(state)) = (
@@ -206,48 +345,7 @@ pub async fn pass(
     }
 
     if state == "ended" {
-      let done = if tells.deploy_failed(item, &mut checkouts, home).await {
-        match service.give_back(lease).await {
-          Ok(()) => {
-            run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
-            println!(
-              "job {id}: the deployment of item #{item}'s commit failed, its lease {lease} given back"
-            );
-
-            // Written once the lease has ended, which holds nothing of the item any more.
-            let reason = [(WAIT_REASON_LABEL, Some(REASON_DEPLOY_FAILED))];
-
-            if let Err(why) = jobs.merge_labels(&[item], &reason).await {
-              eprintln!("job {id}: its item #{item} was not told why it waits: {why}");
-            }
-
-            Kept::Returned
-          }
-          Err(why) => {
-            eprintln!("job {id}: the lease {lease} on item #{item} was not given back: {why}");
-            Kept::Left(why)
-          }
-        }
-      } else {
-        // An ended job runs on nothing its item's next launch could change.
-        match service.renew(lease, &Value::Null).await {
-          Ok(true) => {
-            tells.unclosed(id, item, lease).await;
-            Kept::Renewed
-          }
-          Ok(false) => {
-            run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
-            println!("job {id}: the lease {lease} on item #{item} has ended with the item's close");
-            Kept::Closed
-          }
-          Err(why) => {
-            eprintln!(
-              "job {id}: the lease {lease} on item #{item}, kept for its close, was not renewed: {why}"
-            );
-            Kept::Left(why)
-          }
-        }
-      };
+      let done = ended_lease(&leasing, id, item, lease, &mut checkouts).await?;
 
       // A lease that ended lets its close mark go with this pass; one not read keeps its item owed as it stood.
       if !matches!(done, Kept::Closed | Kept::Returned) {
@@ -261,46 +359,17 @@ pub async fn pass(
 
     running.insert(id);
 
-    let pipeline = row
-      .try_get("", "review_nodes")
-      .map_err(|why| why.to_string())
-      .and_then(crate::job_review::pipeline_kept)
-      .unwrap_or_else(|why| {
-        eprintln!("job {id}: its lease holds the labels of the policy's pipeline: {why}");
-
-        crate::pipeline_graph::of(None)
-      });
-    let frozen = launch_frozen(id, agent.as_deref(), &pipeline);
-    let done = match service.renew(lease, &frozen).await {
-      Ok(true) => Kept::Renewed,
-      Ok(false) => match service.take(item, &holder, &frozen).await {
-        Ok(Took::Leased(taken)) => {
-          run(
-            db,
-            r#"UPDATE "jobs" SET "lease_id" = $1 WHERE "id" = $2"#,
-            vec![taken.into(), id.into()],
-          )
-          .await?;
-          println!("job {id}: the lease on item #{item} had run out, taken again as lease {taken}");
-          Kept::Taken(taken)
-        }
-        Ok(Took::Moved(held)) => {
-          let why = format!("the item is {}, so it is left as it stands", job_notices::moved_state(&held));
-
-          eprintln!("job {id}: the lease on item #{item} had run out and was not taken again: {why}");
-          tells.moved(id, &worker, &held).await;
-          Kept::Left(why)
-        }
-        Err(why) => {
-          eprintln!("job {id}: the lease on item #{item} had run out and was not taken again: {why}");
-          Kept::Left(why)
-        }
-      },
-      Err(why) => {
-        eprintln!("job {id}: the lease {lease} on item #{item} was not renewed: {why}");
-        Kept::Left(why)
-      }
+    let nodes = row.try_get("", "review_nodes").map_err(|why| why.to_string());
+    let row = Running {
+      id,
+      item,
+      lease,
+      holder: &holder,
+      worker: &worker,
+      agent: agent.as_deref(),
+      nodes,
     };
+    let done = running_lease(&leasing, row).await?;
 
     kept.push((id, done));
   }

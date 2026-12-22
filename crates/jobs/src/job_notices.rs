@@ -831,24 +831,21 @@ pub async fn long_waits(
   Ok(told)
 }
 
-/// Every job's review long waited told again, raised, and past its park span given up (docs/job-review.md,
-/// 「The checks」): the moment each present review wait began with no send running marked and cleared once the
-/// review moves, each job still so waiting `review_retell_seconds` after its wait was last told told to its
-/// orderer again, each that has waited `review_raise_seconds` told once to the owner's private room as well (not where the orderer's
-/// room is bound to the item's scope), and
-/// each that has waited `review_park_seconds` gives its checkout up, its review parked so it holds no seat, and
-/// its orderer told `job-review-held` to hand the send it waits on. Answers how many were told.
-pub async fn long_reviews(
-  db: &sea_orm::DatabaseConnection,
-  vars: &BTreeMap<String, String>,
-) -> Result<usize, String> {
-  let can_tell = JobService::of(vars).is_some() && outbox::Receiver::of(vars).is_some();
+// One review found waiting long, as a look read it.
+struct Waiting<'a> {
+  db: &'a sea_orm::DatabaseConnection,
+  vars: &'a BTreeMap<String, String>,
+  can_tell: bool,
+  now: i64,
+  id: i64,
+  item: i64,
+  stage: Option<i64>,
+  round: i64,
+  minutes: i64,
+}
 
-  if !can_tell {
-    eprintln!("queue: a review's long wait is not told: no job service or no receiver is named");
-  }
-
-  let now = agency_server::now_ms();
+// The review clocks of a look: started where a review waits, and let go where it waits no longer or tells nobody.
+async fn clocks_reset(db: &sea_orm::DatabaseConnection, now: i64) -> Result<(), String> {
   let fault = |why: store::Fault| why.detail;
   // The review waits for a send agency itself owes: the close's, the stage on the live system's, or the check due
   // to its orderer. A send going out is no wait of this clock; an owner's question and a review parked on one are
@@ -885,6 +882,170 @@ pub async fn long_reviews(
   )
   .await
   .map_err(fault)?;
+
+  Ok(())
+}
+
+// A review past its park span parked and its checkout given up; how many notices that counts as.
+async fn review_parked(
+  waiting: &Waiting<'_>,
+  assignment: Option<i64>,
+  worker: &str,
+  marks: &[(&str, &str)],
+) -> Result<usize, String> {
+  let &Waiting {
+    db,
+    vars,
+    can_tell,
+    now,
+    id,
+    item,
+    stage,
+    round,
+    minutes,
+    ..
+  } = waiting;
+  let fault = |why: store::Fault| why.detail;
+
+  if let Some(assignment) = assignment
+    && let Err(why) = store::run(
+      db,
+      r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1
+         WHERE "id" = $2 AND "state" IN ('held', 'running')"#,
+      vec![now.into(), assignment.into()],
+    )
+    .await
+  {
+    eprintln!("job {id}: its checkout {worker} was not given up: {}", why.detail);
+    return Ok(0);
+  }
+
+  store::run(db, r#"UPDATE "jobs" SET "review_parked" = true WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map_err(fault)?;
+  crate::job_review_moves::moved(db, id, crate::job_review_moves::GAVE_UP, "agency", stage, round).await;
+  println!("job {id}: gave its checkout {worker} up while its review waited {minutes} minutes");
+  if can_tell {
+    let (member, _) = crate::control::work::job(db, id).await.map_err(|why| why.error)?;
+    let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
+    let order = fill_marks(&JOB_NOTICES.review_held_order, marks);
+    let notice = instruction(
+      "job-review-held",
+      item,
+      &orderer,
+      format!("The job of Job#{item} gave its checkout up"),
+      order,
+    );
+
+    match outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await {
+      Ok(()) => println!("job of item #{item}: its checkout given up owed to its orderer"),
+      Err(why) => eprintln!("job of item #{item}: its checkout given up was not owed: {why}"),
+    }
+  }
+
+  Ok(1)
+}
+
+// A long wait told to the orderer again.
+async fn review_told_again(
+  waiting: &Waiting<'_>,
+  member: &Value,
+  marks: &[(&str, &str)],
+) -> Result<usize, String> {
+  let &Waiting {
+    db,
+    vars,
+    now,
+    id,
+    item,
+    stage,
+    round,
+    ..
+  } = waiting;
+
+  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
+  let order = fill_marks(&JOB_NOTICES.review_waiting_order, marks);
+  let notice = instruction(
+    "job-review-waiting",
+    item,
+    &orderer,
+    format!("The job of Job#{item} stands under review with no send running"),
+    order,
+  );
+
+  match outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await {
+    Ok(()) => {
+      stamped(db, "review_told_at", now, id).await?;
+      crate::job_review_moves::moved(db, id, crate::job_review_moves::RETOLD, "agency", stage, round).await;
+      println!("job of item #{item}: its long review owed to its orderer again");
+
+      return Ok(1);
+    }
+    Err(why) => eprintln!("job of item #{item}: its long review was not owed: {why}"),
+  }
+
+  Ok(0)
+}
+
+// A long wait raised to the owner, once.
+async fn review_raised(
+  waiting: &Waiting<'_>,
+  member: &Value,
+  marks: &[(&str, &str)],
+) -> Result<usize, String> {
+  let &Waiting {
+    db,
+    vars,
+    now,
+    id,
+    item,
+    stage,
+    round,
+    ..
+  } = waiting;
+
+  if agency_server::queue::orderer::orderer_of_job(vars, member).await.scope_room {
+    stamped(db, "review_wait_raised_at", now, id).await?;
+    return Ok(0);
+  }
+
+  let order = fill_marks(&JOB_NOTICES.review_waiting_long_order, marks);
+  let notice = instruction(
+    "job-review-waiting-long",
+    item,
+    &Orderer::default(),
+    format!("The job of Job#{item} has stood under review long"),
+    order,
+  );
+
+  outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
+  stamped(db, "review_wait_raised_at", now, id).await?;
+  crate::job_review_moves::moved(db, id, crate::job_review_moves::RAISED, "agency", stage, round).await;
+  println!("job of item #{item}: its long review raised to the owner");
+
+  Ok(1)
+}
+
+/// Every job's review long waited told again, raised, and past its park span given up (docs/job-review.md,
+/// 「The checks」): the moment each present review wait began with no send running marked and cleared once the
+/// review moves, each job still so waiting `review_retell_seconds` after its wait was last told told to its
+/// orderer again, each that has waited `review_raise_seconds` told once to the owner's private room as well (not where the orderer's
+/// room is bound to the item's scope), and
+/// each that has waited `review_park_seconds` gives its checkout up, its review parked so it holds no seat, and
+/// its orderer told `job-review-held` to hand the send it waits on. Answers how many were told.
+pub async fn long_reviews(
+  db: &sea_orm::DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+) -> Result<usize, String> {
+  let can_tell = JobService::of(vars).is_some() && outbox::Receiver::of(vars).is_some();
+
+  if !can_tell {
+    eprintln!("queue: a review's long wait is not told: no job service or no receiver is named");
+  }
+
+  let now = agency_server::now_ms();
+  let fault = |why: store::Fault| why.detail;
+  clocks_reset(db, now).await?;
 
   let retell = now - agency_server::notice_settings::REVIEW_RETELL_SECONDS.millis(db).await;
   let raise = now - agency_server::notice_settings::REVIEW_RAISE_SECONDS.millis(db).await;
@@ -934,49 +1095,23 @@ pub async fn long_reviews(
     ];
     let marks: Vec<(&str, &str)> = marks.iter().map(|(key, value)| (*key, value.as_str())).collect();
 
+    let waiting = Waiting {
+      db,
+      vars,
+      can_tell,
+      now,
+      id,
+      item,
+      stage,
+      round,
+      minutes,
+    };
+
     // A review that never moves past its park span holds no seat: its checkout is given up and its review parked,
     // so the next send it is handed takes them again (docs/job-review.md, 「The checks」). The seat is given back
     // where a job waits for that agent, and the orderer is told so the send the review waits on can be handed.
     if since <= park {
-      if let Some(assignment) = assignment
-        && let Err(why) = store::run(
-          db,
-          r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1
-             WHERE "id" = $2 AND "state" IN ('held', 'running')"#,
-          vec![now.into(), assignment.into()],
-        )
-        .await
-      {
-        eprintln!("job {id}: its checkout {worker} was not given up: {}", why.detail);
-        continue;
-      }
-
-      store::run(db, r#"UPDATE "jobs" SET "review_parked" = true WHERE "id" = $1"#, vec![id.into()])
-        .await
-        .map_err(fault)?;
-      crate::job_review_moves::moved(db, id, crate::job_review_moves::GAVE_UP, "agency", stage, round)
-        .await;
-      println!("job {id}: gave its checkout {worker} up while its review waited {minutes} minutes");
-      told += 1;
-
-      if can_tell {
-        let (member, _) = crate::control::work::job(db, id).await.map_err(|why| why.error)?;
-        let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
-        let order = fill_marks(&JOB_NOTICES.review_held_order, &marks);
-        let notice = instruction(
-          "job-review-held",
-          item,
-          &orderer,
-          format!("The job of Job#{item} gave its checkout up"),
-          order,
-        );
-
-        match outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await {
-          Ok(()) => println!("job of item #{item}: its checkout given up owed to its orderer"),
-          Err(why) => eprintln!("job of item #{item}: its checkout given up was not owed: {why}"),
-        }
-      }
-
+      told += review_parked(&waiting, assignment, &worker, &marks).await?;
       continue;
     }
 
@@ -987,48 +1122,11 @@ pub async fn long_reviews(
     let (member, _) = crate::control::work::job(db, id).await.map_err(|why| why.error)?;
 
     if last.unwrap_or(since) <= retell {
-      let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
-      let order = fill_marks(&JOB_NOTICES.review_waiting_order, &marks);
-      let notice = instruction(
-        "job-review-waiting",
-        item,
-        &orderer,
-        format!("The job of Job#{item} stands under review with no send running"),
-        order,
-      );
-
-      match outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await {
-        Ok(()) => {
-          stamped(db, "review_told_at", now, id).await?;
-          crate::job_review_moves::moved(db, id, crate::job_review_moves::RETOLD, "agency", stage, round)
-            .await;
-          println!("job of item #{item}: its long review owed to its orderer again");
-          told += 1;
-        }
-        Err(why) => eprintln!("job of item #{item}: its long review was not owed: {why}"),
-      }
+      told += review_told_again(&waiting, &member, &marks).await?;
     }
 
     if raised.is_none() && since <= raise {
-      if agency_server::queue::orderer::orderer_of_job(vars, &member).await.scope_room {
-        stamped(db, "review_wait_raised_at", now, id).await?;
-        continue;
-      }
-
-      let order = fill_marks(&JOB_NOTICES.review_waiting_long_order, &marks);
-      let notice = instruction(
-        "job-review-waiting-long",
-        item,
-        &Orderer::default(),
-        format!("The job of Job#{item} has stood under review long"),
-        order,
-      );
-
-      outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
-      stamped(db, "review_wait_raised_at", now, id).await?;
-      crate::job_review_moves::moved(db, id, crate::job_review_moves::RAISED, "agency", stage, round).await;
-      println!("job of item #{item}: its long review raised to the owner");
-      told += 1;
+      told += review_raised(&waiting, &member, &marks).await?;
     }
   }
 
