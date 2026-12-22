@@ -12,10 +12,11 @@ use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
 use agency_server::door::resident::RoundStanding;
-use agency_server::outbox;
 use agency_server::outbox::instruction;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::orderer::Orderer;
+
+use crate::job_notices;
 
 /// The event and the kind's first word of the notice.
 pub const WOKEN_EVENT: &str = "job-woken";
@@ -69,29 +70,18 @@ pub async fn tell(
   stood: &RoundStanding,
   kind: Telling,
 ) {
-  let item = member["itemId"].as_i64().unwrap_or_default();
-
-  if item <= 0 {
-    return;
-  }
-
-  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
-  let notice =
-    Notice::instruction(told(member, stood, kind, &orderer), Keep::Kept).marked(stood.waited.to_string());
   let what = match kind {
     Telling::Woken => "wake",
     Telling::Killed => "silence past its wake",
   };
 
-  match outbox::owe(db, vars, notice).await {
-    Ok(()) => println!("job of item #{item}: its {what} owed to its orderer"),
-    Err(why) => eprintln!("job of item #{item}: its {what} was not owed: {why}"),
-  }
+  job_notices::owe_orderer(db, vars, member, what, what, |orderer| {
+    Notice::instruction(told(member, stood, kind, orderer), Keep::Kept).marked(stood.waited.to_string())
+  })
+  .await;
 }
 
 /// The wake notice of an item let go, withdrawing the copy told.
 pub async fn withdraw(db: &DatabaseConnection, vars: &BTreeMap<String, String>, item: i64) {
-  if let Err(why) = outbox::let_go(db, vars, &key_of(item)).await {
-    eprintln!("job of item #{item}: its wake notice was not let go: {why}");
-  }
+  job_notices::let_go(db, vars, item, &key_of(item), "wake").await;
 }

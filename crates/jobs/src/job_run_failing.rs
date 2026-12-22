@@ -15,14 +15,15 @@ use std::collections::BTreeMap;
 use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
 use sea_orm::DatabaseConnection;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use agency_server::door::tool_clock::FailingCommand;
 use agency_server::outbox;
 use agency_server::outbox::one_line;
-use agency_server::outbox::tagged;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::orderer::Orderer;
+
+use crate::job_notices::{self, Order};
 
 /// The event and the kind's first word of the notice.
 pub const FAILING_EVENT: &str = "job-run-failing";
@@ -30,16 +31,16 @@ pub const FAILING_EVENT: &str = "job-run-failing";
 /// The instruction of one failing command: the task stands in its kind beside the item, so a second command of
 /// the same job is a notice of its own rather than one already owed.
 fn notice_of(item: i64, task: &str, orderer: &Orderer, summary: String, order: String) -> Value {
-  tagged(json!({
-    "room": orderer.room,
-    "said": { "order": one_line(order) },
-    "agentName": orderer.ordered_by,
-    "sort": "job",
-    "kind": format!("{FAILING_EVENT}:{item}:{task}"),
-    "summary": summary,
-    "events": [format!("{FAILING_EVENT}:#{item}")],
-    "run": Value::Null,
-  }))
+  Order {
+    room: orderer.room,
+    order: one_line(order),
+    agent: orderer.ordered_by.as_deref(),
+    kind: format!("{FAILING_EVENT}:{item}:{task}"),
+    summary,
+    events: vec![format!("{FAILING_EVENT}:#{item}")],
+    run: None,
+  }
+  .body()
 }
 
 /// What an orderer is told of one command a resting job waits on: its item, the command and how long it has run,
@@ -76,20 +77,13 @@ pub async fn tell(
   member: &Value,
   one: &FailingCommand,
 ) {
-  let item = member["itemId"].as_i64().unwrap_or_default();
+  let marked = one.log.counts.unwrap_or_default().failed.to_string();
+  let what = "failing background run";
 
-  if item <= 0 {
-    return;
-  }
-
-  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
-  let notice = Notice::instruction(told_of(member, one, &orderer), Keep::Kept)
-    .marked(one.log.counts.unwrap_or_default().failed.to_string());
-
-  match outbox::owe(db, vars, notice).await {
-    Ok(()) => println!("job of item #{item}: its failing background run owed to its orderer"),
-    Err(why) => eprintln!("job of item #{item}: its failing background run was not owed: {why}"),
-  }
+  job_notices::owe_orderer(db, vars, member, what, what, |orderer| {
+    Notice::instruction(told_of(member, one, orderer), Keep::Kept).marked(marked)
+  })
+  .await;
 }
 
 /// The failing notices of one item let go, withdrawing the copies told.

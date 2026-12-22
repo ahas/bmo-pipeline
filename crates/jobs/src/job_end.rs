@@ -11,10 +11,11 @@
 use std::collections::BTreeMap;
 
 use sea_orm::DatabaseConnection;
-use serde_json::{Value, json};
+use serde_json::Value;
 use store::run;
 
 use crate::after_work;
+use crate::job_notices::Order;
 use crate::job_review::{held_live_checks, kept_checks};
 use agency_server::outbox::{Keep, Notice};
 use agency_server::peers::brain::Brain;
@@ -423,14 +424,14 @@ pub fn instruction_body(
 ) -> Value {
   let item = member["itemId"].as_i64().unwrap_or_default();
   let run = member["runId"].as_i64().filter(|run| *run != 0);
-  agency_server::outbox::tagged(json!({
-    "room": orderer.room,
-    "said": { "order": order(member, checks) },
-    "agentName": orderer.ordered_by,
-    "sort": "job",
-    "kind": format!("job-ended:{item}"),
-    "summary": format!("The job of Job#{item} ended"),
-    "events": [format!("job-ended:#{item}")],
-    "run": run,
-  }))
+  Order {
+    room: orderer.room,
+    order: order(member, checks),
+    agent: orderer.ordered_by.as_deref(),
+    kind: format!("job-ended:{item}"),
+    summary: format!("The job of Job#{item} ended"),
+    events: vec![format!("job-ended:#{item}")],
+    run,
+  }
+  .body()
 }

@@ -29,6 +29,8 @@ use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::settings;
 
+use crate::job_notices::{self, Order};
+
 /// The event and the kind's first word of the notice.
 pub const LOOPING_EVENT: &str = "job-looping";
 
@@ -341,48 +343,48 @@ pub async fn tell(
     return;
   }
 
-  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
-  let failed = looping
-    .failed
-    .map_or_else(|| JOB_CHECKS.looping_no_count.clone(), |failed| failed.to_string());
-  let order = fill_marks(
-    &JOB_CHECKS.looping_order,
-    &[
-      ("job", &member["id"].as_i64().unwrap_or_default().to_string()),
-      ("item", &item.to_string()),
-      ("worker", member["workerName"].as_str().unwrap_or_default()),
-      ("command", &looping.command),
-      ("runs", &looping.runs.to_string()),
-      ("failed", &failed),
-      ("since", &agency_server::run_clock::clock_time(looping.since)),
-      ("changed", &agency_server::run_clock::clock_time(looping.changed_at)),
-      ("checkouts", &checkout_lines(checkouts)),
-    ],
-  );
-  let order = agency_server::outbox::one_line(order);
-  let body = agency_server::outbox::tagged(json!({
-    "room": orderer.room,
-    "said": { "order": order },
-    "agentName": orderer.ordered_by,
-    "sort": "job",
-    "kind": key_of(item),
-    "summary": format!("The job of Job#{item} ran the same failing check {} times over unchanged checkouts", looping.runs),
-    "events": [format!("{LOOPING_EVENT}:#{item}")],
-    "run": Value::Null,
-  }));
-  let notice = Notice::instruction(body, Keep::Standing).marked(json!(looping).to_string());
+  let what = "looping check";
 
-  match outbox::owe(db, vars, notice).await {
-    Ok(()) => println!("job of item #{item}: its looping check owed to its orderer"),
-    Err(why) => eprintln!("job of item #{item}: its looping check was not owed: {why}"),
-  }
+  job_notices::owe_orderer(db, vars, member, what, what, |orderer| {
+    let failed = looping
+      .failed
+      .map_or_else(|| JOB_CHECKS.looping_no_count.clone(), |failed| failed.to_string());
+    let order = fill_marks(
+      &JOB_CHECKS.looping_order,
+      &[
+        ("job", &member["id"].as_i64().unwrap_or_default().to_string()),
+        ("item", &item.to_string()),
+        ("worker", member["workerName"].as_str().unwrap_or_default()),
+        ("command", &looping.command),
+        ("runs", &looping.runs.to_string()),
+        ("failed", &failed),
+        ("since", &agency_server::run_clock::clock_time(looping.since)),
+        ("changed", &agency_server::run_clock::clock_time(looping.changed_at)),
+        ("checkouts", &checkout_lines(checkouts)),
+      ],
+    );
+    let body = Order {
+      room: orderer.room,
+      order: agency_server::outbox::one_line(order),
+      agent: orderer.ordered_by.as_deref(),
+      kind: key_of(item),
+      summary: format!(
+        "The job of Job#{item} ran the same failing check {} times over unchanged checkouts",
+        looping.runs
+      ),
+      events: vec![format!("{LOOPING_EVENT}:#{item}")],
+      run: None,
+    }
+    .body();
+
+    Notice::instruction(body, Keep::Standing).marked(json!(looping).to_string())
+  })
+  .await;
 }
 
 /// The mark of an item let go, withdrawing the copy told.
 pub async fn withdraw(db: &DatabaseConnection, vars: &BTreeMap<String, String>, item: i64) {
-  if let Err(why) = outbox::let_go(db, vars, &key_of(item)).await {
-    eprintln!("job of item #{item}: its looping notice was not let go: {why}");
-  }
+  job_notices::let_go(db, vars, item, &key_of(item), "looping").await;
 }
 
 /// A job's send ending: what it kept of its checks forgotten and its mark let go.

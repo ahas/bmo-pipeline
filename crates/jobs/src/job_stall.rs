@@ -16,6 +16,8 @@ use agency_server::outbox::instruction;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::orderer::Orderer;
 
+use crate::job_notices;
+
 /// The event and the kind's first word of the notice.
 pub const STALLED_EVENT: &str = "job-stalled";
 
@@ -96,29 +98,21 @@ pub async fn tell(
 ) {
   let item = member["itemId"].as_i64().unwrap_or_default();
 
-  if item <= 0 {
-    return;
+  if item > 0 {
+    match outbox::owed(db, &format!("{STALLED_EVENT}:")).await {
+      Ok(owed) if owed.contains_key(&item.to_string()) => return,
+      Ok(_) => {}
+      Err(why) => eprintln!("job of item #{item}: its stall notices were not read: {why}"),
+    }
   }
 
-  match outbox::owed(db, &format!("{STALLED_EVENT}:")).await {
-    Ok(owed) if owed.contains_key(&item.to_string()) => return,
-    Ok(_) => {}
-    Err(why) => eprintln!("job of item #{item}: its stall notices were not read: {why}"),
-  }
-
-  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
-  let notice =
-    Notice::instruction(stalled(member, stall, &orderer), Keep::Kept).marked(stall.since.to_string());
-
-  match outbox::owe(db, vars, notice).await {
-    Ok(()) => println!("job of item #{item}: its stall since {} owed to its orderer", stall.since),
-    Err(why) => eprintln!("job of item #{item}: its stall was not owed: {why}"),
-  }
+  job_notices::owe_orderer(db, vars, member, &format!("stall since {}", stall.since), "stall", |orderer| {
+    Notice::instruction(stalled(member, stall, orderer), Keep::Kept).marked(stall.since.to_string())
+  })
+  .await;
 }
 
 /// The stall notice of an item let go, withdrawing the copy told.
 pub async fn withdraw(db: &DatabaseConnection, vars: &BTreeMap<String, String>, item: i64) {
-  if let Err(why) = outbox::let_go(db, vars, &key_of(item)).await {
-    eprintln!("job of item #{item}: its stall notice was not let go: {why}");
-  }
+  job_notices::let_go(db, vars, item, &key_of(item), "stall").await;
 }

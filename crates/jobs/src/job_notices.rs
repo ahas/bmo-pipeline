@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
+use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 
 use crate::watches::closes::Close;
@@ -19,6 +20,70 @@ use agency_server::queue::orderer::{JobService, Orderer};
 /// The twelve first characters of a commit.
 pub fn short(commit: &str) -> &str {
   commit.get(..12).unwrap_or(commit)
+}
+
+/// One order as an orderer is handed it, under the sort `job`. `order` goes as it is given.
+pub struct Order<'a> {
+  pub room: Option<i64>,
+  pub order: String,
+  pub agent: Option<&'a str>,
+  pub kind: String,
+  pub summary: String,
+  pub events: Vec<String>,
+  pub run: Option<i64>,
+}
+
+impl Order<'_> {
+  /// The notice's body, tagged by its kind.
+  pub fn body(self) -> Value {
+    tagged(json!({
+      "room": self.room,
+      "said": { "order": self.order },
+      "agentName": self.agent,
+      "sort": "job",
+      "kind": self.kind,
+      "summary": self.summary,
+      "events": self.events,
+      "run": self.run,
+    }))
+  }
+}
+
+/// Owes the orderer of `member`'s item the notice `notice` makes for them, the log naming it `owed` once it stands
+/// and `what` where it could not be owed; nothing is owed where the job holds no item.
+pub async fn owe_orderer(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  member: &Value,
+  owed: &str,
+  what: &str,
+  notice: impl FnOnce(&Orderer) -> Notice,
+) {
+  let item = member["itemId"].as_i64().unwrap_or_default();
+
+  if item <= 0 {
+    return;
+  }
+
+  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
+
+  match outbox::owe(db, vars, notice(&orderer)).await {
+    Ok(()) => println!("job of item #{item}: its {owed} owed to its orderer"),
+    Err(why) => eprintln!("job of item #{item}: its {what} was not owed: {why}"),
+  }
+}
+
+/// The notice owed under `key` for an item let go, withdrawing the copy told.
+pub async fn let_go(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  item: i64,
+  key: &str,
+  what: &str,
+) {
+  if let Err(why) = outbox::let_go(db, vars, key).await {
+    eprintln!("job of item #{item}: its {what} notice was not let go: {why}");
+  }
 }
 
 fn id_of(item: &Value) -> i64 {
@@ -303,16 +368,16 @@ pub fn deploy_failed(
     false => items.iter().map(|item| format!("{event}:#{}", id_of(item))).collect(),
   };
 
-  tagged(json!({
-    "room": orderer.room,
-    "said": { "order": one_line(order) },
-    "agentName": Value::Null,
-    "sort": "job",
-    "kind": format!("{event}:{}", failure.unit),
-    "summary": format!("The deployment of {} at {commit} did not go live", failure.repository),
-    "events": events,
-    "run": Value::Null,
-  }))
+  Order {
+    room: orderer.room,
+    order: one_line(order),
+    agent: None,
+    kind: format!("{event}:{}", failure.unit),
+    summary: format!("The deployment of {} at {commit} did not go live", failure.repository),
+    events,
+    run: None,
+  }
+  .body()
 }
 
 /// How a deployment told by `deploy_moved` stands.
@@ -365,16 +430,16 @@ pub fn deploy_moved(
     }
   };
 
-  tagged(json!({
-    "room": orderer.room,
-    "said": { "order": one_line(order) },
-    "agentName": Value::Null,
-    "sort": "job",
-    "kind": format!("{event}:{unit}"),
-    "summary": summary,
-    "events": events,
-    "run": Value::Null,
-  }))
+  Order {
+    room: orderer.room,
+    order: one_line(order),
+    agent: None,
+    kind: format!("{event}:{unit}"),
+    summary,
+    events,
+    run: None,
+  }
+  .body()
 }
 
 /// Commits waiting for `repository`'s batch deployment that are not going live (docs/agent-control.md, 「The deploy
@@ -388,16 +453,16 @@ pub fn deploy_stalled(
   items: &[i64],
   room: Option<i64>,
 ) -> Value {
-  tagged(json!({
-    "room": room,
-    "said": { "order": one_line(order.to_owned()) },
-    "agentName": Value::Null,
-    "sort": "job",
-    "kind": format!("{event}:{repository}"),
-    "summary": summary,
-    "events": items.iter().map(|item| format!("{event}:#{item}")).collect::<Vec<_>>(),
-    "run": Value::Null,
-  }))
+  Order {
+    room,
+    order: one_line(order.to_owned()),
+    agent: None,
+    kind: format!("{event}:{repository}"),
+    summary: summary.to_owned(),
+    events: items.iter().map(|item| format!("{event}:#{item}")).collect(),
+    run: None,
+  }
+  .body()
 }
 
 /// A run's question, for the orderer to put to the owner.
