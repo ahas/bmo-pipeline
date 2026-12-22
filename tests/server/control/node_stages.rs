@@ -517,3 +517,40 @@ async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_wai
   carried.abort();
   let _ = carried.await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_owners_pipelines_of_one_name_declare_agents_of_their_own_shown_by_the_name_alone() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = listener.local_addr().unwrap().port();
+  let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground).unwrap()));
+
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+  let call = async |method: reqwest::Method, owner: &str, body: Option<Value>| {
+    let url = format!("http://127.0.0.1:{port}/owned-pipelines/{owner}");
+    let mut request = reqwest::Client::new().request(method, url).bearer_auth(TOKEN);
+
+    if let Some(body) = body {
+      request = request.json(&body);
+    }
+
+    request.send().await.unwrap().status().as_u16()
+  };
+  let graph = graph("Twin declare test", None, Some(declares("deepseek-flash")));
+  let body = json!({ "name": graph.name, "node": graph.node, "edge": graph.edge });
+
+  for owner in ["twin-one", "twin-two"] {
+    assert_eq!(call(reqwest::Method::POST, owner, Some(body.clone())).await, 201, "{owner}");
+  }
+
+  let declared = r#"SELECT COUNT(*) FROM "role_agents" WHERE "declared_by" = 'pipeline'"#;
+  let shown = r#"SELECT COUNT(*) FROM "role_agents" WHERE "declared_by" = 'pipeline' AND "label" LIKE $1"#;
+
+  assert_eq!(scratch.count(declared, vec![]).await, 2);
+  assert_eq!(scratch.count(shown, vec!["Twin declare test / %".into()]).await, 2);
+  assert_eq!(call(reqwest::Method::DELETE, "twin-one", None).await, 204);
+  assert_eq!(scratch.count(declared, vec![]).await, 1);
+}

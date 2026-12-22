@@ -434,3 +434,210 @@ async fn the_default_pipeline_is_not_removed_nor_one_an_unfinished_job_runs_on()
 
   assert_eq!((status, status_other), (200, 204));
 }
+
+fn names(list: &Value) -> Vec<&str> {
+  list.as_array().unwrap().iter().map(|held| held["name"].as_str().unwrap()).collect()
+}
+
+async fn made(port: u16, path: &str, name: &str) {
+  let body = created(name, default().as_ref());
+  let (status, answer) = call(port, reqwest::Method::POST, path, Some(body)).await;
+
+  assert_eq!(status, 201, "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_s_pipeline_is_listed_read_and_changed_for_that_owner_alone() {
+  let (_scratch, port) = stood().await;
+  let first = default().as_ref().clone();
+  // `_` and `%` would widen a pattern match, so the near owner below is what one would take in.
+  let (mine, theirs) = ("kind:a_%", "kind:abc");
+  let at = "/owned-pipelines/kind%3Aa_%25";
+
+  made(port, "/pipelines", "Owned shared").await;
+  made(port, at, "Owned mine").await;
+  made(port, "/owned-pipelines/kind%3Aabc", "Owned theirs").await;
+
+  let (status, list) = call(port, reqwest::Method::GET, at, None).await;
+
+  assert_eq!(status, 200, "{list}");
+  assert_eq!(list["default"], Value::Null);
+  assert_eq!(names(&list["pipelines"]), ["Owned mine"]);
+  assert_eq!(names(&list["shared"]), [JOB_REVIEW.pipeline.name.as_str(), "Owned shared"]);
+  assert!(!list.to_string().contains(mine), "{list}");
+
+  let (_, everyone) = call(port, reqwest::Method::GET, "/pipelines", None).await;
+
+  assert_eq!(names(&everyone["pipelines"]), [JOB_REVIEW.pipeline.name.as_str(), "Owned shared"]);
+
+  let own = format!("{at}/Owned%20mine");
+  let (_, read) = call(port, reqwest::Method::GET, &own, None).await;
+
+  assert_eq!((&read["shared"], &read["name"]), (&json!(false), &json!("Owned mine")), "{read}");
+
+  let (_, fallen) = call(port, reqwest::Method::GET, &format!("{at}/Owned%20shared"), None).await;
+
+  assert_eq!((&fallen["shared"], &fallen["name"]), (&json!(true), &json!("Owned shared")), "{fallen}");
+
+  let later = worded(&first, "Investigate it the owner's way.");
+  let (status, changed) = call(port, reqwest::Method::PUT, &own, Some(definition(&later))).await;
+
+  assert_eq!((status, &changed["version"], &changed["name"]), (200, &json!(2), &json!("Owned mine")));
+
+  let other = "/owned-pipelines/kind%3Aabc/Owned%20mine".to_owned();
+
+  for (method, path, body) in [
+    (reqwest::Method::GET, other.clone(), None),
+    (reqwest::Method::PUT, other.clone(), Some(definition(&later))),
+    (reqwest::Method::DELETE, other, None),
+    (reqwest::Method::GET, format!("{own}?version=9"), None),
+    (reqwest::Method::PUT, format!("{at}/Owned%20shared"), Some(definition(&later))),
+    (reqwest::Method::DELETE, format!("{at}/Owned%20shared"), None),
+    (reqwest::Method::GET, "/pipelines/Owned%20mine".to_owned(), None),
+    (reqwest::Method::GET, "/pipelines/kind%3Aabc%2FOwned%20theirs".to_owned(), None),
+    (
+      reqwest::Method::PUT,
+      "/pipelines/kind%3Aabc%2FOwned%20theirs".to_owned(),
+      Some(definition(&later)),
+    ),
+    (reqwest::Method::DELETE, "/pipelines/kind%3Aabc%2FOwned%20theirs".to_owned(), None),
+  ] {
+    let (status, refused) = call(port, method.clone(), &path, body).await;
+
+    assert_eq!((status, code(&refused)), (404, Some("no-pipeline")), "{method} {path}: {refused}");
+    assert!(!refused["error"].as_str().unwrap().contains(mine), "{refused}");
+  }
+
+  let (status, refused) = call(
+    port,
+    reqwest::Method::PUT,
+    "/pipeline-default",
+    Some(json!({ "name": format!("{theirs}/Owned theirs") })),
+  )
+  .await;
+
+  assert_eq!((status, code(&refused)), (404, Some("no-pipeline")), "{refused}");
+
+  for name in ["Owned mine", "Owned shared"] {
+    let body = created(name, &first);
+    let (status, refused) = call(port, reqwest::Method::POST, at, Some(body)).await;
+
+    assert_eq!((status, code(&refused)), (409, Some("pipeline-exists")), "{name}: {refused}");
+    assert!(!refused["error"].as_str().unwrap().contains(mine), "{refused}");
+  }
+
+  let mut broken = default().as_ref().clone();
+
+  broken.node.push(plain("second"));
+
+  let (status, refused) =
+    call(port, reqwest::Method::POST, at, Some(created("Owned broken", &broken))).await;
+  let error = refused["error"].as_str().unwrap();
+
+  assert_eq!((status, code(&refused)), (400, Some("pipeline-invalid")), "{refused}");
+  assert!(error.contains("Owned broken") && !error.contains(mine), "{refused}");
+
+  let long = "o".repeat(121);
+
+  for owner in ["a%2Fb", "a%07", long.as_str()] {
+    let (status, refused) =
+      call(port, reqwest::Method::GET, &format!("/owned-pipelines/{owner}"), None).await;
+
+    assert_eq!((status, code(&refused)), (400, Some("bad-request")), "{owner}: {refused}");
+  }
+
+  // A shared pipeline made later under the owner's name is left out of that owner's list.
+  made(port, "/pipelines", "Owned mine").await;
+
+  let (_, list) = call(port, reqwest::Method::GET, at, None).await;
+
+  assert_eq!(names(&list["shared"]), [JOB_REVIEW.pipeline.name.as_str(), "Owned shared"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_s_default_is_its_own_or_a_shared_pipeline_and_goes_with_a_removed_shared_one() {
+  let (_scratch, port) = stood().await;
+  let at = "/owned-pipelines/kind%3Achooser";
+  let patch = reqwest::Method::PATCH;
+
+  made(port, "/pipelines", "Choice shared").await;
+  made(port, at, "Choice mine").await;
+
+  let (status, refused) = call(port, patch.clone(), at, Some(json!({}))).await;
+
+  assert_eq!((status, code(&refused)), (400, Some("bad-request")), "{refused}");
+
+  let (status, refused) = call(port, patch.clone(), at, Some(json!({ "default": "Nobody's" }))).await;
+
+  assert_eq!((status, code(&refused)), (404, Some("no-pipeline")), "{refused}");
+
+  let (status, list) = call(port, patch.clone(), at, Some(json!({ "default": "Choice mine" }))).await;
+
+  assert_eq!(status, 200, "{list}");
+  assert_eq!(list["default"], json!({ "name": "Choice mine", "shared": false }));
+  assert_eq!(list["pipelines"][0]["default"], true);
+
+  let (_, read) = call(port, reqwest::Method::GET, &format!("{at}/Choice%20mine"), None).await;
+
+  assert_eq!(read["default"], true, "{read}");
+
+  let (status, refused) = call(port, reqwest::Method::DELETE, &format!("{at}/Choice%20mine"), None).await;
+
+  assert_eq!((status, code(&refused)), (409, Some("default-pipeline")), "{refused}");
+
+  let (_, list) = call(port, patch.clone(), at, Some(json!({ "default": "Choice shared" }))).await;
+
+  assert_eq!(list["default"], json!({ "name": "Choice shared", "shared": true }), "{list}");
+
+  let (status, _) = call(port, reqwest::Method::DELETE, "/pipelines/Choice%20shared", None).await;
+  let (_, list) = call(port, reqwest::Method::GET, at, None).await;
+
+  assert_eq!((status, &list["default"]), (204, &Value::Null), "{list}");
+
+  call(port, patch.clone(), at, Some(json!({ "default": "Choice mine" }))).await;
+
+  let (_, list) = call(port, patch, at, Some(json!({ "default": null }))).await;
+
+  assert_eq!(list["default"], Value::Null, "{list}");
+
+  let (status, _) = call(port, reqwest::Method::DELETE, &format!("{at}/Choice%20mine"), None).await;
+
+  assert_eq!(status, 204);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_s_pipelines_are_removed_all_together_or_not_at_all() {
+  let (scratch, port) = stood().await;
+  let at = "/owned-pipelines/kind%3Agone";
+
+  made(port, at, "Gone first").await;
+  made(port, at, "Gone used").await;
+  made(port, "/owned-pipelines/kind%3Akept", "Gone first").await;
+  call(port, reqwest::Method::PATCH, at, Some(json!({ "default": "Gone first" }))).await;
+  unfinished_job(scratch.db(), &scratch, "kind:gone/Gone used").await;
+
+  for path in [at.to_owned(), format!("{at}/Gone%20used")] {
+    let (status, refused) = call(port, reqwest::Method::DELETE, &path, None).await;
+
+    assert_eq!((status, code(&refused)), (409, Some("pipeline-in-use")), "{refused}");
+    assert!(!refused["error"].as_str().unwrap().contains("kind:gone"), "{refused}");
+  }
+
+  let (_, list) = call(port, reqwest::Method::GET, at, None).await;
+
+  assert_eq!(names(&list["pipelines"]), ["Gone first", "Gone used"]);
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'ended' WHERE "id" = 5"#, vec![]).await;
+
+  for _ in 0..2 {
+    let (status, answer) = call(port, reqwest::Method::DELETE, at, None).await;
+
+    assert_eq!(status, 204, "{answer}");
+  }
+
+  let (_, list) = call(port, reqwest::Method::GET, at, None).await;
+  let (_, kept) = call(port, reqwest::Method::GET, "/owned-pipelines/kind%3Akept", None).await;
+
+  assert_eq!((&list["default"], &list["pipelines"]), (&Value::Null, &json!([])), "{list}");
+  assert_eq!(names(&kept["pipelines"]), ["Gone first"]);
+}

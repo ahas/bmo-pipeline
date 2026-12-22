@@ -190,3 +190,25 @@ part) and the verification (the verifier), each followed by an aside review whos
 stage with `max` 10, and the verification's `fail` edge to the implementation with `max` 9. Without the aside
 reviews it is the three-node line a job always ran, so the stage numbers, the nodes a job keeps and the verdicts are
 the same.
+
+### Pipelines of an owner
+
+A pipeline is shared or an owner's own. An owner is a label the pipeline never reads into: not empty, 120
+characters at most, with no slash or control character, else the call is refused `bad-request`. An item's `scope`
+is the label of the owner its job runs for. No answer or refusal names it.
+
+| Route | Does | Refused |
+| --- | --- | --- |
+| `GET /owned-pipelines/{owner}` | `{default, pipelines, shared}`: the owner's choice as `{name, shared}` or null, the owner's own, and the shared ones whose names the owner holds none of. | |
+| `PATCH /owned-pipelines/{owner}` | `{default}`: a name, the owner's own before a shared one, or null to take the choice back; answers the list. | 404 `no-pipeline`. |
+| `POST /owned-pipelines/{owner}` | `{name, node, edge}`: version 1 of the owner's own, answered 201. | 400 `pipeline-invalid`; 409 `pipeline-exists` where a shared one or the owner's stands under the name. |
+| `DELETE /owned-pipelines/{owner}` | Removes all of the owner's own and its choice; 204 also where there is none. | 409 `pipeline-in-use`, with nothing removed. |
+| `GET /owned-pipelines/{owner}/{name}` | The owner's own, else the shared one, saying which in `shared`; `?version=` as for a shared one. | 404 `no-pipeline`. |
+| `PUT /owned-pipelines/{owner}/{name}` | The next version of the owner's own. | 400 `pipeline-invalid`; 404 `no-pipeline`. |
+| `DELETE /owned-pipelines/{owner}/{name}` | Removes the owner's own. | 404 `no-pipeline`; 409 `default-pipeline` for the owner's choice; 409 `pipeline-in-use`. |
+
+`default` marks the owner's choice on the owner's own and the shared default on a shared one. An owner's choice of
+a shared pipeline is taken back when that pipeline is removed.
+
+A new job runs the pipeline its item's `pipeline` label names, the owner's own before a shared one; with no label
+it runs the owner's choice, else the shared default. A label holding a slash names no pipeline.

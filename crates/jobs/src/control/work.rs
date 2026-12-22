@@ -988,14 +988,16 @@ async fn resumable(
 /// The label that names the pipeline an item's job runs.
 pub const PIPELINE_LABEL: &str = "pipeline";
 
-/// The line a new job runs: the pipeline the item's `pipeline` label names, else the default one, at its latest
-/// version. Refused 409 `no-pipeline` where it is removed or was never written, and never replaced by another.
+/// The line a new job runs, at its latest version: the pipeline the item's `pipeline` label names, else the default
+/// one, the pipelines of the owner the item's `scope` labels standing before the shared ones. Refused 409
+/// `no-pipeline` where it is removed or was never written, and never replaced by another.
 pub(super) async fn launched_pipeline(
   db: &sea_orm::DatabaseConnection,
   item: &Value,
 ) -> Result<Arc<Pipeline>, Refused> {
   let label = item["labels"][PIPELINE_LABEL].as_str();
-  let found = crate::pipeline_store::chosen(db, label).await.map_err(|why| match why {
+  let owner = item["scope"].as_str().and_then(crate::pipeline_store::owner_label);
+  let found = crate::pipeline_store::chosen(db, owner, label).await.map_err(|why| match why {
     crate::pipeline_store::Failure::Invalid(why) => {
       Refused::new(StatusCode::CONFLICT, why).with_code("pipeline-invalid")
     }
@@ -1110,7 +1112,16 @@ impl Route for CreateJob {
     let resumed = if resume { Some(resumable(db, item_id).await?) } else { None };
     let pipeline = match &resumed {
       Some((.., pipeline)) => pipeline.clone(),
-      None => launched_pipeline(db, &item).await?,
+      // Whose pipelines the item may run is the job service's to say, over the caller's copy of the item.
+      None => {
+        let mut owned = item.clone();
+
+        if let Some(held) = &held_by_service {
+          owned["scope"] = held["scope"].clone();
+        }
+
+        launched_pipeline(db, &owned).await?
+      }
     };
     // The job keeps the name and version of the pipeline it begins on, so an edit of the pipeline made while it
     // runs never reaches it (docs/api.md, 「Pipelines」).

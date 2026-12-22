@@ -18,6 +18,46 @@ use crate::pipeline_graph;
 /// where there is none.
 pub const DEFAULT_SETTING: &str = "job-pipeline-default";
 
+// The longest label an owner is named by.
+const OWNER_MOST: usize = 120;
+
+/// The label as an owner's, where it can be one: an opaque text, not empty, with no slash or control character.
+pub fn owner_label(label: &str) -> Option<&str> {
+  let fits = !label.is_empty()
+    && label.chars().count() <= OWNER_MOST
+    && !label.contains('/')
+    && !label.chars().any(char::is_control);
+
+  fits.then_some(label)
+}
+
+/// The name an owner's pipeline is stored under, which no shared pipeline's name can be.
+pub fn owned_name(owner: &str, name: &str) -> String {
+  format!("{owner}/{name}")
+}
+
+/// The owner of the pipeline stored under `stored`; none for a shared one.
+pub fn owner_of(stored: &str) -> Option<&str> {
+  stored.split_once('/').map(|(owner, _)| owner)
+}
+
+/// The name of the pipeline stored under `stored` as it is shown, with no owner's label.
+pub fn bare(stored: &str) -> &str {
+  stored.split_once('/').map_or(stored, |(_, name)| name)
+}
+
+fn owner_setting(owner: &str) -> String {
+  format!("{DEFAULT_SETTING}:{owner}")
+}
+
+// `pipeline` under its bare name, as a refusal names it.
+fn shown(pipeline: &Pipeline) -> Pipeline {
+  Pipeline {
+    name: bare(&pipeline.name).to_owned(),
+    ..pipeline.clone()
+  }
+}
+
 /// What a version the installation wrote is marked `written_by`.
 pub const INSTALLED_BY: &str = "install";
 
@@ -104,19 +144,23 @@ fn definition(node: &[Node], edge: &[Edge]) -> Result<Value, Failure> {
 
 // The pipeline a stored definition is, standing under `name` at `version`.
 fn read(name: &str, version: i64, mut definition: Value) -> Result<Pipeline, Failure> {
+  let said = bare(name);
   let Some(fields) = definition.as_object_mut() else {
-    return Err(Failure::Store(format!("pipeline {name} version {version} is stored as no object")));
+    return Err(Failure::Store(format!("pipeline {said} version {version} is stored as no object")));
   };
 
   fields.insert("name".to_owned(), json!(name));
   fields.insert("version".to_owned(), json!(version));
   serde_json::from_value(definition)
-    .map_err(|why| Failure::Invalid(format!("pipeline {name} version {version} cannot be read: {why}")))
+    .map_err(|why| Failure::Invalid(format!("pipeline {said} version {version} cannot be read: {why}")))
 }
 
 fn parsed(text: &str, name: &str, version: i64) -> Result<Value, Failure> {
-  serde_json::from_str(text)
-    .map_err(|why| Failure::Store(format!("pipeline {name} version {version} is stored unreadable: {why}")))
+  serde_json::from_str(text).map_err(|why| {
+    let said = bare(name);
+
+    Failure::Store(format!("pipeline {said} version {version} is stored unreadable: {why}"))
+  })
 }
 
 async fn lock<C: sea_orm::ConnectionTrait>(held: &C, name: &str) -> Result<(), Failure> {
@@ -198,7 +242,7 @@ pub async fn save(
     edge,
   };
 
-  validate(db, &pipeline).await?;
+  validate(db, &shown(&pipeline)).await?;
   put(&held, &pipeline, &stored, by).await?;
   held.commit().await?;
   pipeline_graph::install(pipeline).map_err(Failure::Invalid)?;
@@ -224,13 +268,30 @@ pub async fn current(db: &DatabaseConnection, name: &str) -> Result<Option<Pipel
   read(name, version, parsed(&text, name, version)?).map(Some)
 }
 
-/// The pipeline a launch runs, stood where a job reads its graph from: the one `label` names, else the one the
-/// default setting names; none where it is removed or was never written. The policy's own pipeline is written
-/// first where nobody has written one under its name, as take-up does.
-pub async fn chosen(db: &DatabaseConnection, label: Option<&str>) -> Result<Option<Pipeline>, Failure> {
-  let name = match label.map(str::trim).filter(|label| !label.is_empty()) {
-    Some(label) => label.to_owned(),
-    None => default_name(db).await?,
+/// The pipeline a launch of `owner`'s runs, stood where a job reads its graph from: the one `label` names, the
+/// owner's own before a shared one; else the one the owner chose; else the shared default. None where it is
+/// removed or was never written. The policy's own pipeline is written first where nobody has written one under its
+/// name, as take-up does.
+pub async fn chosen(
+  db: &DatabaseConnection,
+  owner: Option<&str>,
+  label: Option<&str>,
+) -> Result<Option<Pipeline>, Failure> {
+  let label = label.map(str::trim).filter(|label| !label.is_empty());
+  let name = match (label, owner) {
+    // A label names a pipeline and never an owner, so none reaches another owner's.
+    (Some(label), _) if label.contains('/') => return Ok(None),
+    (Some(label), Some(owner)) => {
+      let own = owned_name(owner, label);
+
+      if current(db, &own).await?.is_some() { own } else { label.to_owned() }
+    }
+    (Some(label), None) => label.to_owned(),
+    (None, Some(owner)) => match owner_default(db, owner).await? {
+      Some(name) => name,
+      None => default_name(db).await?,
+    },
+    (None, None) => default_name(db).await?,
   };
   let mut found = current(db, &name).await?;
 
@@ -240,6 +301,7 @@ pub async fn chosen(db: &DatabaseConnection, label: Option<&str>) -> Result<Opti
   }
 
   if let Some(pipeline) = &found {
+    pipeline_graph::verify(&shown(pipeline)).map_err(Failure::Invalid)?;
     pipeline_graph::install(pipeline.clone()).map_err(Failure::Invalid)?;
   }
 
@@ -262,14 +324,26 @@ pub struct Standing {
   pub latest: Written,
 }
 
-/// The pipelines that are not removed, by name.
+/// The shared pipelines that are not removed, by name.
 pub async fn standing(db: &DatabaseConnection) -> Result<Vec<Standing>, Failure> {
+  held_by(db, None).await
+}
+
+/// The pipelines of `owner` that are not removed, by name, each under its name with no owner's label.
+pub async fn standing_of(db: &DatabaseConnection, owner: &str) -> Result<Vec<Standing>, Failure> {
+  held_by(db, Some(owner)).await
+}
+
+// The standing pipelines of `owner`, the shared ones for none: a stored name holds a slash only after an owner.
+async fn held_by(db: &DatabaseConnection, owner: Option<&str>) -> Result<Vec<Standing>, Failure> {
   let rows = all(
     db,
     r#"SELECT p."name", p."version", v."written_by", v."written_at" FROM "pipelines" p
        JOIN "pipeline_versions" v ON v."name" = p."name" AND v."version" = p."version"
-       WHERE p."removed_at" IS NULL ORDER BY p."name""#,
-    vec![],
+       WHERE p."removed_at" IS NULL
+         AND CASE WHEN $1 = '' THEN strpos(p."name", '/') = 0 ELSE starts_with(p."name", $1) END
+       ORDER BY p."name""#,
+    vec![owner.map(|owner| owned_name(owner, "")).unwrap_or_default().into()],
   )
   .await?;
 
@@ -277,7 +351,7 @@ pub async fn standing(db: &DatabaseConnection) -> Result<Vec<Standing>, Failure>
     .iter()
     .map(|row| {
       Ok(Standing {
-        name: row.try_get("", "name")?,
+        name: bare(&row.try_get::<String>("", "name")?).to_owned(),
         latest: Written {
           version: row.try_get("", "version")?,
           written_by: row.try_get("", "written_by")?,
@@ -286,6 +360,18 @@ pub async fn standing(db: &DatabaseConnection) -> Result<Vec<Standing>, Failure>
       })
     })
     .collect()
+}
+
+/// Every name a pipeline of `owner`'s was ever written under, removed ones too, as stored.
+pub async fn ever_of(db: &DatabaseConnection, owner: &str) -> Result<Vec<String>, Failure> {
+  let rows = all(
+    db,
+    r#"SELECT "name" FROM "pipelines" WHERE starts_with("name", $1) ORDER BY "name""#,
+    vec![owned_name(owner, "").into()],
+  )
+  .await?;
+
+  rows.iter().map(|row| Ok(row.try_get("", "name")?)).collect()
 }
 
 /// Every version written under `name`, removed ones too, oldest first.
@@ -372,9 +458,34 @@ pub async fn remove(db: &DatabaseConnection, name: &str) -> Result<bool, Failure
   )
   .await?;
 
+  // An owner that chose a shared pipeline is left with no choice once it is removed.
+  run(
+    &held,
+    r#"DELETE FROM "settings" WHERE starts_with("key", $1) AND "value" = $2"#,
+    vec![owner_setting("").into(), name.into()],
+  )
+  .await?;
   held.commit().await?;
 
   Ok(marked > 0)
+}
+
+/// Removes every pipeline of `owner`'s and the owner's choice of a default, in one transaction.
+pub async fn remove_owned(db: &DatabaseConnection, owner: &str) -> Result<(), Failure> {
+  let held = db.begin().await?;
+
+  run(
+    &held,
+    r#"UPDATE "pipelines" SET "removed_at" = $2 WHERE starts_with("name", $1) AND "removed_at" IS NULL"#,
+    vec![owned_name(owner, "").into(), agency_server::now_ms().into()],
+  )
+  .await?;
+  agency_server::queue::settings::forget(&held, &owner_setting(owner))
+    .await
+    .map_err(|why| Failure::Store(why.detail))?;
+  held.commit().await?;
+
+  Ok(())
 }
 
 /// Names `name` as the pipeline a job runs where its item names none.
@@ -382,6 +493,28 @@ pub async fn set_default(db: &DatabaseConnection, name: &str) -> Result<(), Fail
   agency_server::queue::settings::set(db, DEFAULT_SETTING, name)
     .await
     .map_err(|why| Failure::Store(why.detail))
+}
+
+/// The stored name of the pipeline `owner` chose for the jobs whose items name none; none where no choice is made.
+pub async fn owner_default(db: &DatabaseConnection, owner: &str) -> Result<Option<String>, Failure> {
+  agency_server::queue::settings::get(db, &owner_setting(owner))
+    .await
+    .map_err(|why| Failure::Store(why.detail))
+}
+
+/// Names the pipeline stored under `name` as `owner`'s default, or takes the choice back for none.
+pub async fn set_owner_default(
+  db: &DatabaseConnection,
+  owner: &str,
+  name: Option<&str>,
+) -> Result<(), Failure> {
+  let key = owner_setting(owner);
+  let written = match name {
+    Some(name) => agency_server::queue::settings::set(db, &key, name).await,
+    None => agency_server::queue::settings::forget(db, &key).await,
+  };
+
+  written.map_err(|why| Failure::Store(why.detail))
 }
 
 /// Stands every version the store holds where a job reads its graph from, the pipelines not removed as the ones

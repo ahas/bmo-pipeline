@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use agency_jobs::job_review::pipeline_kept;
 use agency_jobs::pipeline_graph::Progress;
-use agency_jobs::pipeline_store::{current, install_default, save};
+use agency_jobs::pipeline_store::{chosen, current, install_default, save, set_owner_default};
 use agency_server::control::{Front, router};
 use policy::job_review::{JOB_REVIEW, Pipeline};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::node_stages::ground_with_seats;
-use crate::support::rows::{holders, repository};
+use crate::support::rows::{holders, repository, stage_roles};
 use crate::support::scratch::Scratch;
 
 const TOKEN: &str = "secret";
@@ -51,6 +51,7 @@ async fn launched(
   home: &std::path::Path,
   (ground, peers): (Arc<agency_server::places::Ground>, crate::support::peers::Peers),
   labels: Value,
+  scope: Option<&str>,
 ) -> (u16, Value, Option<String>) {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = listener.local_addr().unwrap().port();
@@ -74,7 +75,7 @@ async fn launched(
   std::fs::create_dir_all(home.join("helper")).unwrap();
   holders(scratch.db(), &[HOLDER]).await;
 
-  let item = json!({ "title": "item 61", "goal": "Carry on.", "labels": labels });
+  let item = json!({ "title": "item 61", "goal": "Carry on.", "labels": labels, "scope": scope });
   let (status, assignment) = call(
     "/assignments",
     json!({ "itemId": ITEM, "holderName": HOLDER, "assigneeName": "helper", "item": item }),
@@ -127,7 +128,7 @@ async fn a_job_launched_on_a_labelled_pipeline_runs_the_version_it_began_on_thro
   save(db, &one.name, one.node.clone(), one.edge.clone(), "tester").await.unwrap();
 
   let (status, job, nodes) =
-    launched(&scratch, home.path(), grounded, json!({ "pipeline": one.name })).await;
+    launched(&scratch, home.path(), grounded, json!({ "pipeline": one.name }), None).await;
 
   assert_eq!(status, 201, "{job}");
 
@@ -174,7 +175,7 @@ async fn a_job_launched_with_no_label_runs_the_default_pipeline_at_its_first_ver
 
   install_default(scratch.db()).await.unwrap();
 
-  let (status, job, nodes) = launched(&scratch, home.path(), grounded, json!({})).await;
+  let (status, job, nodes) = launched(&scratch, home.path(), grounded, json!({}), None).await;
 
   assert_eq!(status, 201, "{job}");
 
@@ -198,11 +199,86 @@ async fn a_launch_naming_a_pipeline_nobody_defined_is_refused_and_no_other_runs_
   install_default(scratch.db()).await.unwrap();
 
   let (status, refused, nodes) =
-    launched(&scratch, home.path(), grounded, json!({ "pipeline": "No such flow" })).await;
+    launched(&scratch, home.path(), grounded, json!({ "pipeline": "No such flow" }), None).await;
 
   assert_eq!(status, 409, "{refused}");
   assert_eq!(refused["code"], "no-pipeline", "{refused}");
   assert!(refused["error"].as_str().unwrap().contains("No such flow"), "{refused}");
   assert_eq!(nodes, None);
   assert_eq!(scratch.count(r#"SELECT COUNT(*) FROM "jobs""#, vec![]).await, 0);
+}
+
+async fn written(db: &sea_orm::DatabaseConnection, name: &str) {
+  let own = &JOB_REVIEW.pipeline;
+
+  save(db, name, own.node.clone(), own.edge.clone(), "tester").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_runs_its_own_before_a_shared_one_and_its_choice_before_the_shared_default() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let owner = Some("kind:pick");
+
+  stage_roles(db).await;
+
+  for name in [
+    "Pick both",
+    "Pick shared",
+    "kind:pick/Pick both",
+    "kind:pick/Pick mine",
+    "kind:else/Pick theirs",
+  ] {
+    written(db, name).await;
+  }
+
+  install_default(db).await.unwrap();
+
+  let picked = async |owner: Option<&str>, label: Option<&str>| {
+    chosen(db, owner, label).await.unwrap().map(|pipeline| pipeline.name)
+  };
+
+  assert_eq!(picked(owner, Some("Pick both")).await.as_deref(), Some("kind:pick/Pick both"));
+  assert_eq!(picked(owner, Some("Pick shared")).await.as_deref(), Some("Pick shared"));
+  assert_eq!(picked(None, Some("Pick both")).await.as_deref(), Some("Pick both"));
+  assert_eq!(picked(owner, None).await.as_deref(), Some(JOB_REVIEW.pipeline.name.as_str()));
+
+  set_owner_default(db, "kind:pick", Some("kind:pick/Pick mine")).await.unwrap();
+
+  assert_eq!(picked(owner, None).await.as_deref(), Some("kind:pick/Pick mine"));
+  assert_eq!(picked(None, None).await.as_deref(), Some(JOB_REVIEW.pipeline.name.as_str()));
+
+  for label in ["Pick theirs", "kind:else/Pick theirs"] {
+    assert_eq!(picked(owner, Some(label)).await, None, "{label}");
+    assert_eq!(picked(None, Some(label)).await, None, "{label}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_takes_the_owner_the_job_service_s_item_names_and_keeps_its_version_through_an_edit() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let grounded = ground_with_seats(&scratch, home.path()).await;
+  let db = scratch.db();
+
+  install_default(db).await.unwrap();
+  written(db, "kind:real/Scoped flow").await;
+  written(db, "kind:said/Scoped flow").await;
+  grounded.1.lock().unwrap().items.insert(
+    ITEM,
+    json!({ "id": ITEM, "title": "item 61", "labels": {}, "scope": "kind:real", "state": "open" }),
+  );
+
+  let labels = json!({ "pipeline": "Scoped flow" });
+  let (status, job, nodes) = launched(&scratch, home.path(), grounded, labels, Some("kind:said")).await;
+
+  assert_eq!(status, 201, "{job}");
+
+  let pinned: Progress = serde_json::from_str(&nodes.unwrap()).unwrap();
+
+  assert_eq!((pinned.pipeline.as_str(), pinned.version), ("kind:real/Scoped flow", 1));
+
+  written(db, "kind:real/Scoped flow").await;
+
+  assert_eq!(kept_of(&pinned).version, 1);
 }

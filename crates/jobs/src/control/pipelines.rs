@@ -5,8 +5,9 @@
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::{
-  PipelineChange, PipelineCreate, PipelineDefaultChange, PipelineEdge, PipelineList, PipelineNode,
-  PipelineRecord, PipelineSummary, PipelineVersion,
+  OwnedPipelineDefault, OwnedPipelineDefaultChange, OwnedPipelineList, OwnedPipelineRecord, PipelineChange,
+  PipelineCreate, PipelineDefaultChange, PipelineEdge, PipelineList, PipelineNode, PipelineRecord,
+  PipelineSummary, PipelineVersion,
 };
 use policy::job_review::{Edge, Node, Pipeline};
 use serde::de::DeserializeOwned;
@@ -21,6 +22,14 @@ const NAME_MOST: usize = 120;
 
 fn invalid(why: impl std::fmt::Display) -> Refused {
   Refused::new(StatusCode::BAD_REQUEST, why.to_string()).with_code("pipeline-invalid")
+}
+
+fn missing_version(name: &str, version: i64) -> Refused {
+  Refused::new(
+    StatusCode::NOT_FOUND,
+    format!("no pipeline {name} stands, or it has no version {version}"),
+  )
+  .with_code("no-pipeline")
 }
 
 fn missing(name: &str) -> Refused {
@@ -60,9 +69,25 @@ fn named(name: &str) -> Result<&str, Refused> {
   Ok(name)
 }
 
+// A name read as one a pipeline stands under; no pipeline stands under any other, so it is answered as missing.
+fn standable(name: &str) -> Result<&str, Refused> {
+  named(name).map_err(|_| missing(name))
+}
+
 // The path's name, read as a pipeline's.
 fn path_name(call: &Call) -> Result<String, Refused> {
-  call.param("name").map(str::to_owned).ok_or_else(|| bad("the path names a pipeline"))
+  let name = call.param("name").ok_or_else(|| bad("the path names a pipeline"))?;
+
+  standable(name).map(str::to_owned)
+}
+
+// The path's owner.
+fn path_owner(call: &Call) -> Result<String, Refused> {
+  call
+    .param("owner")
+    .and_then(pipeline_store::owner_label)
+    .map(str::to_owned)
+    .ok_or_else(|| bad("the path names an owner by a label with no slash or control character"))
 }
 
 // The nodes and the edges of a call as the policy's types: the two share their field names, so the one is read
@@ -90,8 +115,13 @@ fn written_by(call: &Call) -> String {
   }
 }
 
+// The pipeline's record under its bare name: `default` marks the shared default on a shared one, and the owner's
+// choice on an owner's.
 async fn record(db: &sea_orm::DatabaseConnection, pipeline: &Pipeline) -> Result<PipelineRecord, Refused> {
-  let default = pipeline_store::default_name(db).await?;
+  let default = match pipeline_store::owner_of(&pipeline.name) {
+    Some(owner) => pipeline_store::owner_default(db, owner).await?,
+    None => Some(pipeline_store::default_name(db).await?),
+  };
   let versions = pipeline_store::written(db, &pipeline.name)
     .await?
     .into_iter()
@@ -103,8 +133,8 @@ async fn record(db: &sea_orm::DatabaseConnection, pipeline: &Pipeline) -> Result
     .collect();
 
   Ok(PipelineRecord {
-    default: default == pipeline.name,
-    name: pipeline.name.clone(),
+    default: default.as_ref() == Some(&pipeline.name),
+    name: pipeline_store::bare(&pipeline.name).to_owned(),
     version: pipeline.version,
     node: through(&pipeline.node)?,
     edge: through(&pipeline.edge)?,
@@ -124,11 +154,23 @@ async fn saved(
   let db = &ground.db;
   let version = pipeline_store::save(db, name, node, edge, by).await?;
   let pipeline = pipeline_store::version_of(db, name, Some(version)).await?.ok_or_else(|| {
+    let name = pipeline_store::bare(name);
+
     Refused::failed(format!("pipeline {name} version {version} was written and is not read"))
   })?;
 
   node_agents::declare(ground, &pipeline).await.map_err(Refused::failed)?;
   record(db, &pipeline).await
+}
+
+fn summary(held: pipeline_store::Standing, default: impl Fn(&str) -> bool) -> PipelineSummary {
+  PipelineSummary {
+    default: default(&held.name),
+    name: held.name,
+    version: held.latest.version,
+    written_by: held.latest.written_by,
+    written_at: held.latest.written_at,
+  }
 }
 
 /// The pipelines that stand, and the default one's name.
@@ -144,13 +186,7 @@ impl Route for ListPipelines {
     let pipelines = pipeline_store::standing(db)
       .await?
       .into_iter()
-      .map(|held| PipelineSummary {
-        default: held.name == default,
-        name: held.name,
-        version: held.latest.version,
-        written_by: held.latest.written_by,
-        written_at: held.latest.written_at,
-      })
+      .map(|held| summary(held, |name| name == default))
       .collect();
     let listed = PipelineList { default, pipelines };
 
@@ -199,11 +235,7 @@ impl Route for ReadPipeline {
     let db = &call.ground().db;
     let Some(pipeline) = pipeline_store::version_of(db, &name, version).await? else {
       return Err(match version {
-        Some(version) => Refused::new(
-          StatusCode::NOT_FOUND,
-          format!("no pipeline {name} stands, or it has no version {version}"),
-        )
-        .with_code("no-pipeline"),
+        Some(version) => missing_version(&name, version),
         None => missing(&name),
       });
     };
@@ -294,7 +326,7 @@ impl Route for PutPipelineDefault {
     let ask: PipelineDefaultChange = asked(&mut call).await?;
     let db = &call.ground().db;
 
-    if pipeline_store::current(db, &ask.name).await?.is_none() {
+    if pipeline_store::current(db, standable(&ask.name)?).await?.is_none() {
       return Err(missing(&ask.name));
     }
 
@@ -305,3 +337,251 @@ impl Route for PutPipelineDefault {
 }
 
 agency_server::moved!(PutPipelineDefault);
+
+// The owner's choice as the list says it.
+fn chosen_of(stored: String) -> OwnedPipelineDefault {
+  OwnedPipelineDefault {
+    shared: pipeline_store::owner_of(&stored).is_none(),
+    name: pipeline_store::bare(&stored).to_owned(),
+  }
+}
+
+async fn owned_list(db: &sea_orm::DatabaseConnection, owner: &str) -> Result<Response, Refused> {
+  let chosen = pipeline_store::owner_default(db, owner).await?;
+  let default = pipeline_store::default_name(db).await?;
+  let own = pipeline_store::standing_of(db, owner).await?;
+  let shared = pipeline_store::standing(db)
+    .await?
+    .into_iter()
+    .filter(|held| own.iter().all(|mine| mine.name != held.name))
+    .map(|held| summary(held, |name| name == default))
+    .collect();
+  let pipelines = own
+    .into_iter()
+    .map(|held| {
+      summary(held, |name| chosen.as_deref() == Some(pipeline_store::owned_name(owner, name).as_str()))
+    })
+    .collect();
+  let listed = OwnedPipelineList {
+    default: chosen.map(chosen_of),
+    pipelines,
+    shared,
+  };
+
+  Ok(answer(StatusCode::OK, serde_json::to_value(listed).map_err(Refused::failed)?))
+}
+
+// The stored name of `owner`'s own pipeline `name`; a shared one is not reached.
+async fn own_name(db: &sea_orm::DatabaseConnection, owner: &str, name: &str) -> Result<String, Refused> {
+  let stored = pipeline_store::owned_name(owner, name);
+
+  if pipeline_store::current(db, &stored).await?.is_none() {
+    return Err(missing(name));
+  }
+
+  Ok(stored)
+}
+
+/// What one owner's jobs can run: its own pipelines, the shared ones beside them, and its default.
+pub struct ListOwnedPipelines;
+
+impl Route for ListOwnedPipelines {
+  const METHOD: Method = Method::GET;
+  const PATH: &'static str = "/owned-pipelines/{owner}";
+
+  async fn answer(&self, call: Call) -> Result<Response, Refused> {
+    owned_list(&call.ground().db, &path_owner(&call)?).await
+  }
+}
+
+agency_server::moved!(ListOwnedPipelines);
+
+/// The pipeline an owner's jobs run where their items name none.
+pub struct ChangeOwnedDefault;
+
+impl Route for ChangeOwnedDefault {
+  const METHOD: Method = Method::PATCH;
+  const PATH: &'static str = "/owned-pipelines/{owner}";
+
+  async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
+    let owner = path_owner(&call)?;
+    let ask: OwnedPipelineDefaultChange = asked(&mut call).await?;
+    let db = &call.ground().db;
+    let stored = match ask.default.as_deref() {
+      None => None,
+      Some(name) => {
+        let own = pipeline_store::owned_name(&owner, standable(name)?);
+
+        if pipeline_store::current(db, &own).await?.is_some() {
+          Some(own)
+        } else if pipeline_store::current(db, name).await?.is_some() {
+          Some(name.to_owned())
+        } else {
+          return Err(missing(name));
+        }
+      }
+    };
+
+    pipeline_store::set_owner_default(db, &owner, stored.as_deref()).await?;
+    owned_list(db, &owner).await
+  }
+}
+
+agency_server::moved!(ChangeOwnedDefault);
+
+/// A pipeline of an owner's defined: its first version.
+pub struct CreateOwnedPipeline;
+
+impl Route for CreateOwnedPipeline {
+  const METHOD: Method = Method::POST;
+  const PATH: &'static str = "/owned-pipelines/{owner}";
+
+  async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
+    let owner = path_owner(&call)?;
+    let ask: PipelineCreate = asked(&mut call).await?;
+    let name = named(&ask.name)?;
+    let stored = pipeline_store::owned_name(&owner, name);
+    let db = &call.ground().db;
+
+    if pipeline_store::current(db, name).await?.is_some()
+      || pipeline_store::current(db, &stored).await?.is_some()
+    {
+      return Err(conflict(
+        "pipeline-exists",
+        format!("pipeline {name} stands already, as a shared one or as the owner's own"),
+      ));
+    }
+
+    let record = saved(call.ground(), &written_by(&call), &stored, &ask.node, &ask.edge).await?;
+
+    Ok(answer(StatusCode::CREATED, serde_json::to_value(record).map_err(Refused::failed)?))
+  }
+}
+
+agency_server::moved!(CreateOwnedPipeline);
+
+/// Every pipeline of an owner's removed with its default, or none of them.
+pub struct DeleteOwnedPipelines;
+
+impl Route for DeleteOwnedPipelines {
+  const METHOD: Method = Method::DELETE;
+  const PATH: &'static str = "/owned-pipelines/{owner}";
+
+  async fn answer(&self, call: Call) -> Result<Response, Refused> {
+    let owner = path_owner(&call)?;
+    let db = &call.ground().db;
+
+    for held in pipeline_store::standing_of(db, &owner).await? {
+      if pipeline_store::in_use(db, &pipeline_store::owned_name(&owner, &held.name)).await? {
+        return Err(conflict(
+          "pipeline-in-use",
+          format!(
+            "a job that has not ended runs on pipeline {}; none is removed before that job has ended",
+            held.name
+          ),
+        ));
+      }
+    }
+
+    pipeline_store::remove_owned(db, &owner).await?;
+
+    // Removed ones too, so a call made again withdraws the agents an earlier one failed to.
+    for stored in pipeline_store::ever_of(db, &owner).await? {
+      pipeline_graph::remove(call.ground(), &stored).await.map_err(Refused::failed)?;
+    }
+
+    Ok(answer(StatusCode::NO_CONTENT, Value::Null))
+  }
+}
+
+agency_server::moved!(DeleteOwnedPipelines);
+
+/// One pipeline as an owner reads it: its own, else the shared one of the name.
+pub struct ReadOwnedPipeline;
+
+impl Route for ReadOwnedPipeline {
+  const METHOD: Method = Method::GET;
+  const PATH: &'static str = "/owned-pipelines/{owner}/{name}";
+
+  async fn answer(&self, call: Call) -> Result<Response, Refused> {
+    let owner = path_owner(&call)?;
+    let name = path_name(&call)?;
+    let version = query_number(&call, "version")?;
+    let db = &call.ground().db;
+    let own = pipeline_store::owned_name(&owner, &name);
+    // Whose the name is is settled before the version, so a version the owner's lacks never reads the shared one.
+    let shared = pipeline_store::current(db, &own).await?.is_none();
+    let stored = if shared { name.as_str() } else { own.as_str() };
+    let Some(pipeline) = pipeline_store::version_of(db, stored, version).await? else {
+      return Err(match version {
+        Some(version) => missing_version(&name, version),
+        None => missing(&name),
+      });
+    };
+    let read = OwnedPipelineRecord {
+      shared,
+      record: record(db, &pipeline).await?,
+    };
+
+    Ok(answer(StatusCode::OK, serde_json::to_value(read).map_err(Refused::failed)?))
+  }
+}
+
+agency_server::moved!(ReadOwnedPipeline);
+
+/// The next version of a pipeline of an owner's own.
+pub struct ChangeOwnedPipeline;
+
+impl Route for ChangeOwnedPipeline {
+  const METHOD: Method = Method::PUT;
+  const PATH: &'static str = "/owned-pipelines/{owner}/{name}";
+
+  async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
+    let ask: PipelineChange = asked(&mut call).await?;
+    let (owner, name) = (path_owner(&call)?, path_name(&call)?);
+    let stored = own_name(&call.ground().db, &owner, &name).await?;
+    let record = saved(call.ground(), &written_by(&call), &stored, &ask.node, &ask.edge).await?;
+
+    Ok(answer(StatusCode::OK, serde_json::to_value(record).map_err(Refused::failed)?))
+  }
+}
+
+agency_server::moved!(ChangeOwnedPipeline);
+
+/// A pipeline of an owner's own removed: its versions stay.
+pub struct DeleteOwnedPipeline;
+
+impl Route for DeleteOwnedPipeline {
+  const METHOD: Method = Method::DELETE;
+  const PATH: &'static str = "/owned-pipelines/{owner}/{name}";
+
+  async fn answer(&self, call: Call) -> Result<Response, Refused> {
+    let (owner, name) = (path_owner(&call)?, path_name(&call)?);
+    let db = &call.ground().db;
+    let stored = own_name(db, &owner, &name).await?;
+
+    if pipeline_store::owner_default(db, &owner).await?.as_deref() == Some(stored.as_str()) {
+      return Err(conflict(
+        "default-pipeline",
+        format!("pipeline {name} is the owner's default; another is named before it is removed"),
+      ));
+    }
+
+    if pipeline_store::in_use(db, &stored).await? {
+      return Err(conflict(
+        "pipeline-in-use",
+        format!("a job that has not ended runs on pipeline {name}; it is removed once that job has ended"),
+      ));
+    }
+
+    if !pipeline_store::remove(db, &stored).await? {
+      return Err(missing(&name));
+    }
+
+    pipeline_graph::remove(call.ground(), &stored).await.map_err(Refused::failed)?;
+
+    Ok(answer(StatusCode::NO_CONTENT, Value::Null))
+  }
+}
+
+agency_server::moved!(DeleteOwnedPipeline);

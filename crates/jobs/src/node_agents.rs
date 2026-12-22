@@ -4,6 +4,7 @@
 //! one goes out on the seat given of it for the launch's account, so the seat, the quota and the road are those of
 //! any seat. In agency's own process each call is made there; a pipeline standing apart asks agency over its routes.
 
+use crate::pipeline_store::bare;
 use agency_server::control::declarations;
 use agency_server::places::Ground;
 use agency_server::role_agents;
@@ -194,7 +195,7 @@ pub async fn declare(ground: &Ground, pipeline: &Pipeline) -> Result<(), String>
     let Some(agent) = &node.declare else { continue };
     let name = declaration_name(&pipeline.name, node);
 
-    put(ground, &name, &label(&pipeline.name, node), node, agent).await?;
+    put(ground, &name, &label(bare(&pipeline.name), node), node, agent).await?;
     kept.push(name);
   }
 

@@ -506,7 +506,9 @@ async fn words_of(
   let count = standing.stages.len();
   let (Some(node), Some(stage)) = (pipeline.find(key), pipeline_graph::stage_of(&pipeline, key, count))
   else {
-    return Err(format!("pipeline {} holds no stage for node {key}", pipeline.name));
+    let name = crate::pipeline_store::bare(&pipeline.name);
+
+    return Err(format!("pipeline {name} holds no stage for node {key}"));
   };
 
   if node.kind == NodeKind::Tool {
