@@ -21,7 +21,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use agency_jobs::control::work::reap_stale;
-use agency_jobs::sessions::JobSessions;
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::herdr_backend::SessionChanged;
@@ -1863,18 +1862,13 @@ async fn a_job_s_send_in_a_pane_of_its_own_stays_kept_through_every_pass_and_is_
   let restarted = HerdrSessions::new(places.clone());
 
   assert!(
-    restarted.held_scope(&started.id).await.is_err(),
-    "a fresh process holds no thrown-away session of its own"
-  );
-  assert!(
     restarted.read_state(&started.id, None).await.is_ok(),
     "the carried session's state answers by its id"
   );
 
-  // A word said to the job's session, which this process does not hold, takes the job's road and is never
-  // refused as ended: it goes into the picked-up send while its program reads working, at once where the send
-  // already listens and otherwise on the pass that offers kept words again (docs/agent-control.md, 「Words for a
-  // running job」).
+  // A word said to the job, whose session this process does not hold, is never refused as ended: it goes
+  // into the picked-up send while its program reads working, at once where the send already listens and
+  // otherwise on the pass that offers kept words again (docs/agent-control.md, 「Words for a running job」).
   scratch
     .run(
       r#"UPDATE "jobs" SET "session_id" = $1 WHERE "id" = 80"#,
@@ -1885,14 +1879,9 @@ async fn a_job_s_send_in_a_pane_of_its_own_stays_kept_through_every_pass_and_is_
 
   let word = "check the other branch too";
   let ask = agency_jobs::words::asked(json!({ "words": word })).unwrap();
-  let said = agency_jobs::words::to_session(
-    ground.clone(),
-    Arc::new(JobSessions::Here(Arc::new(restarted))),
-    &started.id.0,
-    ask,
-  )
-  .await
-  .expect("words to a running job's session are taken");
+  let said = agency_jobs::words::to_job_named(ground.clone(), 80, ask)
+    .await
+    .expect("words to a running job are taken");
 
   assert_eq!(said.job_id, Some(80));
   assert!(
@@ -1985,7 +1974,10 @@ async fn a_job_s_send_in_a_pane_of_its_own_stays_kept_through_every_pass_and_is_
   assert_eq!(unhanded().await, 0, "a note the send took is no longer kept for its next send");
 
   // The job's report ends with what it was told while it ran: the word and the note, each as said.
-  let report = agency_jobs::words::report(scratch.db(), 80).await.unwrap().expect("a report of words");
+  let report = agency_jobs::words::with_words(scratch.db(), 80, None)
+    .await
+    .unwrap()
+    .expect("a report of words");
 
   assert!(report.contains(word) && report.contains(note), "{report}");
 

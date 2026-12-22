@@ -355,15 +355,15 @@ pub struct Follow {
   handled: Mutex<BTreeMap<String, String>>,
 }
 
-/// The change carried on, read every few seconds beside the deployment watch (docs/agent-control.md, 「A change
-/// that goes live in several repositories keeps its order」): every entry whose commit stands deployed is taken
-/// back, and the next repository of that same change is started at once. A change reaching several repositories
-/// in order therefore goes live one behind the other without waiting a flush period for each, and a repository
-/// behind one whose deployment failed is never reached, since the failed entry stands in the record until a mend
-/// takes it and nothing is offered past an entry that is not live. The hourly flush begins what this pass missed.
-/// The items that ended are read only where a deployment moved to a commit its checkout holds since `state` last
-/// handled it, the first pass after a start counting every deployment as moved; `state` is kept as handled only
-/// once every live entry was taken back.
+/// The change carried on, read every few seconds beside the deployment watch: every entry whose commit
+/// stands deployed is taken back, and the next repository of that same change is started at once. A change
+/// reaching several repositories in order therefore goes live one behind the other without waiting a flush
+/// period for each, and a repository behind one whose deployment failed is never reached, since the failed
+/// entry stands in the record until a mend takes it and nothing is offered past an entry that is not live.
+/// The hourly flush begins what this pass missed. The items that ended are read only where a deployment
+/// moved to a commit its checkout holds since `state` last handled it, the first pass after a start
+/// counting every deployment as moved; `state` is kept as handled only once every live entry was taken
+/// back.
 pub async fn follow(
   vars: &BTreeMap<String, String>,
   checkouts: &BTreeMap<String, PathBuf>,

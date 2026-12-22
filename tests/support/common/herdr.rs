@@ -39,20 +39,13 @@ struct Arrangement {
   tabs: Vec<(String, String, String)>,
   panes: Vec<ModelPane>,
   made: u32,
-  asked: Vec<String>,
-  // The words put into panes and the keys typed into them, in order; and whether a run asked to stop
-  // ends itself, its pane going with it.
+  // The words put into panes, in order.
   prompts: Vec<(String, String)>,
-  keys: Vec<(String, Vec<String>)>,
-  ends_when_asked: bool,
-  refuses_prompts: bool,
   // What the agent in each pane is doing, for a test that plays the program; none of it answered until a test
   // says, so a herdr that reads no agent stands silent.
   agents: Vec<(String, String)>,
   // The words typed into panes rather than put as a prompt.
   typed: Vec<(String, String)>,
-  // A pane whose program ends right after the next picture is read, its pane going with it.
-  ends_after_snapshot: Option<String>,
   // The panes whose program writes each word put into it down in its transcript, as a queued word.
   transcripts: Vec<(String, PathBuf)>,
 }
@@ -223,7 +216,7 @@ impl Arrangement {
       "agent.prompt" => {
         let pane = text("target");
 
-        if self.refuses_prompts || !self.panes.iter().any(|one| one.id == pane) {
+        if !self.panes.iter().any(|one| one.id == pane) {
           return Value::Null;
         }
 
@@ -231,11 +224,6 @@ impl Arrangement {
 
         if let Some((_, transcript)) = self.transcripts.iter().find(|(one, _)| *one == pane) {
           queued(transcript, &text("text"));
-        }
-
-        if self.ends_when_asked {
-          self.panes.retain(|one| one.id != pane);
-          self.tidy();
         }
 
         json!({ "type": "ok" })
@@ -256,15 +244,7 @@ impl Arrangement {
       "pane.list" if !self.agents.is_empty() => json!({
         "panes": self.panes.iter().map(|pane| json!({ "pane_id": pane.id })).collect::<Vec<_>>(),
       }),
-      "pane.send_keys" => {
-        let keys: Vec<String> = params
-          .get("keys")
-          .and_then(|keys| serde_json::from_value(keys.clone()).ok())
-          .unwrap_or_default();
-
-        self.keys.push((text("pane_id"), keys));
-        json!({ "type": "ok" })
-      }
+      "pane.send_keys" => json!({ "type": "ok" }),
       "workspace.move" => {
         let id = text("workspace_id");
         let Some(at) = self.workspaces.iter().position(|workspace| workspace.id == id) else {
@@ -302,14 +282,7 @@ impl Arrangement {
         json!({ "type": "ok" })
       }
       "session.snapshot" => {
-        let seen = json!({ "snapshot": self.snapshot() });
-
-        if let Some(pane) = self.ends_after_snapshot.take() {
-          self.panes.retain(|one| one.id != pane);
-          self.tidy();
-        }
-
-        seen
+        json!({ "snapshot": self.snapshot() })
       }
       _ => Value::Null,
     }
@@ -348,7 +321,6 @@ impl HerdrModel {
           let result = {
             let mut arrangement = answering.lock().unwrap();
 
-            arrangement.asked.push(method.clone());
             arrangement.answer(&method, &request["params"])
           };
           let frame = if result.is_null() {
@@ -393,89 +365,14 @@ impl HerdrModel {
     (workspace, pane)
   }
 
-  /// One more tab in a workspace running a command; answers its pane.
-  pub fn tab(&self, workspace: &str, command: Option<&[&str]>) -> String {
-    let root = match command {
-      Some(command) => json!({ "type": "pane", "command": command }),
-      None => json!({ "type": "pane" }),
-    };
-
-    self.call("layout.apply", json!({ "workspace_id": workspace, "root": root }))["layout"]["root"]["pane_id"]
-      .as_str()
-      .unwrap()
-      .to_owned()
-  }
-
-  /// A pane's process standing in another folder from here on, as one an earlier deployment started.
-  pub fn stands_in(&self, pane: &str, cwd: &Path) {
-    let mut held = self.held.lock().unwrap();
-
-    if let Some(one) = held.panes.iter_mut().find(|one| one.id == pane) {
-      one.cwd = Some(cwd.to_string_lossy().into_owned());
-    }
-  }
-
-  /// The folder each pane of the workspace carrying this token was started in.
-  pub fn folders_of(&self, token: &str, value: &str) -> Vec<Option<String>> {
-    let held = self.held.lock().unwrap();
-    let Some(workspace) = held.workspaces.iter().find(|workspace| {
-      workspace.tokens.as_ref().and_then(|tokens| tokens.get(token)).and_then(Value::as_str) == Some(value)
-    }) else {
-      return vec![];
-    };
-
-    held
-      .panes
-      .iter()
-      .filter(|pane| pane.workspace == workspace.id)
-      .map(|pane| pane.cwd.clone())
-      .collect()
-  }
-
-  pub fn workspaces(&self) -> Vec<ModelWorkspace> {
-    self.held.lock().unwrap().workspaces.clone()
-  }
-
   pub fn panes(&self) -> Vec<ModelPane> {
     self.held.lock().unwrap().panes.clone()
-  }
-
-  /// The panes of the workspace carrying this token, each by its command, a shell's as empty.
-  pub fn commands_of(&self, token: &str, value: &str) -> Vec<Vec<String>> {
-    let held = self.held.lock().unwrap();
-    let Some(workspace) = held.workspaces.iter().find(|workspace| {
-      workspace.tokens.as_ref().and_then(|tokens| tokens.get(token)).and_then(Value::as_str) == Some(value)
-    }) else {
-      return vec![];
-    };
-
-    held
-      .panes
-      .iter()
-      .filter(|pane| pane.workspace == workspace.id)
-      .map(|pane| pane.command.clone().unwrap_or_default())
-      .collect()
-  }
-
-  /// A run asked to stop ends itself from here on, its pane going with it.
-  pub fn ends_when_asked(&self) {
-    self.held.lock().unwrap().ends_when_asked = true;
-  }
-
-  /// Words put into a pane are refused from here on, as a pane waiting on a person refuses them.
-  pub fn refuses_prompts(&self) {
-    self.held.lock().unwrap().refuses_prompts = true;
   }
 
   /// Words put into a pane are written down in this transcript from here on, as Claude Code queues a word put in
   /// while it works.
   pub fn writes_words_into(&self, pane: &str, transcript: &Path) {
     self.held.lock().unwrap().transcripts.push((pane.to_owned(), transcript.to_path_buf()));
-  }
-
-  /// A pane carrying a run's token.
-  pub fn carry(&self, pane: &str, run: &str) {
-    self.call("pane.report_metadata", json!({ "pane_id": pane, "tokens": { "run": run } }));
   }
 
   /// What the agent in a pane is doing, as a test playing the program says.
@@ -494,22 +391,6 @@ impl HerdrModel {
   /// The words put into panes, each with its pane.
   pub fn prompts(&self) -> Vec<(String, String)> {
     self.held.lock().unwrap().prompts.clone()
-  }
-
-  /// The keys typed into panes, each with its pane.
-  pub fn keys(&self) -> Vec<(String, Vec<String>)> {
-    self.held.lock().unwrap().keys.clone()
-  }
-
-  /// A pane whose program ends right after the next picture is read, as a head pane's loop that stops
-  /// between two readings takes its pane, and the workspace whose one pane it is, with it.
-  pub fn ends_after_next_snapshot(&self, pane: &str) {
-    self.held.lock().unwrap().ends_after_snapshot = Some(pane.to_owned());
-  }
-
-  /// How many times a method was asked.
-  pub fn asked(&self, method: &str) -> usize {
-    self.held.lock().unwrap().asked.iter().filter(|asked| *asked == method).count()
   }
 }
 

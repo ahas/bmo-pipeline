@@ -424,7 +424,8 @@ async fn told(
       let Some(question) = data["id"].as_i64() else { return Ok(()) };
 
       // An ask the supervisor has let stand is put to the same supervisor again, in the notice already there, and
-      // nothing else is asked on that seat until it is answered (docs/agent-control.md, 「The ask is put again」).
+      // nothing else is asked on that seat until it is answered (docs/agent-control.md, 「A free seat asks
+      // for the top item of its place」).
       if crate::queue::take::retold_now(db, vars, service, question).await? {
         return Ok(());
       }

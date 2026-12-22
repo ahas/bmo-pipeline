@@ -77,19 +77,13 @@ async fn a_jobs_report_carries_the_words_said_into_its_send_and_what_became_of_t
       .await;
   }
 
-  let report = words::report(scratch.db(), 7).await.unwrap().unwrap();
+  let report = words::with_words(scratch.db(), 7, Some("the answer".into())).await.unwrap().unwrap();
 
+  assert!(report.starts_with("the answer\n\nWords said into this job's send"), "{report}");
   assert!(
     report.contains("run the tests before you report\n  The send took the words.")
       && report.contains("and say what changed\n  The send ended without taking the words."),
     "{report}"
-  );
-  assert!(
-    words::with_words(scratch.db(), 7, Some("the answer".into()))
-      .await
-      .unwrap()
-      .unwrap()
-      .starts_with("the answer\n\nWords said into this job's send")
   );
   assert_eq!(words::with_words(scratch.db(), 8, None).await.unwrap(), None);
 }
@@ -119,7 +113,6 @@ async fn a_word_is_told_in_the_first_report_after_it_and_in_no_later_one() {
     Some("the answer".to_owned()),
     "a word told once is told no more"
   );
-  assert_eq!(words::report(scratch.db(), 9).await.unwrap(), None);
 
   said("prompt", "and run the browser tests").await;
 

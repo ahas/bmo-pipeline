@@ -152,16 +152,6 @@ impl Held {
     json!({ "items": held, "more": false })
   }
 
-  /// The label values put, each as its key and the values put, in order.
-  pub fn label_values(&self) -> Vec<(String, Value)> {
-    self
-      .calls
-      .iter()
-      .filter(|call| call.method == Method::PUT && call.path.starts_with("/label-values/"))
-      .map(|call| (call.path.trim_start_matches("/label-values/").to_owned(), call.body["values"].clone()))
-      .collect()
-  }
-
   /// The instructions withdrawn, by their id.
   pub fn withdrawn(&self) -> Vec<String> {
     self

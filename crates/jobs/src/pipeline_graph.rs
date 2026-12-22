@@ -99,13 +99,6 @@ pub fn install(pipeline: Pipeline) -> Result<(), String> {
   Ok(())
 }
 
-/// Stands `pipeline` under its name and registers the agents its nodes declare, which are changed where the
-/// pipeline stood before and removed where no node declares them now.
-pub async fn stand(ground: &Ground, pipeline: Pipeline) -> Result<(), String> {
-  install(pipeline.clone())?;
-  crate::node_agents::declare(ground, &pipeline).await
-}
-
 /// Takes the pipeline named `name` off as the one its name stands for, with the agents its nodes declared and the
 /// seats given of them. Its versions stay, so a job that began on one runs on it to its end.
 pub async fn remove(ground: &Ground, name: &str) -> Result<(), String> {
@@ -808,8 +801,9 @@ fn check_loops(pipeline: &Pipeline) -> Result<(), String> {
 
 // Why a node cannot do what its kind says: the job starts on a work node, a tool node names its tool and no other
 // node does, a work or check node names its role, an instruction node has a seat to run on and every node but a
-// tool node has words, a review reviews the work or instruction node right before it and sends it back to it, and
-// only a work node, or a review right after a repeated node, repeats.
+// tool node has words, a review reviews the work or instruction node right before it (one standing aside, a
+// check node too) and sends it back to it, and only a work node, or a review right after a repeated node,
+// repeats.
 fn check_kinds(pipeline: &Pipeline) -> Result<(), String> {
   let name = &pipeline.name;
 

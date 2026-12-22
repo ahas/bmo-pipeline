@@ -1,28 +1,22 @@
-//! Words said into a run's working send (docs/agent-control.md, 「Words that arrive while a send is
-//! working」): a run's session reached by its id, offered to the send it is working and answered with what
-//! became of them; and a repository's worker reached by the repository, offered to the job's send going in
-//! its checkout, or where nothing works there carried in a send of its own on the worker's session under
-//! the worker's own lock and clock (docs/agent-control.md, 「Words said to a worker」).
-//!
-//! The session push is the door: what the run took is repeated to any later send of the same run, and an
-//! offer the send did not take is answered refused as the send ends. Agency keeps no words for a run past
-//! the answer, so a refused word belongs to whoever said it, which may say it again as a send of its own.
+//! Words said into a job's working send (docs/agent-control.md, 「Words that arrive while a send is
+//! working」): a job reached by its id, or a repository's worker reached by the repository, offered to the
+//! job's send going in its checkout, or where nothing works there carried in a send of its own on the
+//! worker's session under the worker's own lock and clock (docs/agent-control.md, 「Words said to a
+//! worker」).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use agent_session::{Aside, Fault, FaultKind, Scope, SessionId, Sessions};
 use axum::http::StatusCode;
 use base64::Engine as _;
 use bmo_agency_client::{WordsAsk, WordsSaid, WordsSent};
 use policy::fill_marks;
 use policy::worker_words::WORKER_WORDS;
-use store::{all, one};
+use store::all;
 
 use crate::job_words;
-use crate::sessions::JobSessions;
 use agency_server::control::{Refused, bad};
 use agency_server::door::aside;
 use agency_server::door::resident::{AsideOutcome, Overrun, Overtime, Watch};
@@ -37,9 +31,6 @@ use agency_server::{Refusal, now_ms};
 /// Who the owner of the deployment says a word in the control port's name.
 pub const OWNER: &str = "owner";
 
-/// The states a slot request carries while its run goes.
-const OPEN: [&str; 3] = ["waiting", "reserved", "active"];
-
 /// The line a word's words and what became of them stand as in a run's log.
 const WORD_LINE: &str = "word";
 
@@ -48,18 +39,6 @@ static HANDING: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::
 
 fn handing() -> MutexGuard<'static, HashMap<String, String>> {
   HANDING.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn faulted(fault: Fault) -> Refused {
-  let status = match fault.kind {
-    FaultKind::Unknown => StatusCode::NOT_FOUND,
-    FaultKind::NoRun | FaultKind::Busy => StatusCode::CONFLICT,
-    FaultKind::RunEnded => StatusCode::GONE,
-    FaultKind::Unreachable => StatusCode::SERVICE_UNAVAILABLE,
-    FaultKind::Refused => StatusCode::UNPROCESSABLE_ENTITY,
-  };
-
-  Refused::new(status, fault.message).with_code(fault.kind.code())
 }
 
 /// The words a body says, read and checked: one word or one file at least, within the policy's bounds.
@@ -105,105 +84,6 @@ pub fn asked(body: serde_json::Value) -> Result<WordsAsk, Refused> {
 /// Who says the words: the body's own name, the owner where it names none.
 pub fn sender(ask: &WordsAsk) -> String {
   ask.by.as_deref().map(str::trim).filter(|by| !by.is_empty()).unwrap_or(OWNER).to_owned()
-}
-
-/// Words said to a run's session: offered to the send it carries now, and answered with what became of
-/// them. A run whose session has ended is refused as ended, and one whose session stands at rest with its
-/// next send its caller's.
-pub async fn to_session(
-  ground: Arc<Ground>,
-  sessions: Arc<JobSessions>,
-  id: &str,
-  ask: WordsAsk,
-) -> Result<WordsSent, Refused> {
-  if ask.worker.is_some() {
-    return Err(bad("a run's session names no worker").with_field("worker"));
-  }
-
-  let session = SessionId(id.to_owned());
-  let held = sessions.held_scope(&session).await;
-
-  // A session a running job's send works in takes the job's road.
-  if held.is_ok()
-    && let Some(job) = job_words::working_in(&ground.db, id).await?
-  {
-    return to_job(&ground, job, ask).await;
-  }
-
-  let (agent, scope) = match held {
-    Ok(held) => held,
-    Err(fault) if fault.kind == FaultKind::Unknown => {
-      // A session this process does not hold may be one a job's send ran in: a send picked up across a restart,
-      // or one of an earlier stage, both of which address the job.
-      if let Some(job) = job_words::of_session(&ground.db, id).await? {
-        return to_job(&ground, job, ask).await;
-      }
-
-      return Err(if ended(&ground.db, id).await? {
-        Refused::new(StatusCode::GONE, format!("the run {id} has ended, so words said to it reach no send"))
-          .with_code("run-ended")
-      } else {
-        Refused::new(StatusCode::NOT_FOUND, format!("no run is named {id}")).with_code("unknown-session")
-      });
-    }
-    Err(fault) => return Err(faulted(fault)),
-  };
-
-  let Scope::Apart(apart) = &scope else {
-    return Err(
-      Refused::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!("{id} is no run: words to a room or a supervisor go by the room's own road"),
-      )
-      .with_code("not-a-run"),
-    );
-  };
-
-  let by = sender(&ask);
-
-  if !may_say(&ground, id, &by).await? {
-    return Err(
-      Refused::new(
-        StatusCode::FORBIDDEN,
-        format!(
-          "{by} may not say words to the run {id}: only the owner and the supervisor that asked for it"
-        ),
-      )
-      .with_code("not-the-sender"),
-    );
-  }
-
-  let job = job_of_session(&ground, id).await?;
-  let Some(run) = sessions.run_going(&session).await.map_err(faulted)? else {
-    return Err(
-      Refused::new(
-        StatusCode::CONFLICT,
-        format!("no run is going in {id}; the run's next send is its caller's"),
-      )
-      .with_code("no-run"),
-    );
-  };
-  // A job's session runs under its checkout, whose files stand under its key; any other under its agent's name.
-  let key = if job.is_some() { checkout_key(&agent) } else { agent.clone() };
-  let prompt = with_files(&ground, &key, &ask)?;
-
-  // The words stand in the run's record as they are said, and what became of them once the send answers.
-  let at = Where::at(&agent, &run, job.as_ref());
-
-  write_line(&ground, &at, "prompt", Some(WORD_LINE), &prompt).await?;
-
-  let said = sessions.push(&session, &prompt, &[], &[]).await.map_err(faulted)?;
-  let (word, note) = account_of(said, &apart.provider);
-
-  write_line(&ground, &at, "note", Some(WORD_LINE), &note).await?;
-
-  Ok(WordsSent {
-    said: word,
-    session_id: Some(id.to_owned()),
-    run: Some(run),
-    job_id: job.map(|job| job.id),
-    reason: (said != Aside::Delivered).then_some(note),
-  })
 }
 
 /// Words said to a repository's worker: the job's where one runs in one of its checkouts, into its send or kept
@@ -385,7 +265,7 @@ pub async fn to_job_named(ground: Arc<Ground>, id: i64, ask: WordsAsk) -> Result
   to_job(&ground, job, ask).await
 }
 
-/// Words said to a job, by its id or by a session a send of it ran in: kept on the job, offered to the send it
+/// Words said to a job: kept on the job, offered to the send it
 /// works now, and carried by its next send where none took them. A job that has ended refuses them as ended.
 async fn to_job(ground: &Ground, job: job_words::Job, ask: WordsAsk) -> Result<WordsSent, Refused> {
   if ask.worker.is_some() {
@@ -547,7 +427,6 @@ async fn word_send_can_stand(ground: &Ground, worker: &str) -> Result<(), Refuse
 struct JobAt {
   id: i64,
   worker: String,
-  room: Option<i64>,
 }
 
 impl JobAt {
@@ -555,7 +434,6 @@ impl JobAt {
     Ok(Self {
       id: row.try_get("", "id")?,
       worker: row.try_get("", "worker_name")?,
-      room: row.try_get("", "room_id")?,
     })
   }
 }
@@ -594,50 +472,6 @@ async fn checkouts_of(ground: &Ground, repository: &str) -> Result<Vec<Checkout>
       .map(|worker| Checkout { name: worker.name })
       .collect(),
   )
-}
-
-// The job whose send a session carries, where one does.
-async fn job_of_session(ground: &Ground, session: &str) -> Result<Option<JobAt>, Refused> {
-  let row = crate::job_rows::latest_of_session(&ground.db, session).await?;
-
-  Ok(row.as_ref().map(JobAt::of).transpose()?)
-}
-
-/// Whether a session id names a run that is no job's and has ended: the slot it was let in on is given back. A
-/// job's sessions are the job's, and answer as it does.
-async fn ended(db: &impl sea_orm::ConnectionTrait, session: &str) -> Result<bool, Refused> {
-  let seat = one(
-    db,
-    r#"SELECT "state" FROM "role_slot_requests" WHERE "session" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
-    vec![session.into()],
-  )
-  .await?;
-
-  if let Some(row) = seat
-    && let Ok(state) = row.try_get::<String>("", "state")
-    && !OPEN.contains(&state.as_str())
-  {
-    return Ok(true);
-  }
-
-  Ok(false)
-}
-
-/// Whether the sender may say to this run: the owner, or the supervisor that asked for it.
-async fn may_say(ground: &Ground, session: &str, by: &str) -> Result<bool, Refused> {
-  if by == OWNER {
-    return Ok(true);
-  }
-
-  let asked = one(
-    &ground.db,
-    r#"SELECT "asked_by" FROM "role_slot_requests" WHERE "session" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
-    vec![session.into()],
-  )
-  .await?
-  .and_then(|row| row.try_get::<Option<String>>("", "asked_by").ok().flatten());
-
-  Ok(asked.is_some_and(|asked| asked == by))
 }
 
 /// The words the run is told: every file said with them written where its program can read it, under the key
@@ -698,30 +532,14 @@ fn slug(text: &str) -> String {
 #[derive(Clone, Debug)]
 struct Where {
   agent: String,
-  kind: AgentKind,
   run: String,
-  chat: Option<i64>,
-  job: Option<i64>,
 }
 
 impl Where {
-  fn at(agent: &str, run: &str, job: Option<&JobAt>) -> Self {
-    Self {
-      agent: agent.to_owned(),
-      kind: AgentKind::of_job_or(job.map(|job| job.id), AgentKind::Unnamed),
-      run: run.to_owned(),
-      chat: job.and_then(|job| job.room),
-      job: job.map(|job| job.id),
-    }
-  }
-
   fn of_worker(worker: &str, run: &str) -> Self {
     Self {
       agent: worker.to_owned(),
-      kind: AgentKind::Checkout,
       run: run.to_owned(),
-      chat: None,
-      job: None,
     }
   }
 }
@@ -739,10 +557,10 @@ async fn write_line(
 
   let mut log = RunLog::new(Target {
     agent: at.agent.clone(),
-    kind: at.kind,
+    kind: AgentKind::Checkout,
     run: at.run.clone(),
-    chat_id: at.chat,
-    job_id: at.job,
+    chat_id: None,
+    job_id: None,
   })
   .keeping_launch();
   let line = Line {
@@ -769,27 +587,6 @@ async fn write_word(ground: &Ground, at: &Where, words: &str, note: &str) -> Res
   Ok(())
 }
 
-fn account_of(said: Aside, provider: &str) -> (WordsSaid, String) {
-  match said {
-    Aside::Delivered => (WordsSaid::Delivered, "The send took the words.".to_owned()),
-    Aside::Waiting => (
-      WordsSaid::Waiting,
-      "The send waits on a person's answer, so the words stayed out and go in once it is answered."
-        .to_owned(),
-    ),
-    Aside::Refused if !agency_server::door::resident::takes_words_mid_send(provider) => (
-      WordsSaid::Refused,
-      format!(
-        "The send's provider {provider} takes no words while a send works, so the words did not go in."
-      ),
-    ),
-    Aside::Refused => (
-      WordsSaid::Refused,
-      "The words did not go in: the send took none, so they belong to the run's next send.".to_owned(),
-    ),
-  }
-}
-
 fn held_line(missed: Missed) -> String {
   let held = &WORKER_WORDS.held;
 
@@ -812,12 +609,6 @@ fn word_run(worker: &str) -> String {
 /// what was said after it (docs/agent-control.md, 「Words for a running job」).
 pub fn told_key(job: i64) -> String {
   format!("job_words_told:{job}")
-}
-
-/// What a job's report says of the words said into it since its last report, read off its run's own log, none
-/// where no word was said since. A word and what became of it stand together.
-pub async fn report(db: &sea_orm::DatabaseConnection, job: i64) -> Result<Option<String>, Refusal> {
-  Ok(untold(db, job).await?.map(|(words, _)| words))
 }
 
 // The words said into the job that no report of it told yet, and the last line among them.
@@ -867,8 +658,8 @@ async fn untold(db: &sea_orm::DatabaseConnection, job: i64) -> Result<Option<(St
   Ok(Some((lines.join("\n"), last)))
 }
 
-/// A job's report with the words said into it since its last report, where any were; those words are told then,
-/// so no later report of the job carries them again.
+/// A job's report with the words said into it since its last report, read off its run's own log, where any
+/// were; those words are told then, so no later report of the job carries them again.
 pub async fn with_words(
   db: &sea_orm::DatabaseConnection,
   job: i64,

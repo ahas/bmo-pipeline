@@ -1,5 +1,5 @@
 //! The one judgement every Claude run is offered a login by, on a scratch store of the test's own and the
-//! windows agency keeps in it (docs/cache-fallback.md, 「The Claude Code road is a list of accounts」): a
+//! windows agency keeps in it (docs/cache-fallback.md, 「The Claude Code provider's accounts」): a
 //! login whose window is kept full is closed while the reading stands and not once it is stale, a run none of whose
 //! logins answers goes out on none, a full window rests the login it was met on and no other, one model's
 //! limit rests that model on its login and no other model, a login whose usage credits pay left open past its

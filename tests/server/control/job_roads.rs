@@ -1,4 +1,4 @@
-//! A job carried across its roads (docs/cache-fallback.md, 「One road resolution」; docs/api.md, 「assignments
+//! A job carried across its roads (docs/cache-fallback.md, 「The road judgement」; docs/api.md, 「assignments
 //! and jobs」): a send whose road stopped answering carried again on the next road, the same job, its prompt
 //! opened with the line saying it continues the work and its report saying where it ran; at most once on
 //! each provider; a failure of the work itself moving nothing; and a job whose item names its model carried
@@ -1713,7 +1713,7 @@ async fn a_first_launch_on_a_fresh_support_makes_its_worktree_before_the_pane_ro
 
 // A checkout keeping a session with runs behind it gets its launch's send: the carrier the launch hands it
 // writes `start` rather than the launch sitting silently in a program already carrying another send
-// (docs/agent-control.md, 「A worker's pane lock」).
+// (docs/agent-control.md, 「A checkout's lock」).
 struct Starts {
   lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -1766,8 +1766,8 @@ async fn a_launch_on_a_worker_with_runs_writes_start() {
 
 // A job whose agent's own road cannot answer for a clear reason — its key file gone, read before anything goes out —
 // moves onto the agent's fallback road, opening its send on the run log's handoff and keeping the road it moved
-// to on its row; a job whose road refuses for no clear reason moves nowhere (docs/role-agents.md, 「An agent's
-// fallback roads」).
+// to on its row; a job whose road refuses for no clear reason moves nowhere (docs/role-agents.md, 「An
+// agent's roads」).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_whose_agent_s_road_cannot_answer_for_a_clear_reason_goes_on_on_its_fallback_with_the_handoff()
  {
@@ -2176,7 +2176,7 @@ async fn a_job_on_its_agent_s_fallback_login_goes_out_on_it_again_on_its_next_se
 
 // A send its provider refused for the credit spent — the Anthropic API's words, with no status — moves the job onto
 // its agent's fallback road for the send after it, opening on the handoff, and the job goes on there to its end
-// (docs/role-agents.md, 「An agent's fallback roads」).
+// (docs/role-agents.md, 「An agent's roads」).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_whose_send_its_provider_refused_for_spent_credit_goes_on_on_its_agent_s_fallback() {
   let scratch = Scratch::new().await;

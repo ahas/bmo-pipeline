@@ -7,7 +7,7 @@ use agency_jobs::job_branches::take_up;
 use agency_jobs::job_moments::heard;
 use agency_jobs::job_review::{carried_on, forget_said, reported, say_done};
 use agency_jobs::node_agents::declaration_name;
-use agency_jobs::pipeline_graph::{Progress, install, stage_of, stand, steps};
+use agency_jobs::pipeline_graph::{Progress, install, stage_of, steps};
 use agency_server::job_listener::Moment;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
@@ -19,6 +19,7 @@ use policy::job_review::{Condition, Edge, NodeAgent, Pipeline};
 use serde_json::{Value, json};
 
 use super::job_reviews::{call, checkout_of, front, ground_on_peers, running_at, seated};
+use super::node_stages::stand;
 use crate::server::pipeline_graph::{forked, forked_with_tool, with_tool_and_instruction};
 use crate::support::grounds::{deepseek_balance, seeded_with, standalone};
 use crate::support::peers::Peers;

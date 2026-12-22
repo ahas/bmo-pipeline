@@ -1,9 +1,10 @@
-//! The queue's minute pass (docs/agent-control.md, 「An item's change is told to its orderer」, 「Every queue
-//! notice carries the queue's standing」): an open item whose `agent` or `role` label no launch takes told once
-//! for each label, at once as the owner changes an agent; a draft awaiting approval told once to the supervisor
-//! that ordered it, in its room or its parent's up the `raised-by` chain; a held item every item it waits on has
-//! ended told once to its orderer while it stays held; the standing's reasons, which say why each waiting item
-//! and each free seat does not start; and an item whose notices are switched off told of by none of these.
+//! The queue's minute pass (docs/agent-control.md, 「An item's change is told to its orderer」, 「The queue's
+//! standing, and why each item waits」): an open item whose `agent` or `role` label no launch takes told
+//! once for each label, at once as the owner changes an agent; a draft awaiting approval told once to the
+//! supervisor that ordered it, in its room or its parent's up the `raised-by` chain; a held item every item
+//! it waits on has ended told once to its orderer while it stays held; the standing's reasons, which say
+//! why each waiting item and each free seat does not start; and an item whose notices are switched off told
+//! of by none of these.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -1271,7 +1272,7 @@ async fn an_item_naming_an_agent_or_a_role_no_launch_takes_is_told_once_and_at_o
 
 // The standing offers each item the seats of the account it is for: that account's seat is free and offered, and
 // another person's seat, or one no one owns, is neither offered nor named busy for an item none names
-// (docs/agent-control.md, 「An idle agent is told to the orderers of the items it could take」).
+// (docs/agent-control.md, 「A free seat asks for the top item of its place」).
 #[test]
 fn the_standing_offers_the_seats_the_deployment_s_own_launch_takes_and_names_no_other_busy() {
   let platforms = coder("coder-platform", "model-a");

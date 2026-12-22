@@ -32,26 +32,12 @@ pub async fn close_merged(db: &DatabaseConnection, job: i64, merged: bool) -> Re
   .await
 }
 
-/// Every job at work or under review in a checkout, newest first: `id`, `worker_name`, `room_id`.
+/// Every job at work or under review in a checkout, newest first: `id`, `worker_name`.
 pub async fn live_in_checkout(db: &DatabaseConnection, checkout: &str) -> Result<Vec<QueryResult>, Fault> {
   all(
     db,
-    &format!(r#"SELECT "id", "worker_name", "room_id" FROM "jobs" WHERE "worker_name" = $1 AND "state" IN {LIVE} ORDER BY "id" DESC"#),
+    &format!(r#"SELECT "id", "worker_name" FROM "jobs" WHERE "worker_name" = $1 AND "state" IN {LIVE} ORDER BY "id" DESC"#),
     vec![checkout.into()],
-  )
-  .await
-}
-
-/// The latest job whose sends went on a session: `id`, `worker_name`, `session_id`, `room_id`.
-pub async fn latest_of_session(
-  db: &DatabaseConnection,
-  session: &str,
-) -> Result<Option<QueryResult>, Fault> {
-  one(
-    db,
-    r#"SELECT "id", "worker_name", "session_id", "room_id" FROM "jobs"
-       WHERE "session_id" = $1 ORDER BY "id" DESC LIMIT 1"#,
-    vec![session.into()],
   )
   .await
 }

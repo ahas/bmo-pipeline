@@ -1,4 +1,4 @@
-//! The work a harness hands the agency (docs/api.md, 「Assignments and jobs」): a worker held for an item,
+//! The work a harness hands the agency (docs/api.md, 「assignments and jobs」): a worker held for an item,
 //! the item handed over with its lease and run on that worker, and what a worker's session carries of the
 //! item and its documents.
 
@@ -174,8 +174,8 @@ async fn standing_checkout(db: &sea_orm::DatabaseConnection, checkout: String) -
   Ok(agency_server::queue::workers::standing_name(&standing, &checkout))
 }
 
-/// That an assignment's job has ended: the worker it held is free, whichever state the hold stood in and
-/// however the job ended (docs/api.md, 「assignments and jobs」).
+/// Releases an assignment still held or running, so the worker it held is free (docs/api.md, 「assignments
+/// and jobs」).
 async fn release(db: &sea_orm::DatabaseConnection, assignment_id: i64) -> Result<(), Refused> {
   run(
     db,
@@ -795,8 +795,8 @@ fn instruction_lines(instruction: &Value) -> Vec<String> {
   lines
 }
 
-/// The entry holding the sheet of the rows the services of the deployment left in a brain (the gate's
-/// `docs/reference-selection.md`), which says how a supervisor works with them and nothing a job does.
+/// The entry holding the sheet of the rows the services of the deployment left in a brain, which says how a
+/// supervisor works with them and nothing a job does.
 const SERVICES_SHEET: &str = "holders/sheet.md";
 
 /// A prompt with the entries the gate's reading attaches under a heading of their own, each
@@ -889,7 +889,7 @@ pub fn prompt_of(item: &Value, instruction: Option<&Value>) -> String {
   prompt
 }
 
-/// A job's prompt with its title, its first line that opens a heading of the first level, in the worker's language
+/// A job's prompt with its title, its first line that opens a heading of the first level, put into English
 /// (docs/worker-language.md, 「What agency writes for a worker」); the prompt as it stands where it has no title.
 pub async fn title_in_english(gate: &dyn agency_server::peers::gate::Gate, prompt: &str) -> String {
   let mut at = 0;
@@ -3032,7 +3032,7 @@ async fn kept_roads(
 }
 
 /// A road a job's send moved to inside its provider — the next Claude account, the one before it passed over
-/// for its own failure (docs/cache-fallback.md, 「The Claude Code road is a list of accounts」) — added to
+/// for its own failure (docs/cache-fallback.md, 「The Claude Code provider's accounts」) — added to
 /// the job's roads with why the one before was left.
 pub async fn add_road(ground: &Ground, id: i64, taken: &Road, reason: &str) {
   let mut values = roads_kept(ground, id).await.map(|(_, values)| values).unwrap_or_default();
@@ -3279,7 +3279,7 @@ async fn wait_for_road(
   }
 }
 
-/// A job carried across its roads (docs/cache-fallback.md, 「One road resolution」): each send goes out on
+/// A job carried across its roads (docs/cache-fallback.md, 「The road judgement」): each send goes out on
 /// the road the resolution answers for the job's worker now; a send whose road stopped answering is carried
 /// again on the next road, the same job in the same checkout, at most once on each provider, its prompt
 /// opened with the line saying it continues the work; where nothing in the order can answer, the job
@@ -3430,7 +3430,7 @@ pub async fn carry_job<C: Carrier>(
       // Where the road cannot answer for a clear reason — read before anything went out, or a send the provider
       // refused for the credential or a limit — the job moves onto its agent's next fallback road that answers, and
       // goes on there with the handoff of the session it leaves; a road refused for anything else is waited for
-      // (docs/role-agents.md, 「An agent's fallback roads」).
+      // (docs/role-agents.md, 「An agent's roads」).
       let clear = if left.is_empty() {
         resolution.clear()
       } else {
@@ -3784,8 +3784,7 @@ pub async fn carry_job<C: Carrier>(
 
 /// The supply a job's send takes on the road it goes out on (docs/supply.md, 「Choosing a source as a run
 /// starts」): the source chosen, kept for its launch and its walk under its checkout and its job and written on its
-/// row; or, where none is left, why.
-/// The supply a job's send goes out on; where `owned_passed`, a model the person owns refused the job on this
+/// row; or, where none is left, why. Where `owned_passed`, a model the person owns refused the job on this
 /// road, and its personal supply is passed over to the rest of its order.
 async fn supply_of_send(
   ground: &Ground,
@@ -4044,7 +4043,7 @@ async fn peak_closures(
 /// The next fallback road of a job that can answer now, after the road it stands on, with the reason the road
 /// before it gave: of its agent's roads, or, where its stage names none, of every seat it may be let in on. None
 /// where no fallback is left past it, or where one refuses for no clear reason, which is waited for as any road
-/// is (docs/role-agents.md, 「An agent's fallback roads」).
+/// is (docs/role-agents.md, 「An agent's roads」).
 async fn fallback_for_job(
   ground: &Ground,
   job: &Carried<'_>,
@@ -4221,7 +4220,6 @@ async fn standing_written(ground: &Ground, job: i64, road: &agency_server::order
   .await;
 }
 
-/// The logins a job's runs walk: its seat's owner's, none where its seat is gone or names no owner.
 /// Whom a job's runs are for, whose logins alone its roads walk (docs/supply.md, 「Who owns a login」): the owner of the
 /// seat it runs on, else the account its launch was for, else the account or the unit its holder, the supervisor or
 /// the seat that holds it, acts for; nobody's where none names an owner. A person's job walks the logins their supply reaches as the run's own start
@@ -7329,7 +7327,6 @@ async fn kept_prompt(db: &sea_orm::DatabaseConnection, id: i64, prompt: &str) {
   }
 }
 
-// What a job's send's end makes of the job, its run closed with it.
 /// Why a job's send ended short kept on the job, as the engine's error kind names it; a send the engine names no
 /// error for leaves what stands.
 async fn noted_cause(ground: &Ground, id: i64, end: &agent_session::SendEnd) {
@@ -7348,6 +7345,7 @@ async fn noted_cause(ground: &Ground, id: i64, end: &agent_session::SendEnd) {
   }
 }
 
+// What a job's send's end makes of the job, its run closed with it.
 async fn ended_of(ground: &Ground, ledger: i64, end: agent_session::SendEnd) -> Ended {
   let spent = send_spent(&end);
   let context = end.reply.as_ref().and_then(|reply| reply.context_tokens);

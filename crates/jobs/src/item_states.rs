@@ -2,8 +2,8 @@
 //! reading a screen takes an item's word from, so the list, an item's page and a job's page cannot say different
 //! things about it. Every part of the reading is one agency makes elsewhere for its own work — the item as the job
 //! service holds it, with its record of closes and the hold on it; the job of it under way, with where its review
-//! stands and what that review waits on; the plan's first stage worked on the live system; and the deployment
-//! record of a repository whose run carries a waiting commit — gathered here and judged in one place.
+//! stands and what that review waits on; and the deployment record of a repository whose run carries a
+//! waiting commit — gathered here and judged in one place.
 //!
 //! The judgement is ordered: where an item's own change stands comes before what a job of it is doing, because a
 //! close's commit is merged while the review that follows it is still going (`docs/job-review.md`, 「The close's
@@ -68,27 +68,6 @@ pub const WORKING: &str = "working";
 /// In the queue with no job of it under way.
 pub const WAITING: &str = "waiting";
 
-/// Every code the answer gives out, in the order the judgement reaches them.
-pub const CODES: [&str; 17] = [
-  UNREAD,
-  DROPPED,
-  MERGED,
-  REPORTING,
-  DONE,
-  STOPPING,
-  HELD,
-  AWAITING_APPROVAL,
-  CLOSING,
-  AWAITING_DEPLOY,
-  DEPLOYING,
-  WAITING_SEAT,
-  WAITING_MODEL,
-  STARTING,
-  REVIEWING,
-  WORKING,
-  WAITING,
-];
-
 /// The progress record under a deploy root, naming the run it stands for (the testbed's docs/deploy.md,
 /// 「The places」).
 const PROGRESS: &str = "deploy-progress.json";
@@ -136,7 +115,6 @@ impl Job {
     job_waits::Job {
       run_wait: self.run.as_deref().and_then(|run| run_waits.run(run)).cloned(),
       state: self.state.clone(),
-      run: self.run.clone(),
       agent: self.agent.clone(),
       place: self.place.clone(),
       held: self.kind.clone(),
@@ -482,10 +460,9 @@ fn judge(
 
 /// The job of the item under way, and the queue's waiting where none is: a job held back before a send goes out
 /// waits for the seat or the checkout it works in, or for the engine or the supply its send runs on, and where the
-/// hold names no kind it waits for its agent's seat while it is still being launched and for a road once it runs;
-/// a job at or past the stage its plan marks as worked on the live system is worked there, on the running system.
-/// An item with no job under way waits, its lease notwithstanding: a launch leases its item before agency writes
-/// its job.
+/// hold names no kind it waits for its agent's seat while it is still being launched and for a road once it
+/// runs. An item with no job under way waits, its lease notwithstanding: a launch leases its item before
+/// agency writes its job.
 fn job_of(item: i64, standing: &Standing) -> Value {
   let Some(job) = &standing.job else {
     return row(item, WAITING);
@@ -637,10 +614,10 @@ async fn last_run_holds(
 }
 
 /// Where each of `items` stands, read as one answer (docs/api.md, 「item states」): the items from the job service,
-/// the jobs of them standing in agency's own store, the plan's live stage beside a job under way alone, the
-/// deployment record of every repository with one of their commits waiting, and every item their waits name read
-/// in one call for the whole page. An item the job service does not answer for stands as `unread`, and so does
-/// every item whose place a job of it would decide where the store did not answer the jobs at all.
+/// the jobs of them standing in agency's own store, the deployment record of every repository with one of
+/// their commits waiting, and every item their waits name read in one call for the whole page. An item the
+/// job service does not answer for stands as `unread`, and so does every item whose place a job of it would
+/// decide where the store did not answer the jobs at all.
 pub async fn read(ground: &Ground, items: &[i64]) -> Value {
   let read_at = agency_server::now_ms();
   let service = JobService::of(ground.vars());

@@ -126,11 +126,6 @@ impl Failure {
     }
   }
 
-  /// What is said of the failed item, on its row and in the owner's notice.
-  pub fn said(&self) -> &str {
-    &self.said
-  }
-
   /// The record as it is kept: the shape `read` takes back, so a row never stands without the road it names.
   fn written(&self) -> Result<String, String> {
     serde_json::to_string(self).map_err(|why| why.to_string())
@@ -393,9 +388,7 @@ pub struct Ask {
   pub state: String,
   pub decision: Option<String>,
   pub why: Option<String>,
-  pub asked_at: i64,
   pub told_at: i64,
-  pub answered_at: Option<i64>,
   pub outcome: Option<String>,
   /// The moment the item last changed when a `start` answer was kept: the answer lapses where it moves, and the
   /// item is asked about again.
@@ -428,9 +421,7 @@ fn shown(row: &QueryResult) -> Result<Ask, agency_server::Refusal> {
     state: row.try_get::<String>("", "state")?,
     decision: row.try_get::<Option<String>>("", "decision")?,
     why: row.try_get::<Option<String>>("", "why")?,
-    asked_at: row.try_get::<i64>("", "asked_at")?,
     told_at: row.try_get::<i64>("", "told_at")?,
-    answered_at: row.try_get::<Option<i64>>("", "answered_at")?,
     outcome: row.try_get::<Option<String>>("", "outcome")?,
     item_changed: row.try_get::<Option<i64>>("", "item_changed")?,
   })
@@ -1063,7 +1054,7 @@ pub async fn pass(
       // The item is read again at the moment its ask is put. An answer carried out since this look read the
       // queue — by the event of its reply, or by this look's own reading of it — lands on the item in between, and
       // an ask about an item just set to wait, taken, held or ended would put the same question to the supervisor
-      // twice (docs/agent-control.md, 「An ask is put on the item as it stands at that moment」).
+      // twice (docs/agent-control.md, 「A free seat asks for the top item of its place」).
       let stands = match service.item(was.id).await {
         Ok(Some(fresh)) => stands_to_ask(&fresh, was),
         Ok(None) => None,
@@ -2457,8 +2448,8 @@ fn repository_of<'a>(of: &'a BTreeMap<String, String>, checkout: &'a str) -> &'a
 }
 
 /// The lease, the checkout and the job of `item`, on `seat` alone, in the order a launch handed over by hand takes
-/// them, with the item read from the job service itself (docs/agent-control.md, 「The answer `start` is carried
-/// out by the agency」).
+/// them, with the item read from the job service itself (docs/agent-control.md, 「A free seat asks for the
+/// top item of its place」).
 async fn launched(
   service: &JobService,
   front: &Arc<Front>,
@@ -2629,7 +2620,8 @@ pub fn job_item(item: &Value, seat: &str) -> Value {
 /// The ask the supervisor has let stand is put to the same supervisor again, in the one notice the room already
 /// holds: the question's due time is the job service's clock, and the notice is replaced on the take's own span,
 /// so a supervisor inside one long send is told once and not every minute. True where the question was an ask, so
-/// the caller owes no notice of its own (docs/agent-control.md, 「The ask is put again」).
+/// the caller owes no notice of its own (docs/agent-control.md, 「A free seat asks for the top item of its
+/// place」).
 pub async fn retold_now(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,

@@ -129,35 +129,6 @@ pub async fn named(db: &impl ConnectionTrait, id: i64) -> Result<Option<Job>, Fa
   job_where(db, r#"j."id" = $1"#, vec![id.into()]).await
 }
 
-/// The job a session id names: the session its send works in now, or one an earlier send of it started. A job
-/// that runs is named before one that has ended, the newest first, since a process before this one may have
-/// given an ended job's session the same id.
-pub async fn of_session(db: &impl ConnectionTrait, session: &str) -> Result<Option<Job>, Fault> {
-  let row = one(
-    db,
-    &format!(
-      r#"SELECT {COLUMNS} FROM "jobs" j
-         WHERE j."session_id" = $1
-            OR EXISTS (SELECT 1 FROM "job_sessions" s WHERE s."session_id" = $1 AND s."job_id" = j."id")
-         ORDER BY j."state" IN ('starting', 'running', 'reviewing') DESC, j."id" DESC LIMIT 1"#
-    ),
-    vec![session.into()],
-  )
-  .await?;
-
-  Ok(row.as_ref().map(Job::of).transpose()?)
-}
-
-/// The running job whose send a session this process holds carries now, where one does.
-pub async fn working_in(db: &impl ConnectionTrait, session: &str) -> Result<Option<Job>, Fault> {
-  job_where(
-    db,
-    r#"j."session_id" = $1 AND j."state" IN ('starting', 'running', 'reviewing')"#,
-    vec![session.into()],
-  )
-  .await
-}
-
 /// The job that runs on an item, where one does.
 pub async fn running_on(db: &impl ConnectionTrait, item: i64) -> Result<Option<Job>, Fault> {
   job_where(

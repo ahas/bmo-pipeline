@@ -32,7 +32,6 @@ base_libraries = [
   "bmo-agency-client",
   "bmo-gate-client",
   "bmo-job-client",
-  "bmo-secret-shapes",
   "cache-siren",
   "credential",
   "deepseek-top-up-tool",

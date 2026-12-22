@@ -58,25 +58,10 @@ pub struct Stall {
 pub struct State {
   #[serde(default)]
   pub since: BTreeMap<String, i64>,
-  #[serde(default, deserialize_with = "told_counts")]
+  #[serde(default)]
   pub stale: BTreeMap<String, i64>,
   #[serde(default)]
   pub undeployable: BTreeMap<String, String>,
-}
-
-// The told counts as kept, or as the list of commits told once a row written before the counts holds.
-fn told_counts<'de, D: serde::Deserializer<'de>>(read: D) -> Result<BTreeMap<String, i64>, D::Error> {
-  #[derive(Deserialize)]
-  #[serde(untagged)]
-  enum Kept {
-    Counts(BTreeMap<String, i64>),
-    Told(Vec<String>),
-  }
-
-  Ok(match Kept::deserialize(read)? {
-    Kept::Counts(counts) => counts,
-    Kept::Told(told) => told.into_iter().map(|key| (key, 1)).collect(),
-  })
 }
 
 fn key(repository: &str, wait: &Wait) -> String {

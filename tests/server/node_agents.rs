@@ -3,12 +3,13 @@
 //! goes.
 
 use agency_jobs::node_agents::{SERVICE, declaration_name, seat_of};
-use agency_jobs::pipeline_graph::{remove, stand};
+use agency_jobs::pipeline_graph::remove;
 use agency_server::control::declarations;
 use agency_server::places::Ground;
 use agency_server::role_agents::{self, RoleAgent};
 use policy::job_review::{NodeAgent, Pipeline};
 
+use crate::server::control::node_stages::stand;
 use crate::support::access;
 use crate::support::grounds::openrouter_road;
 use crate::support::scratch::Scratch;

@@ -2,8 +2,6 @@
 //! connection through to it, cuts each one once its request is in, or holds each one open unanswered, as the
 //! test sets it. The front goes with its guard, every connection it holds with it.
 
-#![allow(dead_code)]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

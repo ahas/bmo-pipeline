@@ -132,28 +132,6 @@ pub async fn own_seeded_login(db: &DatabaseConnection) {
   .unwrap();
 }
 
-/// The machine's own Claude login, `home`'s configuration directory signed in, filed as the seed files it and given
-/// to the test's person before any server seeds the store, which then seeds no other.
-pub async fn owned_machine_login(db: &DatabaseConnection, home: &std::path::Path) {
-  let login = home.join(".claude");
-
-  signed_in(&login);
-  store::run(
-    db,
-    r#"INSERT INTO "claude_accounts"
-         ("id", "name", "place", "enabled", "credential_kind", "credential_path", "added_at", "owner_account")
-       VALUES ($1, 'claude-01', 1, 1, 'directory', $2, 0, $3)
-       ON CONFLICT ("id") DO UPDATE SET "credential_path" = $2, "owner_account" = $3"#,
-    vec![
-      agency_server::control::claude_accounts::SEED_ACCOUNT.into(),
-      login.to_string_lossy().into_owned().into(),
-      SEED_OWNER.into(),
-    ],
-  )
-  .await
-  .unwrap();
-}
-
 /// A seat named as a test's sessions name their agent, of the role it names, and the seeded Claude login, both the
 /// test's person's: a session's sends walk its agent's owner's logins, and a run no one stands behind goes out on
 /// none (docs/supply.md, 「Who owns a login」).
@@ -189,8 +167,9 @@ pub async fn own_seeded(db: &DatabaseConnection) {
 pub const FRONT_TOKEN: &str = "secret";
 
 /// The server's own front over a ground of the test's own: the road a pass takes when it carries an answer across
-/// the boundary it answers its callers on (docs/agent-control.md, 「The answer `start` is carried out by the
-/// agency」). The home is the test's, and stands for as long as the pass does.
+/// the boundary it answers its callers on (docs/agent-control.md,
+/// 「A free seat asks for the top item of its place」). The home is the test's, and stands for as long as the
+/// pass does.
 pub fn front_on(db: &DatabaseConnection, home: &std::path::Path) -> Arc<Front> {
   Arc::new(Front::new(FRONT_TOKEN.to_owned(), Arc::new(ground_on(db.clone(), home))).unwrap())
 }
@@ -232,7 +211,7 @@ pub async fn seeded_with(
 
 /// A seat asked of the role's line, waited on with a bound: the line lets a job's send in whenever its agent
 /// comes free, however long that takes, so a test that asks for one would otherwise stand there for good when a
-/// seat never opens (`CLAUDE.md`, 「A test takes down every process it starts」).
+/// seat never opens.
 pub async fn let_in_seat(
   asked: impl std::future::Future<Output = Result<Option<dispatch::Request>, String>>,
 ) -> dispatch::Request {

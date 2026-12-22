@@ -17,6 +17,7 @@ use agency_server::door::resident::AsideOutcome;
 use agency_server::now_ms;
 use agency_server::peers::gate::NoGate;
 use agency_server::run_pickup::{InFlight, keep};
+use sea_orm::DatabaseConnection;
 
 use crate::support::gates;
 use crate::support::scratch::Scratch;
@@ -58,6 +59,18 @@ async fn until<F: Future<Output = bool>>(mut done: impl FnMut() -> F) {
   })
   .await
   .expect("the condition came about");
+}
+
+// Whether a report of the job would say a word was kept, read off its log so no word is marked told.
+async fn said_kept(db: &DatabaseConnection, job: i64) -> bool {
+  let kept = store::one(
+    db,
+    r#"SELECT 1 FROM "agent_log" WHERE "job_id" = $1 AND "name" = 'word' AND "text" LIKE '%kept%'"#,
+    vec![job.into()],
+  )
+  .await;
+
+  kept.unwrap().is_some()
 }
 
 async fn post(port: u16, token: &str, path: &str, body: Value) -> (u16, Value) {
@@ -250,7 +263,7 @@ async fn a_note_reaching_the_plan_asks_none_of_its_work_now() {
     until(|| {
       let db = db.clone();
 
-      async move { words::report(&db, JOB).await.unwrap().is_some_and(|report| report.contains("kept")) }
+      async move { said_kept(&db, JOB).await }
     })
     .await;
     job_words::carried(&db, &NoGate, JOB).await.behind("")
@@ -319,7 +332,7 @@ async fn a_note_added_to_a_running_job_s_item_reaches_its_next_send_and_is_never
   until(|| {
     let db = db.clone();
 
-    async move { words::report(&db, 63).await.unwrap().is_some_and(|report| report.contains("kept")) }
+    async move { said_kept(&db, 63).await }
   })
   .await;
 
@@ -351,7 +364,7 @@ async fn a_note_added_to_a_running_job_s_item_reaches_its_next_send_and_is_never
   assert_eq!(job_words::carried(&db, &NoGate, 63).await.text, None, "a carried note is handed once");
 
   // The job's report says what it was told while it ran.
-  let report = words::report(&db, 63).await.unwrap().unwrap();
+  let report = words::with_words(&db, 63, None).await.unwrap().unwrap();
 
   assert!(report.contains("Also cover the console's screen."), "{report}");
 }

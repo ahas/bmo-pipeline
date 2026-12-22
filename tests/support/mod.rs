@@ -4,10 +4,6 @@
 //! lays down, agency's own server standing on one on a seat of the test server's connections, a front that cuts or
 //! holds the calls to a stand-in, a stand-in for a place's program and one for the session backend, and a callee that
 //! writes down the bearer of each request and accepts only the credentials it was given.
-//!
-//! It is a copy of what agency's own tests share, and these tests use not all of it.
-
-#![allow(dead_code)]
 
 pub mod access;
 pub mod bearers;
@@ -18,7 +14,6 @@ pub mod cut;
 pub mod gates;
 pub mod git;
 pub mod grounds;
-pub mod minted;
 pub mod peers;
 pub mod program;
 pub mod relations;

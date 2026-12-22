@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use agency_server::relations::{PLATFORM, Relation, Relations, Subject, Tuple};
+use agency_server::relations::{PLATFORM, Relation, Subject, Tuple};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -48,11 +48,6 @@ struct Shared {
 }
 
 impl Stub {
-  /// A stand-in answering from the tuples written alone.
-  pub async fn new() -> Self {
-    Self::serve(None, TOKEN, axum::Router::new()).await
-  }
-
   /// A stand-in answering the store's owner relations beside the tuples written, named to `data` in its
   /// `env/web.env`.
   pub async fn on(db: &DatabaseConnection, data: &Path) -> Self {
@@ -101,15 +96,6 @@ impl Stub {
       ("WEB_ADDRESS".to_owned(), self.address.clone()),
       ("WEB_TOKEN".to_owned(), self.state.token.clone()),
     ]
-  }
-
-  /// A client of the stand-in, as agency's code reaches the account service.
-  pub fn relations(&self) -> Relations {
-    Relations::new(tool_call::account_service::AccountService {
-      address: self.address.clone(),
-      token: self.state.token.clone(),
-      ..Default::default()
-    })
   }
 
   /// The stand-in named as the account service in `data`'s `env/web.env`, as a deployment's account service stands
@@ -181,16 +167,6 @@ impl Stub {
       object.to_owned(),
     ));
     self
-  }
-
-  /// The relations declared, as the lines of each declaration with the key it came under.
-  pub fn declared(&self) -> Vec<(String, Value)> {
-    self.state.declared.lock().unwrap().clone()
-  }
-
-  /// Whether the stand-in refuses a declaration 400, as it does a line it does not take.
-  pub fn refusing_declarations(&self, refusing: bool) {
-    *self.state.refusing_declarations.lock().unwrap() = refusing;
   }
 
   /// Whether the stand-in answers; one that does not answers every call 503.

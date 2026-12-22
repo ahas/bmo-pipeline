@@ -1,5 +1,5 @@
-//! The queue's minute pass (docs/agent-control.md, 「An item's change is told to its orderer」, 「Every queue
-//! notice carries the queue's standing」): what a free seat asks for itself is another pass
+//! The queue's minute pass (docs/agent-control.md, 「An item's change is told to its orderer」, 「The queue's
+//! standing, and why each item waits」): what a free seat asks for itself is another pass
 //! (「A free seat asks for the top item of its place」); this one owes each item's orderer what calls for its judgement
 //! (「An item's change is told to its orderer」), each in agency's outbox and each once: an open item its paused
 //! queue holds, one whose assignee no checkout is of, one whose `agent` or `role` label no launch takes, one whose
@@ -32,7 +32,7 @@ use agency_server::queue::settings;
 use agency_server::repositories::named_by;
 use agency_server::role_agents::RoleAgent;
 
-pub use agency_server::queue::orderer::{RAISED_BY, parent_of, room_of};
+pub use agency_server::queue::orderer::{parent_of, room_of};
 
 /// The settings rows, one an item by its number, of the `role` label the orderer was told names no role./// The settings rows, one an item by its number, of the `role` label the orderer was told names no role.
 pub const ROLE_TOLD_PREFIX: &str = "queue_role_told:";
@@ -241,10 +241,10 @@ impl Standing {
     })
   }
 
-  /// Whether `agent` could be given `item` now, as an idle agent is read (docs/agent-control.md, 「An idle agent
-  /// is told to the orderers of the items it could take」): a checkout the item may go to is free or grows, and its
-  /// `agent` label names this agent, whatever its role, since the job runs as its agent's; or, naming none, its role
-  /// is the agent's and its `model` label names a model the agent's road runs or none.
+  /// Whether `agent` could be given `item` now, as an idle agent is read (docs/agent-control.md, 「A free
+  /// seat asks for the top item of its place」): a checkout the item may go to is free or grows, and its
+  /// `agent` label names this agent, whatever its role, since the job runs as its agent's; or, naming none,
+  /// its role is the agent's and its `model` label names a model the agent's road runs or none.
   pub fn could_take(&self, agent: &RoleAgent, item: &Open) -> bool {
     let named = match &item.agent {
       Some(name) => name == &agent.name,
@@ -1621,9 +1621,10 @@ fn time_of_day(at: i64) -> String {
     .unwrap_or_default()
 }
 
-/// Every reason the standing holds, as the store's `queue_reasons` keeps it (docs/agent-control.md, 「Every queue
-/// notice carries the queue's standing」): each waiting item's, each idle agent's, each free agent's that cannot be
-/// used now, each free agent's that rests and each free agent's that could take no open item.
+/// Every reason the standing holds, as the store's `queue_reasons` keeps it (docs/agent-control.md, 「The
+/// queue's standing, and why each item waits」): each waiting item's, each idle agent's, each free agent's
+/// that cannot be used now, each free agent's that rests and each free agent's that could take no open
+/// item.
 pub fn reasons(standing: &Standing) -> Vec<agency_server::queue::reasons::Reason> {
   use agency_server::queue::reasons::Reason;
 

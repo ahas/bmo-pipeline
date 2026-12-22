@@ -281,7 +281,7 @@ async fn a_filing_of_no_room_is_raised_without_a_scope_and_from_the_filing_itsel
 }
 
 // An item a supervisor files is labelled with the account the supervisor is filed under, so that account's console
-// reads it as theirs; one of a supervisor of the platform's carries no account (docs/api.md, 「agent filings」).
+// reads it as theirs; one of a supervisor of the platform's carries no account.
 #[test]
 fn a_filed_item_carries_its_supervisor_s_account_where_it_has_one() {
   use agency_jobs::control::item_filings::with_account;

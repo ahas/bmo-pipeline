@@ -122,12 +122,11 @@ impl Waiting {
   }
 }
 
-/// What one reading holds of a job under way before its wait is judged: the row's own marks, and the run and the
-/// agent whose place this server reads its background work in.
+/// What one reading holds of a job under way before its wait is judged: the row's own marks, and what its
+/// run waits on and the agent whose place this server reads its background work in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Job {
   pub state: String,
-  pub run: Option<String>,
   pub agent: Option<String>,
   /// The queue whose seats the job's stages take, as its stage seats keep it.
   pub place: Option<String>,
@@ -367,7 +366,6 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
           Job {
             state: row.try_get("", "state").ok()?,
             run_wait: run.as_deref().and_then(|run| run_waits.run(run)).cloned(),
-            run,
             agent: row.try_get("", "item_agent").ok().flatten(),
             place: row.try_get("", "place").ok().flatten(),
             held,

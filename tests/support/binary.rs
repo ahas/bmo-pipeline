@@ -7,8 +7,6 @@
 //! it was started under, needs both under their own names in one directory, so the first ask of a test
 //! binary links every one into a directory of its own beside them, under the name the crate gives it.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

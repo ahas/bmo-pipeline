@@ -444,8 +444,8 @@ pub async fn in_use(db: &DatabaseConnection, name: &str) -> Result<bool, Failure
   Ok(row.map(|row| row.try_get::<bool>("", "used")).transpose()?.unwrap_or(false))
 }
 
-/// Marks the pipeline `name` removed, keeping its versions, and takes it off where a job reads the pipeline its name
-/// stands for. Whether the pipeline stood to be removed.
+/// Marks the pipeline `name` removed, keeping its versions, and drops every owner's choice of it. Whether
+/// the pipeline stood to be removed.
 pub async fn remove(db: &DatabaseConnection, name: &str) -> Result<bool, Failure> {
   let held = db.begin().await?;
 

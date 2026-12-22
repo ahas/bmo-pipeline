@@ -2,7 +2,7 @@
 //! knows, the order the places are judged in, and the facts each place carries beside its code.
 
 use agency_jobs::item_states;
-use agency_jobs::item_states::{CODES, Job, Standing};
+use agency_jobs::item_states::{Job, Standing};
 use agency_jobs::job_waits;
 use serde_json::{Value, json};
 
@@ -305,10 +305,6 @@ fn every_place_of_the_road_answers_its_own_code() {
     ),
     ("nothing of it is going", "waiting", read(item(20, "open", json!({}))), vec![]),
   ];
-  let answered: Vec<&str> = cases.iter().map(|(_, code, _, _)| *code).collect();
-
-  assert_eq!(answered, CODES.to_vec(), "every code is answered by a case here, and in its order");
-
   for (name, code, standing, carried) in cases {
     assert_eq!(judged(1, standing, &carried)["state"].as_str(), Some(code), "{name}");
   }
@@ -679,19 +675,6 @@ fn a_review_names_its_stage_and_what_it_waits_on() {
     (plain["state"].as_str(), plain["stage"].as_i64(), plain["stages"].as_i64()),
     (Some("working"), None, None)
   );
-}
-
-#[test]
-fn the_document_lists_every_code_and_says_no_word_of_its_own() {
-  let document = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../agency/docs/api.md"))
-    .expect("the boundary document");
-  let stated =
-    &document[document.find("### item states").expect("the document states where items are answered")..];
-  let stated = &stated[..stated.find("### session-work").expect("the section ends where the next begins")];
-
-  for code in CODES {
-    assert!(stated.contains(&format!("`{code}`")), "the document does not list the code `{code}`");
-  }
 }
 
 // ---- what a job under way waits on, told beside its place (docs/api.md, 「item states」) ----

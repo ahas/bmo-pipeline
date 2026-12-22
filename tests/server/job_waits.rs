@@ -51,7 +51,6 @@ fn open_command(run: &str, command: &str, said: Option<&str>, ago: i64) -> Vec<V
 fn job(state: &str, run: &str, held: Option<Held>) -> Job {
   Job {
     state: state.to_owned(),
-    run: Some(run.to_owned()),
     agent: Some("worker-01".to_owned()),
     held,
     run_wait: RunWaits::here().run(run).cloned(),

@@ -75,19 +75,7 @@ pub(super) async fn ground_on_peers(
   scratch: &Scratch,
   home: &std::path::Path,
 ) -> (Arc<Ground>, Peers, BTreeMap<String, String>) {
-  on_peers(scratch, home, &[]).await
-}
-
-async fn on_peers(
-  scratch: &Scratch,
-  home: &std::path::Path,
-  extra: &[(&str, &str)],
-) -> (Arc<Ground>, Peers, BTreeMap<String, String>) {
-  let (peers, mut vars) = stand().await;
-
-  for (name, value) in extra {
-    vars.insert((*name).to_owned(), (*value).to_owned());
-  }
+  let (peers, vars) = stand().await;
 
   let service = Service::new(scratch.db().clone(), Config::read(|_| None).unwrap());
   let env = [
@@ -4961,14 +4949,6 @@ async fn a_question_goes_out_with_its_check_still_due_and_no_round_moved() {
 // The plan of an item whose stages run on: its stages, each with whether the orderer examines its work as it
 // ends. The item, its work order and its tasks stand as the job service holds them.
 fn running_on(peers: &Peers, item: i64, worker: &str, steps: &[(&str, bool)]) {
-  let over: Vec<(&str, bool, &str)> =
-    steps.iter().map(|(words, examined)| (*words, *examined, "")).collect();
-
-  running_over(peers, item, worker, &over);
-}
-
-// The same plan, each step naming the one repository its work changes: none where the words leave it open.
-fn running_over(peers: &Peers, item: i64, worker: &str, steps: &[(&str, bool, &str)]) {
   let mut held = peers.lock().unwrap();
 
   held.items.insert(item, item_row_of(item));
@@ -4977,7 +4957,7 @@ fn running_over(peers: &Peers, item: i64, worker: &str, steps: &[(&str, bool, &s
     json!({
       "itemId": item,
       "state": "saved",
-      "steps": steps.iter().map(|(words, _, _)| *words).collect::<Vec<_>>(),
+      "steps": steps.iter().map(|(words, _)| *words).collect::<Vec<_>>(),
       "open": false,
       "liveStage": null,
     }),
@@ -4987,13 +4967,13 @@ fn running_over(peers: &Peers, item: i64, worker: &str, steps: &[(&str, bool, &s
     steps
       .iter()
       .enumerate()
-      .map(|(place, (words, examined, repository))| {
+      .map(|(place, (words, examined))| {
         json!({
           "id": place as i64 + 1,
           "itemId": item,
           "stage": place as i64 + 1,
           "title": words,
-          "repository": if repository.is_empty() { Value::Null } else { json!(repository) },
+          "repository": null,
           "examined": examined,
           "state": if place == 0 { "current" } else { "waiting" },
           "assigneeName": worker,
@@ -5477,8 +5457,6 @@ async fn a_pass_over_files_a_support_checkout_left_open_sends_the_work_back() {
 
   assert_eq!(send[0], "work", "{send}");
   assert!(send[1].as_str().unwrap_or_default().contains("its guard note.txt"), "{send}");
-
-  let _ = support;
 }
 
 // A checkout that stands but cannot be read for its open files sends the work back too, naming why: a reading that

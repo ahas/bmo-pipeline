@@ -8,8 +8,6 @@
 //! to be given back. The other half is left to the scratch stores, which the number of tests running at
 //! once bounds, and to another run on the same test server.
 
-#![allow(dead_code)]
-
 use std::str::FromStr;
 use std::sync::{Condvar, LazyLock, Mutex};
 

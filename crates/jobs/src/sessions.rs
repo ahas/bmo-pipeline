@@ -77,18 +77,6 @@ fn standing(here: impl FnOnce() -> Option<Shared>) -> Option<Arc<JobSessions>> {
 }
 
 impl JobSessions {
-  /// The agent and scope the sessions hold one under.
-  pub async fn held_scope(&self, session: &SessionId) -> Result<(String, Scope), Fault> {
-    match self {
-      Self::Here(here) => here.held_scope(session).await,
-      Self::Over(over) => {
-        let held = member_session(over.member(session).await?);
-
-        Ok((held.agent, held.scope))
-      }
-    }
-  }
-
   /// The run a session carries now, none while it carries none.
   pub async fn run_going(&self, session: &SessionId) -> Result<Option<String>, Fault> {
     match self {

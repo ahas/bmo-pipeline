@@ -278,9 +278,9 @@ fn listed(items: &[Value]) -> String {
   }
 }
 
-/// A deployment that ended without going live (docs/agent-control.md, 「A deployment that did not go live is
-/// told」), for the orderer of the waiting `items` it carries: an order under the sort `job` of its own kind for the
-/// run's unit, an event for each item it carries, or one naming none.
+/// A deployment that ended without going live, for the orderer of the waiting `items` it carries: an order
+/// under the sort `job` of its own kind for the run's unit, an event for each item it carries, or one
+/// naming none.
 pub fn deploy_failed(
   failure: &crate::watches::deploy_failures::Failure,
   items: &[Value],

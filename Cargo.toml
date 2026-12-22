@@ -13,7 +13,6 @@ publish = false
 
 [workspace.dependencies]
 bmo-agency-client = { path = "../agency/crates/client" }
-bmo-secret-shapes = { path = "../../base/chat/secret-shapes" }
 credential = { path = "../agency/crates/credential" }
 axum = { version = "0.8.9", features = ["macros", "multipart", "ws"] }
 base64 = "0.22.1"
@@ -141,7 +140,6 @@ axum.workspace = true
 bmo-agency-client.workspace = true
 bmo-gate-client.workspace = true
 bmo-job-client.workspace = true
-bmo-secret-shapes.workspace = true
 cache-siren = { path = "../agency/crates/cache-siren" }
 chrono = { workspace = true, features = ["clock"] }
 credential.workspace = true

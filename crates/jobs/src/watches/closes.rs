@@ -40,7 +40,7 @@ impl Close {
     self.phase.as_str()
   }
 
-  /// Whether a close of this repository stands permitted, or under way from that permission.
+  /// Whether a commit of this repository stands permitted to merge.
   pub fn open(&self) -> bool {
     self.phase == OPEN
   }

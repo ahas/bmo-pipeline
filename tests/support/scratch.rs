@@ -10,10 +10,6 @@
 //! process id cannot say that: two binaries in two process namespaces, or on two machines, against one server
 //! can carry the same id, and one's sweep reads the other's id against a process table that is not the
 //! other's.
-//!
-//! The modules that need a store each use what they need of it, so what none of them uses is no fault.
-
-#![allow(dead_code)]
 
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -313,12 +309,6 @@ async fn copy() -> String {
   created(COPY, &format!("\"{template}\"")).await
 }
 
-/// A new database holding nothing, not even the store's migrations; its name.
-async fn empty_database() -> String {
-  ready().await;
-  created(COPY, "template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'").await
-}
-
 /// Drops `database`. It first takes no new connection, since what a test started may still be running on its
 /// runtime's other threads, a pool among it opening a session again as each is ended. This role's own sessions
 /// on it are then ended, since a drop that forces every session off needs the right to end other roles'
@@ -390,14 +380,6 @@ impl Scratch {
     at_root();
 
     let database = copy().await;
-    let db = connect(&database).await;
-
-    Scratch { database, db }
-  }
-
-  /// A database of the test's own that no migration has run in, dropped when the guard goes.
-  pub async fn blank() -> Scratch {
-    let database = empty_database().await;
     let db = connect(&database).await;
 
     Scratch { database, db }

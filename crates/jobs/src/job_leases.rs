@@ -133,8 +133,8 @@ pub async fn hold_launch(
 
 /// The settings rows, one a running job by its id, of the state its item was told to have moved to.
 pub const MOVED_TOLD_PREFIX: &str = "job_moved_told:";
-/// The settings rows, one an ended job by its id, of its item's close: `seen` once a pass found the lease
-/// still standing.
+/// The settings rows, one an ended job by its id, of its item's close: the moment a pass first found the
+/// lease still standing.
 pub const CLOSE_PREFIX: &str = "job_close_mark:";
 /// The prefix of the key an ended job's unclosed item is owed under, the item's number after it; the row is
 /// marked with the lease it was told for.
@@ -510,7 +510,7 @@ impl Tells<'_> {
   // pass after it. An item whose commit waits for its repository's batch deployment is told by the notice of that
   // commit, so a notice of it told before is let go and its mark is renewed, which counts the wait from the moment
   // the commit goes live; any other is owed to its orderer once for the lease and kept, once the mark is
-  // `close_wait_seconds` old. A mark of the older word `seen` is read as the present moment.
+  // `close_wait_seconds` old.
   async fn unclosed(&self, job: i64, item: i64, lease: i64) {
     if !self.receiver {
       return;

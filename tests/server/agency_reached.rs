@@ -9,7 +9,6 @@ use std::time::Duration;
 use agency_jobs::agency::{self, RunStops, RunWaits};
 use agency_jobs::events::{EventsRead, Heard, Watch};
 use agency_jobs::sessions::{AgencySessions, JobSessions};
-use agency_jobs::words;
 use agency_server::door::aside;
 use agency_server::door::resident::AsideOutcome;
 use agency_server::events::Named;
@@ -17,7 +16,7 @@ use agency_server::places::Ground;
 use agency_server::run_groups::{KeptShell, keep};
 use agency_server::run_waits::{self, HOLDING_COMMAND, HOLDING_WORK, RestRun};
 use agent_host::identity::ProcessIdentity;
-use agent_session::{FaultKind, SessionId};
+use agent_session::{Aside, SessionId, Sessions};
 use axum::extract::{Path, RawQuery};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
@@ -363,17 +362,6 @@ async fn words_reach_a_run_s_working_send_over_the_session_routes() {
   let working = SessionId("working".to_owned());
 
   assert_eq!(sessions.run_going(&working).await, Ok(Some("run-41".to_owned())));
-  assert_eq!(
-    sessions.held_scope(&SessionId("gone".to_owned())).await.map_err(|fault| fault.kind),
-    Err(FaultKind::Unknown)
-  );
-
-  let ask = words::asked(json!({ "words": "one more thing" })).unwrap();
-  let sent = words::to_session(ground, sessions, "working", ask)
-    .await
-    .map_err(|refused| refused.error)
-    .unwrap();
-
-  assert_eq!((sent.said, sent.run.as_deref()), (WordsSaid::Delivered, Some("run-41")));
+  assert_eq!(sessions.push(&working, "one more thing", &[], &[]).await, Ok(Aside::Delivered));
   assert_eq!(inputs.recv().await, Some("one more thing".to_owned()));
 }

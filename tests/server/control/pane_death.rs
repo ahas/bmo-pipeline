@@ -1,6 +1,6 @@
 //! A head pane's death: the loop reports its exit code and last stderr line and starts the head again
 //! however often it ends, stopping only on the head's exit 3 (docs/agent-control.md, 「One standing pane per
-//! agent」), and the worker's running job ends failed with that in the report (「A pane that dies」).
+//! supervisor」), and the worker's running job ends failed with that in the report (「A pane that dies」).
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;

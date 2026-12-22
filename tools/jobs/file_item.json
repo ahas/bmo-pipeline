@@ -13,7 +13,7 @@
     },
     "goal": {
       "type": "string",
-      "description": "What the work is to reach, in the language the person who asked wrote in. It holds no step, no file name and no repository: what is to be done is said in `steps`. A person it or the background names is named by their part in the work, such as the person who asked, never by a name only the room knows."
+      "description": "What the work is to reach, in the language the person who asked wrote in. It holds no step, no file name and no repository. A person it or the background names is named by their part in the work, such as the person who asked, never by a name only the room knows."
     },
     "background": {
       "type": [

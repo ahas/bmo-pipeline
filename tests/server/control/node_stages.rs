@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use agency_jobs::control::work;
-use agency_jobs::node_agents::declaration_name;
-use agency_jobs::pipeline_graph::{Progress, stand};
+use agency_jobs::node_agents::{declaration_name, declare};
+use agency_jobs::pipeline_graph::{Progress, install};
 use agency_server::control::{Front, router};
 use agency_server::places::Ground;
 use policy::job_review::{NodeAgent, Pipeline};
@@ -24,6 +24,13 @@ use crate::support::stand_in::StandIn;
 const TOKEN: &str = "secret";
 const CODER: &str = "implementation";
 const PLAN: [&str; 3] = ["plan one", "plan two", "plan three"];
+
+/// Stands `pipeline` under its name and registers the agents its nodes declare, which are changed where the
+/// pipeline stood before and removed where no node declares them now.
+pub async fn stand(ground: &Ground, pipeline: Pipeline) -> Result<(), String> {
+  install(pipeline.clone())?;
+  declare(ground, &pipeline).await
+}
 
 // The default graph under `name`, its implementation node naming `seat` or declaring `declare`.
 fn graph(name: &str, seat: Option<&str>, declare: Option<NodeAgent>) -> Pipeline {
@@ -175,7 +182,7 @@ async fn a_launched_stage_whose_node_names_an_agent_by_its_key_runs_on_it() {
   let grounded = ground_with_seats(&scratch, home.path()).await;
   let graph = graph("Node key test", Some("pinned-coder"), None);
 
-  agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  install(graph.clone()).unwrap();
 
   let (resumed, taken, seats) =
     resumed_on(&scratch, home.path(), grounded, &graph, "node-key-holder", json!({})).await;
@@ -196,7 +203,7 @@ async fn a_launched_stage_whose_node_names_an_agent_by_its_label_runs_on_it() {
   let grounded = ground_with_seats(&scratch, home.path()).await;
   let graph = graph("Node label test", Some("the pinned one"), None);
 
-  agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  install(graph.clone()).unwrap();
 
   let (_resumed, taken, seats) =
     resumed_on(&scratch, home.path(), grounded, &graph, "node-label-holder", json!({})).await;
@@ -243,7 +250,7 @@ async fn an_item_s_own_label_stands_over_the_node_s_agent() {
     )
     .await;
   taking_work(scratch.db()).await;
-  agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  install(graph.clone()).unwrap();
 
   let labels = json!({ "agent-implementation": "other-coder" });
   let (_resumed, taken, seats) =
@@ -312,7 +319,7 @@ async fn a_stage_of_a_graph_installed_after_the_launch_takes_the_agent_its_node_
   let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
   let graph = graph("Late key test", Some("pinned-coder"), None);
 
-  agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  install(graph.clone()).unwrap();
   // The account the launch was for pays, so it holds a key of its own for the road the seat stands on.
   scratch
     .run(
@@ -358,7 +365,7 @@ async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_wai
   let job = 863;
   let item = 963;
 
-  agency_jobs::pipeline_graph::install(graph.clone()).unwrap();
+  install(graph.clone()).unwrap();
   running_at(&scratch, &format!("worker-{job}"), job, item, &PLAN, 2).await;
 
   let nodes = Progress::from_stage(&graph, Some(2), PLAN.len()).unwrap();

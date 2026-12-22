@@ -3,9 +3,9 @@
 //! filed under and as that person's own raise, labelled with the supervisor that filed it, and carrying the words
 //! of the send that asked as the item's own conversation — the room and the message numbers the ask carries were
 //! read off the run record agency wrote for the calling program, so what the item says of where it was asked, who
-//! asked and in what words is agency's record and none of it the model's to write. Of the three texts an item
-//! holds the model writes two, its goal and where it says one its background, and never a `brief`; the repository
-//! it names goes where a launch reads it, the item's `assigneeName`.
+//! asked and in what words is agency's record and none of it the model's to write. The model writes the
+//! item's goal and, where it says them, its background and what it found, and never a `brief`; the
+//! repository it names goes where a launch reads it, the item's `assigneeName`.
 
 use std::collections::BTreeMap;
 
@@ -205,9 +205,9 @@ fn piece(message: &Value) -> Option<ConversationPiece> {
   })
 }
 
-/// The item for the account the filing supervisor is filed under, where it is filed under one (docs/api.md,
-/// 「agent filings」): the job service's `account`, whose owner relation it writes, and the label of the same name;
-/// an item of a supervisor of the platform's carries neither.
+/// The item for the account the filing supervisor is filed under, where it is filed under one: the job
+/// service's `account`, whose owner relation it writes, and the label of the same name; an item of a
+/// supervisor of the platform's carries neither.
 pub fn with_account(mut item: Value, account: Option<i64>) -> Value {
   if let Some(account) = account {
     item["account"] = Value::from(account);

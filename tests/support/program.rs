@@ -2,8 +2,6 @@
 //! there reads its program alive for as long as the stand-in is held, however slowly the test goes on, and
 //! taken down with its descendants when it is dropped.
 
-#![allow(dead_code)]
-
 use agency_server::lines::place::Place;
 use agency_server::now_ms;
 use serde_json::json;

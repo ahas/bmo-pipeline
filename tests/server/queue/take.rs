@@ -806,7 +806,7 @@ async fn served(State(peers): State<Peers>, request: Request) -> Response {
         .and_then(|id| peers.orders.lock().unwrap().get(&id).cloned());
 
       // Every step of a plan held for a launch stands waiting: no work of the job the launch would start has
-      // reached any of them (bmo-job's docs/api.md, 「Work orders and tasks」).
+      // reached any of them.
       match held {
         Some(order) => axum::Json(json!({
           "items": order["steps"].as_array().cloned().unwrap_or_default().iter().enumerate().map(|(at, step)| json!({
