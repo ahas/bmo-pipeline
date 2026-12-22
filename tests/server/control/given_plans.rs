@@ -117,10 +117,11 @@ fn new_item(extra: Value) -> Value {
   held
 }
 
-// A launch of item 51 as the queue's take makes it, its item carrying the labels alone while the job service holds
+// A launch of item 51 as the queue's take makes it, its item carrying `labels` alone while the job service holds
 // `held`: the answer, and the job's finding and seats taken once its launch has ended it.
 async fn launched(
   scratch: &Scratch,
+  labels: Value,
   held: Value,
   finding: Option<&str>,
 ) -> (u16, Value, Value, Option<String>) {
@@ -146,14 +147,16 @@ async fn launched(
   std::fs::create_dir_all(home.path().join("helper")).unwrap();
   stage_roles(scratch.db()).await;
 
+  let road = ("deepseek", "deepseek-flash");
+
   for role in ["scout", "coder", "verifier"] {
-    seats_of_no_owner(scratch.db(), role, &[("deepseek", "deepseek-flash")]).await;
+    seats_of_no_owner(scratch.db(), role, &[road, road]).await;
   }
 
   holders(scratch.db(), &[HOLDER]).await;
   investigated(scratch, 5, 52, "ended", finding).await;
 
-  let handed = json!({ "title": "item 51", "goal": "Mend the guard.", "labels": { "plan-from": "52" } });
+  let handed = json!({ "title": "item 51", "goal": "Mend the guard.", "labels": labels });
   let (status, assignment) = call(
     port,
     reqwest::Method::POST,
@@ -220,11 +223,14 @@ async fn launched(
 async fn a_launch_with_a_given_plan_takes_the_coder_s_seat_and_keeps_the_plan() {
   let scratch = Scratch::new().await;
   let held = new_item(json!({ "found": "Step 3 is this item's." }));
-  let (status, job, taken, finding) = launched(&scratch, held, Some(REPORT)).await;
+  // The queue names the seat it chose in the `agent` label.
+  let chosen = json!({ "plan-from": "52", "agent": "coder-02" });
+  let (status, job, taken, finding) = launched(&scratch, chosen, held, Some(REPORT)).await;
 
   assert_eq!(status, 201, "{job}");
   assert_eq!(job["roleName"], "coder", "{job}");
   assert_eq!(taken["2"]["role"], "coder", "{taken}");
+  assert_eq!(taken["2"]["agent"], "coder-02", "{taken}");
   assert!(taken.get("1").is_none(), "{taken}");
 
   let finding = finding.unwrap();
@@ -236,7 +242,8 @@ async fn a_launch_with_a_given_plan_takes_the_coder_s_seat_and_keeps_the_plan() 
 async fn a_launch_of_an_item_whose_commit_closed_starts_at_the_investigation() {
   let scratch = Scratch::new().await;
   let held = new_item(json!({ "closeRecord": [{ "commit": "abc", "repository": "helper" }] }));
-  let (status, job, taken, finding) = launched(&scratch, held, Some(REPORT)).await;
+  let (status, job, taken, finding) =
+    launched(&scratch, json!({ "plan-from": "52" }), held, Some(REPORT)).await;
 
   assert_eq!(status, 201, "{job}");
   assert_eq!(job["roleName"], "scout", "{job}");
@@ -247,7 +254,8 @@ async fn a_launch_of_an_item_whose_commit_closed_starts_at_the_investigation() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_launch_whose_plan_cannot_be_made_is_refused_and_writes_no_job() {
   let scratch = Scratch::new().await;
-  let (status, refused, ..) = launched(&scratch, new_item(json!({})), None).await;
+  let (status, refused, ..) =
+    launched(&scratch, json!({ "plan-from": "52" }), new_item(json!({})), None).await;
 
   assert_eq!((status, refused["code"].as_str()), (409, Some("no-plan")), "{refused}");
   assert_eq!(scratch.count(r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = 51"#, vec![]).await, 0);

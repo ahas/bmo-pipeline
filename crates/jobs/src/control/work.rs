@@ -4634,9 +4634,8 @@ pub(super) struct StageSeats {
 impl StageSeats {
   /// What the item's labels name for every stage of the plan, the stage's own labels over the item's own: the
   /// item's own `agent` and `model` name the stage the job starts at alone, the first, or the stage `takes` names
-  /// of a plan so long, and every other stage runs as its role. A stage
-  /// whose labels name neither an agent nor a model takes the agent its node names, from `agents` by node key
-  /// (docs/job-review.md, 「Stages」).
+  /// of a plan so long, and every other stage runs as its role. A stage whose labels name neither an agent nor a
+  /// model takes the agent its node names, from `agents` by node key (docs/job-review.md, 「Stages」).
   fn of(
     pipeline: &Pipeline,
     item: &Value,
