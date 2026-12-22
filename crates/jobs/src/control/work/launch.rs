@@ -19,11 +19,11 @@ use agency_server::places::Ground;
 use agency_server::queue::holds::release_ended;
 use agency_server::repositories::{AGENT_LABEL, MODEL_LABEL, Pin, ROLE_LABEL, StageSeat};
 use agency_server::road;
-use agency_server::role_agents::{ItemSeats, Taker};
+use agency_server::role_agents::{ItemSeats, RoleAgent, Taker};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use policy::job_review::Pipeline;
-use sea_orm::{TransactionTrait, Value as DbValue};
+use sea_orm::{DatabaseTransaction, TransactionTrait, Value as DbValue};
 use serde_json::Value;
 use std::sync::Arc;
 use store::{all, one, run};
@@ -319,89 +319,39 @@ impl Route for CreateJob {
     .await
     .map_err(|why| Refused::new(StatusCode::SERVICE_UNAVAILABLE, why))?;
 
-    let row = one(
+    let id = written_job(
+      call.ground(),
       &written,
-      r#"INSERT INTO "jobs" ("item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
-              "room_id", "state", "token_count", "started_at", "prompt", "instruction", "role", "item_provider",
-              "item_model", "chosen_by", "item_agent", "notes_through", "named_repositories", "ordered_by",
-              "stage_seats", "stage_taken", "resumed_from", "review_nodes", "review_finding")
-         VALUES ($1, $2, $3, $4, $5, $6, 'starting', 0, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 $19, $20, $21, $22)
-         RETURNING "id""#,
-      vec![
-        item_id.into(),
-        lease_id.into(),
-        holder.clone().into(),
-        assignment_id.into(),
-        worker_name.clone().into(),
-        room_id.map(Into::into).unwrap_or(DbValue::BigInt(None)),
-        now.into(),
-        prompt.clone().into(),
-        instruction.as_ref().map(Value::to_string).into(),
-        role.into(),
-        item_model.as_ref().map(|named| named.provider.clone()).into(),
-        item_model.as_ref().map(|named| named.model.clone()).into(),
-        resolution.chosen_by.map(|chosen| chosen.word().to_owned()).into(),
-        Some(item_agent.name.clone()).into(),
-        crate::job_words::notes_through(&item).into(),
-        Some(lent_named.join(",")).filter(|named| !named.is_empty()).into(),
-        // The launch keeps the supervisor the item names as the one that ordered it, which is who the job works
-        // for from here: the seat the queue launched it on names itself as the holder and ordered nothing.
-        orderer.into(),
-        serde_json::to_string(&stage_seats).ok().into(),
-        taken.into(),
-        resumed.as_ref().map(|&(from, ..)| from).into(),
-        pinned.into(),
-        given.map(|(_, plan)| plan).into(),
-      ],
+      &NewJob {
+        item_id,
+        lease_id,
+        holder: &holder,
+        assignment_id,
+        worker: &worker_name,
+        room_id,
+        now,
+        prompt: &prompt,
+        instruction: instruction.as_ref(),
+        agent: &item_agent,
+        model: item_model.as_ref(),
+        resolution: &resolution,
+        item: &item,
+        lent: &lent_named,
+        orderer: orderer.as_deref(),
+        stage_seats: &stage_seats,
+        taken: taken.as_deref(),
+        resumed_from: resumed.as_ref().map(|&(from, ..)| from),
+        pinned: &pinned,
+        plan: given.map(|(_, plan)| plan),
+      },
     )
-    .await?
-    .ok_or_else(|| Refused::failed("the job was written but not answered"))?;
-    let id: i64 = row.try_get("", "id")?;
-
-    // A job that will wait is written waiting (docs/api.md, 「assignments and jobs」), so no answer or event
-    // reads it as going out before its first send has asked. Its kind and the seat or road it waits behind are
-    // written with the sentence, in the same write.
-    if let Some(waits) =
-      first_wait(call.ground(), id, &resolution, &item_agent.role, &item_agent.name, &worker_name).await
-    {
-      run(
-        &written,
-        r#"UPDATE "jobs" SET "held_for" = $1, "held_kind" = $2, "held_of" = $3 WHERE "id" = $4"#,
-        vec![waits.why.into(), waits.kind.into(), waits.of.into(), id.into()],
-      )
-      .await?;
-    }
+    .await?;
 
     written.commit().await.map_err(|why| Refused::failed(why.to_string()))?;
     crate::watches::queue_idle::agent_told_let_go(db, item_id).await;
     crate::watches::queue_idle::no_candidate_told_let_go(db, item_id).await;
 
-    // A new job of the item ends every job of it still live (docs/api.md, 「assignments and jobs」): one
-    // job of an item works at a time, so a loop or a stalled job is never left running beside its
-    // replacement, and its item and checkout move to the job that launched.
-    let earlier = all(
-      db,
-      r#"SELECT "id" FROM "jobs"
-         WHERE "item_id" = $1 AND "id" <> $2 AND "state" IN ('starting', 'running', 'reviewing')"#,
-      vec![item_id.into(), id.into()],
-    )
-    .await?;
-
-    for row in earlier {
-      let Ok(old) = row.try_get::<i64>("", "id") else { continue };
-      let why = policy::fill_marks(
-        &policy::queue_words::QUEUE_WORDS.stops.superseded,
-        &[("item", &item_id.to_string())],
-      );
-
-      if let Err(refused) = stop_job(call.ground(), &RunStops::of_call(&call), old, &why).await {
-        eprintln!(
-          "job of item #{item_id}: the job {old} it launched over was not stopped: {}",
-          refused.error
-        );
-      }
-    }
+    stop_superseded(call.ground(), &RunStops::of_call(&call), item_id, id).await?;
 
     run(
       db,
@@ -828,4 +778,121 @@ async fn item_role(ground: &Arc<Ground>, item_id: i64, item: &Value) -> Result<O
     }
     Err(why) => Err(Refused::new(StatusCode::INTERNAL_SERVER_ERROR, why.to_string())),
   }
+}
+
+// What a new job's row is written from.
+struct NewJob<'a> {
+  item_id: i64,
+  lease_id: i64,
+  holder: &'a str,
+  assignment_id: i64,
+  worker: &'a str,
+  room_id: Option<i64>,
+  now: i64,
+  prompt: &'a str,
+  instruction: Option<&'a Value>,
+  agent: &'a RoleAgent,
+  model: Option<&'a Pin>,
+  resolution: &'a road::Resolution,
+  item: &'a Value,
+  lent: &'a [String],
+  orderer: Option<&'a str>,
+  stage_seats: &'a StageSeats,
+  taken: Option<&'a str>,
+  resumed_from: Option<i64>,
+  pinned: &'a str,
+  plan: Option<String>,
+}
+
+// The new job's row written in the launch's transaction, waiting where its first send would wait; its id.
+async fn written_job(
+  ground: &Ground,
+  written: &DatabaseTransaction,
+  job: &NewJob<'_>,
+) -> Result<i64, Refused> {
+  let row = one(
+    written,
+    r#"INSERT INTO "jobs" ("item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+            "room_id", "state", "token_count", "started_at", "prompt", "instruction", "role", "item_provider",
+            "item_model", "chosen_by", "item_agent", "notes_through", "named_repositories", "ordered_by",
+            "stage_seats", "stage_taken", "resumed_from", "review_nodes", "review_finding")
+       VALUES ($1, $2, $3, $4, $5, $6, 'starting', 0, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+               $19, $20, $21, $22)
+       RETURNING "id""#,
+    vec![
+      job.item_id.into(),
+      job.lease_id.into(),
+      job.holder.into(),
+      job.assignment_id.into(),
+      job.worker.into(),
+      job.room_id.map(Into::into).unwrap_or(DbValue::BigInt(None)),
+      job.now.into(),
+      job.prompt.into(),
+      job.instruction.map(Value::to_string).into(),
+      job.agent.role.clone().into(),
+      job.model.map(|named| named.provider.clone()).into(),
+      job.model.map(|named| named.model.clone()).into(),
+      job.resolution.chosen_by.map(|chosen| chosen.word().to_owned()).into(),
+      Some(job.agent.name.clone()).into(),
+      crate::job_words::notes_through(job.item).into(),
+      Some(job.lent.join(",")).filter(|named| !named.is_empty()).into(),
+      // The launch keeps the supervisor the item names as the one that ordered it, which is who the job works
+      // for from here: the seat the queue launched it on names itself as the holder and ordered nothing.
+      job.orderer.map(str::to_owned).into(),
+      serde_json::to_string(job.stage_seats).ok().into(),
+      job.taken.map(str::to_owned).into(),
+      job.resumed_from.into(),
+      job.pinned.into(),
+      job.plan.clone().into(),
+    ],
+  )
+  .await?
+  .ok_or_else(|| Refused::failed("the job was written but not answered"))?;
+  let id: i64 = row.try_get("", "id")?;
+
+  // A job that will wait is written waiting (docs/api.md, 「assignments and jobs」), so no answer or event
+  // reads it as going out before its first send has asked. Its kind and the seat or road it waits behind are
+  // written with the sentence, in the same write.
+  if let Some(waits) =
+    first_wait(ground, id, job.resolution, &job.agent.role, &job.agent.name, job.worker).await
+  {
+    run(
+      written,
+      r#"UPDATE "jobs" SET "held_for" = $1, "held_kind" = $2, "held_of" = $3 WHERE "id" = $4"#,
+      vec![waits.why.into(), waits.kind.into(), waits.of.into(), id.into()],
+    )
+    .await?;
+  }
+
+  Ok(id)
+}
+
+// A new job of the item ends every job of it still live (docs/api.md, 「assignments and jobs」): one
+// job of an item works at a time, so a loop or a stalled job is never left running beside its
+// replacement, and its item and checkout move to the job that launched.
+async fn stop_superseded(ground: &Ground, stops: &RunStops, item_id: i64, id: i64) -> Result<(), Refused> {
+  let earlier = all(
+    &ground.db,
+    r#"SELECT "id" FROM "jobs"
+       WHERE "item_id" = $1 AND "id" <> $2 AND "state" IN ('starting', 'running', 'reviewing')"#,
+    vec![item_id.into(), id.into()],
+  )
+  .await?;
+
+  for row in earlier {
+    let Ok(old) = row.try_get::<i64>("", "id") else { continue };
+    let why = policy::fill_marks(
+      &policy::queue_words::QUEUE_WORDS.stops.superseded,
+      &[("item", &item_id.to_string())],
+    );
+
+    if let Err(refused) = stop_job(ground, stops, old, &why).await {
+      eprintln!(
+        "job of item #{item_id}: the job {old} it launched over was not stopped: {}",
+        refused.error
+      );
+    }
+  }
+
+  Ok(())
 }

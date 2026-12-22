@@ -21,7 +21,7 @@ use agency_server::queue::routes::JOB_WORK_KEY;
 use agency_server::repositories::Pin;
 use agency_server::road;
 use agency_server::road::{Closed, Road, continued};
-use agency_server::role_agents::RoleAgent;
+use agency_server::role_agents::{RoleAgent, Taker};
 use agency_server::run_ledger::Spent;
 use agent_session::SendEnd;
 use serde_json::Value;
@@ -105,29 +105,23 @@ impl Carried<'_> {
   }
 }
 
-/// A job carried across its roads (docs/cache-fallback.md, 「The road judgement」): each send goes out on
-/// the road the resolution answers for the job's worker now; a send whose road stopped answering is carried
-/// again on the next road, the same job in the same checkout, at most once on each provider, its prompt
-/// opened with the line saying it continues the work; where nothing in the order can answer, the job
-/// waits, held with the reason, until a provider can; and where the provider answered that it cannot serve
-/// now — a 5xx, a refused connection — the job waits for that answer's block to open, its sentence in
-/// `heldFor`, rather than ending as the send did — unless its last send ended on every Claude account
-/// refusing it, which ends the job on that login failure. The end it answers carries every road's spending
-/// and, in its report, where the job ran and why it moved, the Claude accounts its sends moved across among
-/// them; none where the job was ended from outside.
-pub async fn carry_job<C: Carrier>(
+// Where a carrying sets out: the road it stands on, the job's own road, and whom its runs are for.
+struct SettingOut {
+  // The model the job was asked on, none where it stood on a fallback before this carrying began.
+  asked_on: Option<Pin>,
+  origin_kept: bool,
+  own_road: Option<agency_server::order::Entry>,
+  user: agency_server::control::claude_accounts::Carrying,
+  taker: Taker,
+  on_fallback: Option<agency_server::order::Entry>,
+}
+
+async fn setting_out(
   ground: &Ground,
   job: &Carried<'_>,
-  carrier: &mut C,
-) -> Result<Option<Ended>, String> {
-  // A support worker's worktree stands before any road takes its send, since the send's program is stood
-  // in it and a program handed a folder that is not there never starts (docs/worker-slots.md, 「Names and
-  // places」).
-  agency_server::places::checkouts::ensure_support_checkout(ground, job.worker).await?;
-
-  let role = job.role(ground).await?;
-  let item = job.model(ground, &role).await?;
-  let item = item.as_ref();
+  role: &str,
+  item: Option<&Pin>,
+) -> Result<SettingOut, String> {
   // The fallback road of the job's agent the job moved onto, where it did, in this send or an earlier one: it stays
   // there to its end, so a send of a job that moved goes out on that road again without asking the road it left
   // (docs/role-agents.md, 「An agent's roads」) — unless no seat the job may take runs it any longer, when the
@@ -140,7 +134,7 @@ pub async fn carry_job<C: Carrier>(
     Some((road, _))
       if !seat_runs(
         ground,
-        &role,
+        role,
         launch_account(ground, job.id).await?,
         Some(&road.provider),
         &road.model,
@@ -157,8 +151,7 @@ pub async fn carry_job<C: Carrier>(
     }
     standing => standing,
   };
-  let role = Some(role.as_str());
-  let asked_by = Some(job.holder).filter(|name| !name.is_empty());
+  let role = Some(role);
   // The model the job was asked on, written back on its row where it leaves a fallback that cannot carry it; none
   // where the job stood on a fallback before this carrying began, whose row names that fallback's alone.
   let asked_on = item.filter(|_| standing.as_ref().is_none_or(|(_, origin)| *origin)).cloned();
@@ -192,7 +185,51 @@ pub async fn carry_job<C: Carrier>(
   // roads of the seats it may be let in on alone.
   let user = job_carrying(ground, job).await;
   let taker = job_taker(ground, job).await?;
-  let mut on_fallback: Option<agency_server::order::Entry> = standing.or_else(|| own_road.clone());
+  let on_fallback = standing.or_else(|| own_road.clone());
+
+  Ok(SettingOut {
+    asked_on,
+    origin_kept,
+    own_road,
+    user,
+    taker,
+    on_fallback,
+  })
+}
+
+/// A job carried across its roads (docs/cache-fallback.md, 「The road judgement」): each send goes out on
+/// the road the resolution answers for the job's worker now; a send whose road stopped answering is carried
+/// again on the next road, the same job in the same checkout, at most once on each provider, its prompt
+/// opened with the line saying it continues the work; where nothing in the order can answer, the job
+/// waits, held with the reason, until a provider can; and where the provider answered that it cannot serve
+/// now — a 5xx, a refused connection — the job waits for that answer's block to open, its sentence in
+/// `heldFor`, rather than ending as the send did — unless its last send ended on every Claude account
+/// refusing it, which ends the job on that login failure. The end it answers carries every road's spending
+/// and, in its report, where the job ran and why it moved, the Claude accounts its sends moved across among
+/// them; none where the job was ended from outside.
+pub async fn carry_job<C: Carrier>(
+  ground: &Ground,
+  job: &Carried<'_>,
+  carrier: &mut C,
+) -> Result<Option<Ended>, String> {
+  // A support worker's worktree stands before any road takes its send, since the send's program is stood
+  // in it and a program handed a folder that is not there never starts (docs/worker-slots.md, 「Names and
+  // places」).
+  agency_server::places::checkouts::ensure_support_checkout(ground, job.worker).await?;
+
+  let role = job.role(ground).await?;
+  let item = job.model(ground, &role).await?;
+  let item = item.as_ref();
+  let SettingOut {
+    asked_on,
+    mut origin_kept,
+    own_road,
+    user,
+    taker,
+    mut on_fallback,
+  } = setting_out(ground, job, &role, item).await?;
+  let role = Some(role.as_str());
+  let asked_by = Some(job.holder).filter(|name| !name.is_empty());
   // The road the job's walk of its agent's list set out on: the walk goes round the list once from it, whatever the
   // cursor does meanwhile.
   let mut origin: Option<agency_server::order::Entry> = match &on_fallback {
