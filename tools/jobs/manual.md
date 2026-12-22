@@ -10,13 +10,14 @@ Files an item in the job service. It is raised as the account owner's own word a
 
 - `title` (required): the item's name in the queue, a short line in the asker's language.
 - `goal` (required): what the work is to reach, in the language the person who asked wrote in, with no file name and
-  no repository. Every job runs the same three stages — an investigation, an implementation and a verification,
+  no repository. A job runs three stages — an investigation, an implementation and a verification,
   run by the scout, the coder and the verifier — and the goal is what all three are handed, so every condition of
   the work stands in it, never in `background` alone. An item the owner asked for in his own words
   carries them as his words read, not as you would have written them. A person the goal or the background names is
   named by their part in the work, such as the person who asked or the supervisor, never by a name only the room
   knows, and words quoted from them stand under that part: the job that reads them knows no one by name.
-  An item labelled `plan-from` runs no investigation of its own: it starts at the implementation.
+  An item labelled `plan-from` is the exception: it runs no investigation of its own and starts at the
+  implementation.
 - `background`: what stands around the work — the situation, the constraint, the passage of the room's talk that a
   reader needs and the goal cannot hold. Leave it out where there is nothing to add.
 - `found`: what you found of the work before filing it, as far as you looked — a fault's cause, the place it stands

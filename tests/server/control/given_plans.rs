@@ -108,6 +108,17 @@ async fn a_plan_is_the_finished_investigation_of_the_same_account_s_item_and_is_
   let said = plan(&ground.db, Some(&service), &new, 52, &pipeline).await.unwrap();
 
   assert!(said.contains(REPORT) && said.contains("job 4"), "{said}");
+
+  // The same source gives no plan to a line with no implementation right after its investigation.
+  let mut other = (*pipeline).clone();
+
+  other.node[1].key = "drafting".to_owned();
+  assert_eq!(implementation_stage(&other), None);
+
+  match plan(&ground.db, Some(&service), &new, 52, &other).await {
+    Err(Unplanned::NoPlan(why)) => assert!(why.contains("no implementation"), "{why}"),
+    other => panic!("{other:?}"),
+  }
 }
 
 fn new_item(extra: Value) -> Value {
