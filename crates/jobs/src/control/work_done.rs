@@ -14,16 +14,13 @@ use store::one;
 use crate::job_review::WAIT_BRANCHES;
 use crate::pipeline_graph::{Progress, State};
 
+use crate::control::{bad_request, refused};
 use agency_server::control::{Bearer, Call, Refused, Route, answer};
 use agency_server::job_facts::kept;
 use agency_server::order_run::dispatch;
 use agency_server::places::Ground;
 use agency_server::relations::{Kind, Relation};
 use agency_server::run_acting::{self, Needs};
-
-fn refused(status: StatusCode, code: &str, error: String) -> Refused {
-  Refused::new(status, error).with_code(code)
-}
 
 /// The job working in a run, as a route a job's own program calls finds it: a starting or running job by its own
 /// run, or a job waiting on its branches by the run of one, with its id, the checkout it runs in and its holder. A
@@ -136,10 +133,6 @@ async fn judged_object(ground: &Ground, job: &RunningJob) -> Result<String, Refu
   Ok(Kind::Agent.object(name))
 }
 
-fn bad(why: String) -> Refused {
-  refused(StatusCode::BAD_REQUEST, "bad-request", why)
-}
-
 /// Each entry trimmed; refused where one is empty, there are more than `most`, or one holds more than `chars`.
 fn trimmed_list(
   list: &[String],
@@ -152,15 +145,15 @@ fn trimmed_list(
   let list: Vec<String> = list.iter().map(|entry| entry.trim().to_owned()).collect();
 
   if list.iter().any(String::is_empty) {
-    return Err(bad(empty.to_owned()));
+    return Err(bad_request(empty.to_owned()));
   }
 
   if list.len() > most {
-    return Err(bad(too_many));
+    return Err(bad_request(too_many));
   }
 
   if list.iter().any(|entry| entry.chars().count() > chars) {
-    return Err(bad(too_long));
+    return Err(bad_request(too_long));
   }
 
   Ok(list)
@@ -176,11 +169,11 @@ impl Route for SayDone {
 
   async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
     let ask: WorkDoneAsk = serde_json::from_value(call.body().await?)
-      .map_err(|why| bad(format!("a word that work is done: {why}")))?;
+      .map_err(|why| bad_request(format!("a word that work is done: {why}")))?;
     let run_name = ask.run_name.trim();
 
     if run_name.is_empty() {
-      return Err(bad("a word that work is done names its runName".to_owned()));
+      return Err(bad_request("a word that work is done names its runName".to_owned()));
     }
 
     let live_checks = trimmed_list(
@@ -208,7 +201,7 @@ impl Route for SayDone {
 
     for (at, part) in parts.iter().enumerate() {
       if parts[..at].contains(part) {
-        return Err(bad(format!("the part {part} is named more than once")));
+        return Err(bad_request(format!("the part {part} is named more than once")));
       }
     }
 
@@ -216,7 +209,7 @@ impl Route for SayDone {
       ask.part_repositories.iter().map(|name| name.trim().to_owned()).collect::<Vec<String>>();
 
     if !part_repositories.is_empty() && part_repositories.len() != parts.len() {
-      return Err(bad(format!(
+      return Err(bad_request(format!(
         "an investigation names a repository for none of its parts or for each of them: {} parts, {} repositories",
         parts.len(),
         part_repositories.len()
@@ -224,23 +217,23 @@ impl Route for SayDone {
     }
 
     if part_repositories.iter().any(String::is_empty) {
-      return Err(bad("a repository of a part says which repository it is".to_owned()));
+      return Err(bad_request("a repository of a part says which repository it is".to_owned()));
     }
 
     for name in &part_repositories {
       if agency_server::repositories::named(&call.ground().db, name).await?.is_none() {
-        return Err(bad(format!("a part names the repository {name}, which agency does not know")));
+        return Err(bad_request(format!("a part names the repository {name}, which agency does not know")));
       }
     }
 
     let blocked = ask.blocked.as_deref().map(str::trim).map(str::to_owned);
 
     if blocked.as_deref().is_some_and(str::is_empty) {
-      return Err(bad("a blocked word says what blocks the work and the answer needed".to_owned()));
+      return Err(bad_request("a blocked word says what blocks the work and the answer needed".to_owned()));
     }
 
     if blocked.is_some() && !(live_checks.is_empty() && parts.is_empty()) {
-      return Err(bad("a blocked word names no check owed once live and no part".to_owned()));
+      return Err(bad_request("a blocked word names no check owed once live and no part".to_owned()));
     }
 
     let ground = call.ground();

@@ -25,6 +25,7 @@ use agency_server::job_listener::Resumed;
 use agency_server::notice_settings::orderer_examines;
 
 use crate::control::work::{SPENT_ADDED, carry_review_send, job, publish, written_end};
+use crate::control::{bad_request, refused};
 use crate::job_review_moves as moves;
 use crate::pipeline_graph::{self, Next, Outcome, Progress};
 use crate::sessions::{self, JobSessions};
@@ -3648,10 +3649,6 @@ impl Action {
   }
 }
 
-fn refused(status: StatusCode, code: &str, sentence: String) -> Refused {
-  Refused::new(status, sentence).with_code(code)
-}
-
 /// A job's report examined by its orderer (docs/job-review.md, 「What the orderer may do」).
 pub struct ReviewJob;
 
@@ -3660,11 +3657,10 @@ impl Route for ReviewJob {
   const PATH: &'static str = "/job-reviews";
 
   async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
-    let bad = |why: String| refused(StatusCode::BAD_REQUEST, "bad-request", why);
-    let ask: JobReviewAsk =
-      serde_json::from_value(call.body().await?).map_err(|why| bad(format!("a job's review: {why}")))?;
+    let ask: JobReviewAsk = serde_json::from_value(call.body().await?)
+      .map_err(|why| bad_request(format!("a job's review: {why}")))?;
     let Some(action) = Action::read(ask.action.trim()) else {
-      return Err(bad(format!(
+      return Err(bad_request(format!(
         "a job's review takes ask, correct, reject, pass or escalate, not {}",
         ask.action
       )));
@@ -3672,7 +3668,7 @@ impl Route for ReviewJob {
     let text = ask.text.as_deref().map(str::trim).unwrap_or_default().to_owned();
 
     if action != Action::Pass && text.is_empty() {
-      return Err(bad(format!("a job's review: {} names its words in text", ask.action.trim())));
+      return Err(bad_request(format!("a job's review: {} names its words in text", ask.action.trim())));
     }
 
     // A report written again belongs to the pass that ends the examination of it: nothing else carries a verdict
@@ -3680,7 +3676,7 @@ impl Route for ReviewJob {
     let corrected = ask.report.as_deref().map(str::trim).unwrap_or_default().to_owned();
 
     if !corrected.is_empty() && action != Action::Pass {
-      return Err(bad(format!(
+      return Err(bad_request(format!(
         "a job's review: only `pass` carries a `report` written again; {} names its verdict in text",
         ask.action.trim()
       )));
@@ -3717,7 +3713,7 @@ impl Route for OwnerPass {
 
   async fn answer(&self, call: Call) -> Result<Response, Refused> {
     let Some(id) = call.param("jobId").and_then(|id| id.parse::<i64>().ok()) else {
-      return Err(refused(StatusCode::BAD_REQUEST, "bad-request", "a job's id is required".to_owned()));
+      return Err(bad_request("a job's id is required"));
     };
     let standing = acted(
       call.shared_ground(),

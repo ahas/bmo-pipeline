@@ -51,6 +51,19 @@ pub mod control {
   pub mod work;
   pub mod work_checks;
   pub mod work_done;
+
+  use agency_server::control::Refused;
+  use axum::http::StatusCode;
+
+  /// A refusal under its code.
+  pub(crate) fn refused(status: StatusCode, code: &str, error: impl Into<String>) -> Refused {
+    Refused::new(status, error.into()).with_code(code)
+  }
+
+  /// The 400 refusal of an ask that does not read.
+  pub(crate) fn bad_request(why: impl Into<String>) -> Refused {
+    refused(StatusCode::BAD_REQUEST, "bad-request", why)
+  }
 }
 
 pub mod places {

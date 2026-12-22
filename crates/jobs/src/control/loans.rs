@@ -9,6 +9,7 @@ use policy::job_prompt::JOB_PROMPT;
 use policy::workers::WORKERS;
 use store::{all, one, run};
 
+use crate::control::refused;
 use crate::control::work::{called_off, hold, hold_job, noted_line};
 use crate::events::Watch;
 use agency_server::control::Refused;
@@ -22,10 +23,6 @@ use agency_server::queue::workers::{Worker, workers};
 /// The events a wait for a checkout to lend looks again on: a job or an assignment changed.
 const LOAN_MOVES: [&str; 5] =
   ["job.changed", "job.ended", "job.created", "assignment.changed", "assignment.created"];
-
-fn refused(status: StatusCode, code: &str, error: String) -> Refused {
-  Refused::new(status, error).with_code(code)
-}
 
 /// The repository's checkouts on the machine the job runs on that a job may work in, in the order a loan takes
 /// them: support checkouts by number, then a base standing on a work node; a base on this machine takes no job

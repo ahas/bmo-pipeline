@@ -11,7 +11,7 @@ use agency_server::queue::settings;
 pub const PREFIX: &str = "stage_seat_wait:";
 
 /// One stage waiting for the supervisor to give it a seat.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct StageWait {
   pub job: i64,
   pub item: i64,

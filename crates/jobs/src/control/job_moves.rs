@@ -10,6 +10,7 @@ use policy::job_review::Pipeline;
 use store::{one, run};
 
 use crate::agency::RunStops;
+use crate::control::bad_request;
 use crate::control::job_stops;
 use crate::control::work::{StageSeats, orderer_has_road, orderer_of_job, standing};
 use agency_server::control::{Call, Refused, Route, answer};
@@ -25,23 +26,19 @@ impl Route for MoveJob {
   const PATH: &'static str = "/job-moves";
 
   async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
-    let ask: JobMoveAsk =
-      serde_json::from_value(call.body().await?).map_err(|why| bad(format!("a job's move: {why}")))?;
+    let ask: JobMoveAsk = serde_json::from_value(call.body().await?)
+      .map_err(|why| bad_request(format!("a job's move: {why}")))?;
     let seat = Wanted::of(&ask)?;
 
     let id = match (ask.job_id, ask.item_id) {
       (Some(job), None) => job,
       (None, Some(item)) => job_stops::running_job_of(call.store(), item).await?,
-      _ => return Err(bad("a job's move names exactly one of jobId and itemId".to_owned())),
+      _ => return Err(bad_request("a job's move names exactly one of jobId and itemId".to_owned())),
     };
     let moved = moved(call.ground(), &RunStops::of_call(&call), id, ask.stage.as_deref(), &seat).await?;
 
     Ok(answer(StatusCode::OK, serde_json::to_value(moved).unwrap_or_default()))
   }
-}
-
-fn bad(why: String) -> Refused {
-  Refused::new(StatusCode::BAD_REQUEST, why).with_code("bad-request")
 }
 
 // The seat a move names: an agent or a model, exactly one, neither `auto` nor blank.
@@ -54,10 +51,10 @@ impl Wanted {
   fn of(ask: &JobMoveAsk) -> Result<Self, Refused> {
     match (said(ask.agent.as_deref()), said(ask.model.as_deref())) {
       (Some(_), Some(_)) | (None, None) => {
-        Err(bad("a job's move names exactly one of agent and model".to_owned()))
+        Err(bad_request("a job's move names exactly one of agent and model".to_owned()))
       }
       (Some(named), None) | (None, Some(named)) if named == agency_server::repositories::AUTO => {
-        Err(bad("a job's move names a seat; auto names none".to_owned()))
+        Err(bad_request("a job's move names a seat; auto names none".to_owned()))
       }
       (Some(agent), None) => Ok(Self::Agent(agent.to_owned())),
       (None, Some(model)) => Ok(Self::Model(model.to_owned())),
@@ -234,7 +231,7 @@ pub(crate) async fn moved(
   let current = under.unwrap_or(1);
   let key = match stage.map(str::trim).filter(|key| !key.is_empty()) {
     Some(key) => keys.iter().copied().find(|held| *held == key).ok_or_else(|| {
-      bad(format!(
+      bad_request(format!(
         "a job's move names the stage {key}, and the plan's stages are {}",
         keys.join(", ")
       ))
@@ -413,10 +410,12 @@ async fn judged(
 
       Ok((None, Some(model)))
     }
-    Ok(ItemSeats::Role { .. }) => Err(bad("a job's move names exactly one of agent and model".to_owned())),
+    Ok(ItemSeats::Role { .. }) => {
+      Err(bad_request("a job's move names exactly one of agent and model".to_owned()))
+    }
     Err(unseated) => match unseated.refusal(&called) {
       Some((code, sentence)) => Err(refused(StatusCode::UNPROCESSABLE_ENTITY, code, sentence)),
-      None => Err(bad("a job's move names a seat".to_owned())),
+      None => Err(bad_request("a job's move names a seat".to_owned())),
     },
   }
 }

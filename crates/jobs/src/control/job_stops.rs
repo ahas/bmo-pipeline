@@ -7,6 +7,7 @@ use bmo_agency_client::JobStopAsk;
 use store::one;
 
 use crate::agency::RunStops;
+use crate::control::bad_request;
 use agency_server::control::{Call, Refused, Route, answer};
 
 /// One job stopped for the supervisor named in the ask.
@@ -17,19 +18,18 @@ impl Route for StopJob {
   const PATH: &'static str = "/job-stops";
 
   async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
-    let bad = |why: String| Refused::new(StatusCode::BAD_REQUEST, why).with_code("bad-request");
-    let ask: JobStopAsk =
-      serde_json::from_value(call.body().await?).map_err(|why| bad(format!("a job's stop: {why}")))?;
+    let ask: JobStopAsk = serde_json::from_value(call.body().await?)
+      .map_err(|why| bad_request(format!("a job's stop: {why}")))?;
     let reason = ask.reason.trim();
 
     if reason.is_empty() {
-      return Err(bad("a job's stop: reason says why, in a short line".to_owned()));
+      return Err(bad_request("a job's stop: reason says why, in a short line".to_owned()));
     }
 
     let id = match (ask.job_id, ask.item_id) {
       (Some(job), None) => job,
       (None, Some(item)) => running_job_of(call.store(), item).await?,
-      _ => return Err(bad("a job's stop names exactly one of jobId and itemId".to_owned())),
+      _ => return Err(bad_request("a job's stop names exactly one of jobId and itemId".to_owned())),
     };
     let stopped =
       crate::control::work::stop_job(call.ground(), &RunStops::of_call(&call), id, reason).await?;

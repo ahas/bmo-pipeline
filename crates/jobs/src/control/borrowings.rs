@@ -12,6 +12,7 @@ use bmo_agency_client::{BorrowAsk, Borrowing};
 use policy::workers::WORKERS;
 
 use crate::control::loans::{Borrower, Lending, loan_watch, next_look};
+use crate::control::{bad_request, refused};
 use agency_server::control::{Bearer, Call, Refused, Route, answer};
 use agency_server::queue::holds::release_ended;
 use agency_server::queue::workers::workers;
@@ -22,10 +23,6 @@ use agency_server::run_acting::{self, Needs};
 /// the policy's seconds.
 pub const BORROW_WAIT: &str = "BMO_BORROW_WAIT_MS";
 
-fn refused(status: StatusCode, code: &str, error: String) -> Refused {
-  Refused::new(status, error).with_code(code)
-}
-
 /// A checkout lent to the job working in the run the ask names.
 pub struct Borrow;
 
@@ -35,14 +32,13 @@ impl Route for Borrow {
   const TAKES_RUN_TOKEN: bool = true;
 
   async fn answer(&self, mut call: Call) -> Result<Response, Refused> {
-    let bad = |why: String| refused(StatusCode::BAD_REQUEST, "bad-request", why);
-    let ask: BorrowAsk =
-      serde_json::from_value(call.body().await?).map_err(|why| bad(format!("a borrowing: {why}")))?;
+    let ask: BorrowAsk = serde_json::from_value(call.body().await?)
+      .map_err(|why| bad_request(format!("a borrowing: {why}")))?;
     let run_name = ask.run_name.trim();
     let repository = ask.repository_name.trim();
 
     if run_name.is_empty() || repository.is_empty() {
-      return Err(bad("a borrowing names its runName and its repositoryName".to_owned()));
+      return Err(bad_request("a borrowing names its runName and its repositoryName".to_owned()));
     }
 
     let ground = call.ground();

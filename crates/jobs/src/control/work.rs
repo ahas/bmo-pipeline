@@ -1209,7 +1209,7 @@ impl Route for CreateJob {
       account: account.map(|owner| owner.to_string()),
       node: worker_node(call.ground(), &worker_name)
         .await
-        .map_err(|why| Refused::new(StatusCode::SERVICE_UNAVAILABLE, why))?,
+        .map_err(|why| Refused::new(StatusCode::SERVICE_UNAVAILABLE, why.detail))?,
       place: stage_seats.place.clone(),
     };
     let resolution = road::for_job(
@@ -1550,11 +1550,7 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
   }
 
   let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
-  let node_name = agency_server::queue::workers::worker_row(&ground.db, &worker)
-    .await
-    .map_err(|why| why.detail)?
-    .and_then(|worker| worker.node)
-    .filter(|node| !node.trim().is_empty());
+  let node_name = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
   let record = StageWait {
     job: id,
     item: row.try_get("", "item_id").map_err(|why| why.to_string())?,
@@ -1565,13 +1561,8 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
     account: config.account,
     node: node_name,
     since: now_ms(),
-    question: None,
-    waited_at: None,
-    why: None,
-    waiting_for: None,
-    asked: None,
-    refused_at: None,
     busy: Some(agent.to_owned()),
+    ..Default::default()
   };
 
   stage_waits::write(&ground.db, &record).await?;
@@ -2223,24 +2214,11 @@ async fn goes_on_in_new_session(
   ledger: i64,
   end: &agent_session::SendEnd,
 ) -> bool {
-  if !road::context_refused(end)
-    || agency_server::queue::stops::job_stop_reason(&ground.db, id)
-      .await
-      .ok()
-      .flatten()
-      .is_some()
-    || called_off(ground, id).await
-  {
+  if !road::context_refused(end) || called_off(ground, id).await {
     return false;
   }
 
-  let carried = match kept_owed_words(&ground.db, id).await {
-    Some(words) => words,
-    None => match job(&ground.db, id).await {
-      Ok((_, prompt)) => prompt,
-      Err(_) => return false,
-    },
-  };
+  let Some(carried) = owed_or_prompt(&ground.db, id).await else { return false };
   let line = "The model refused the job's send for the size of its session, so the job goes out again.";
 
   noted_line(ground, id, line).await;
@@ -2255,6 +2233,14 @@ async fn goes_on_in_new_session(
   }
 
   true
+}
+
+// The words the job's next send carries: those it still owes, else its prompt; none where neither is read.
+async fn owed_or_prompt(db: &sea_orm::DatabaseConnection, id: i64) -> Option<String> {
+  match kept_owed_words(db, id).await {
+    Some(words) => Some(words),
+    None => job(db, id).await.ok().map(|(_, prompt)| prompt),
+  }
 }
 
 // A job's send picked up across agency's restart that ended on its road unable to serve now — the connection
@@ -2277,13 +2263,7 @@ async fn waits_for_road(ground: &Ground, id: i64, ledger: i64, end: &agent_sessi
     return false;
   }
 
-  if agency_server::queue::stops::job_stop_reason(&ground.db, id)
-    .await
-    .ok()
-    .flatten()
-    .is_some()
-    || called_off(ground, id).await
-  {
+  if called_off(ground, id).await {
     return false;
   }
 
@@ -2302,13 +2282,7 @@ async fn waits_for_road(ground: &Ground, id: i64, ledger: i64, end: &agent_sessi
     return false;
   }
 
-  let carried = match kept_owed_words(&ground.db, id).await {
-    Some(words) => words,
-    None => match job(&ground.db, id).await {
-      Ok((_, prompt)) => prompt,
-      Err(_) => return false,
-    },
-  };
+  let Some(carried) = owed_or_prompt(&ground.db, id).await else { return false };
   let line = policy::fill_marks(
     &policy::roads::ROADS.job.picked_up_waits,
     &[("road", &taken.words()), ("why", &stopped)],
@@ -2701,10 +2675,7 @@ pub async fn reap_stale(ground: &Ground) -> Result<usize, Refused> {
     }
 
     // A worker on a node runs elsewhere: its execution is no row this machine holds.
-    let node: Option<String> = agency_server::queue::workers::worker_row(&ground.db, &worker)
-      .await?
-      .and_then(|checkout| checkout.node)
-      .filter(|node| !node.trim().is_empty());
+    let node: Option<String> = worker_node(ground, &worker).await?;
 
     if node.is_some() {
       println!("job {id}: left {state}: its worker {worker} stands on {}", node.unwrap_or_default());
@@ -2721,13 +2692,7 @@ pub async fn reap_stale(ground: &Ground) -> Result<usize, Refused> {
     }
 
     let live = live_execution(&ground.db, &worker, started_at).await?;
-    let run_open = match run_id.filter(|run| *run > 0) {
-      Some(run) => run_ledger::read(&ground.db, run)
-        .await
-        .map(|held| held.is_some_and(|held| held.finished_at.is_none()))
-        .unwrap_or(false),
-      None => false,
-    };
+    let run_open = run_open(&ground.db, run_id).await;
 
     if live && (run_open || run_id.is_none()) {
       continue;
@@ -4164,17 +4129,16 @@ async fn job_taker(ground: &Ground, job: &Carried<'_>) -> Result<Taker, String> 
 
   Ok(Taker {
     account,
-    node: worker_node(ground, job.worker).await?,
+    node: worker_node(ground, job.worker).await.map_err(|why| why.detail)?,
     place: place.unwrap_or_else(|| agency_server::queue::GLOBAL_PLACE.to_owned()),
   })
 }
 
 /// The node a checkout stands on, none where it stands on this machine.
-async fn worker_node(ground: &Ground, worker: &str) -> Result<Option<String>, String> {
+async fn worker_node(ground: &Ground, worker: &str) -> Result<Option<String>, agency_server::Refusal> {
   Ok(
     agency_server::queue::workers::worker_row(&ground.db, worker)
-      .await
-      .map_err(|why| why.detail)?
+      .await?
       .and_then(|worker| worker.node)
       .filter(|node| !node.trim().is_empty()),
   )
@@ -4760,6 +4724,28 @@ struct WaitFor<'a> {
   node: Option<&'a str>,
 }
 
+// The job's row naming no agent for the stage it stands at.
+async fn agent_unnamed(db: &sea_orm::DatabaseConnection, id: i64) -> Result<(), String> {
+  run(db, r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map(drop)
+    .map_err(|why| why.to_string())
+}
+
+// A wait for the supervisor to name a seat written, and the job held at that seat with its note.
+async fn held_for_a_named_seat(ground: &Ground, record: &StageWait) -> Result<(), String> {
+  stage_waits::write_again(&ground.db, record).await?;
+
+  let why = format!("stage {} waits for the supervisor to give it a seat", record.key);
+  let hold =
+    agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, &record.role, why.clone());
+
+  hold_job(ground, record.job, Some(hold), false).await;
+  noted_line(ground, record.job, &format!("Waiting: {why}")).await;
+
+  Ok(())
+}
+
 // A stage naming no agent waits for its supervisor to give it a seat rather than asking the line for one by its
 // role or model alone (docs/job-review.md, 「Stages」): the seat the stage before held is given back, no agent
 // stands on the row, the wait is kept as a `StageWait` and the job is held at its seat, and the job looks again
@@ -4788,9 +4774,7 @@ async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEnd, String> 
           .await?;
       }
 
-      run(&ground.db, r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1"#, vec![id.into()])
-        .await
-        .map_err(|why| why.to_string())?;
+      agent_unnamed(&ground.db, id).await?;
 
       let record = StageWait {
         job: id,
@@ -4802,21 +4786,9 @@ async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEnd, String> 
         account: config.account,
         node: node.map(str::to_owned),
         since: now_ms(),
-        question: None,
-        waited_at: None,
-        why: None,
-        waiting_for: None,
-        asked: None,
-        refused_at: None,
-        busy: None,
+        ..Default::default()
       };
-      stage_waits::write_again(&ground.db, &record).await?;
-
-      let why = format!("stage {key} waits for the supervisor to give it a seat");
-      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, why.clone());
-
-      hold_job(ground, id, Some(hold), false).await;
-      noted_line(ground, id, &format!("Waiting: {why}")).await;
+      held_for_a_named_seat(ground, &record).await?;
     }
 
     if called_off(ground, id).await {
@@ -4959,11 +4931,7 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
     // the line is never asked for a seat by role or model alone (docs/job-review.md, 「Stages」).
     if seat.agent.is_none() && kept_seat(ground, id).await?.is_none() {
       let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
-      let node = agency_server::queue::workers::worker_row(&ground.db, &worker)
-        .await
-        .map_err(|why| why.detail)?
-        .and_then(|worker| worker.node)
-        .filter(|node| !node.trim().is_empty());
+      let node = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
 
       return match granted(
         ground,
@@ -4987,9 +4955,7 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
     // A stage naming no agent keeps no agent on the row between sends: the seat it held is taken up again by the
     // line, never pinned on the row, and one given back while the job waited is the line's to give again.
     if seat.agent.is_none() && current_agent.is_some() {
-      run(&ground.db, r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1"#, vec![id.into()])
-        .await
-        .map_err(|why| why.to_string())?;
+      agent_unnamed(&ground.db, id).await?;
     }
 
     return Ok(Settled::Done(true));
@@ -4998,11 +4964,7 @@ async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> 
   // The node the job's checkout stands on, where it stands on one: a run works in that checkout, so a stage's
   // agent must stand where it does (docs/role-agents.md, 「What an agent is」).
   let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
-  let node = agency_server::queue::workers::worker_row(&ground.db, &worker)
-    .await
-    .map_err(|why| why.detail)?
-    .and_then(|worker| worker.node)
-    .filter(|node| !node.trim().is_empty());
+  let node = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
   let orderer = orderer_of_job(ground, id).await?;
   let follow = orderer_has_road(ground, Some(orderer.as_str())).await.map_err(|why| why.detail)?;
 
@@ -5221,11 +5183,7 @@ pub(crate) async fn wait_for_branch_seat(
       let Some(row) = row else { return Ok(None) };
       let item: i64 = row.try_get("", "item_id").map_err(|why| why.to_string())?;
       let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
-      let node_name = agency_server::queue::workers::worker_row(&ground.db, &worker)
-        .await
-        .map_err(|why| why.detail)?
-        .and_then(|worker| worker.node)
-        .filter(|node| !node.trim().is_empty());
+      let node_name = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
       let config = stage_seats_of(ground, id).await?;
       let place = config
         .as_ref()
@@ -5246,23 +5204,10 @@ pub(crate) async fn wait_for_branch_seat(
         account,
         node: node_name,
         since: now_ms(),
-        question: None,
-        waited_at: None,
-        why: None,
-        waiting_for: None,
-        asked: None,
-        refused_at: None,
-        busy: None,
+        ..Default::default()
       };
 
-      stage_waits::write_again(&ground.db, &record).await?;
-
-      let why = format!("stage {key} waits for the supervisor to give it a seat");
-      let hold =
-        agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, &node.agent, why.clone());
-
-      hold_job(ground, id, Some(hold), false).await;
-      noted_line(ground, id, &format!("Waiting: {why}")).await;
+      held_for_a_named_seat(ground, &record).await?;
     }
 
     if stop_asked(ground, id).await || crate::job_branches::stopped(id, key) {
@@ -5339,9 +5284,7 @@ async fn role_seat_stood(
           .await?;
       }
 
-      run(&ground.db, r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1"#, vec![id.into()])
-        .await
-        .map_err(|why| why.to_string())?;
+      agent_unnamed(&ground.db, id).await?;
 
       let why = policy::fill_marks(
         &policy::job_notices::JOB_NOTICES.reasons.why.no_seat,
