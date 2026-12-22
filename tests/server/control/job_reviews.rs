@@ -939,7 +939,9 @@ async fn a_resumed_stage_is_handed_the_rejection_still_owed_to_it_and_no_other()
   let rejection = || ("rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
   let ran_on = |body| ("report", 2, "worker-r", json!({ "ran_on": "whole" }), body);
   let verifier = || ("report", 3, "verifier", json!({}), "The verification found the guard still wrong.");
-  let cases: [(&str, (i64, i64, i64), i64, Vec<Entry>, bool); 4] = [
+  type Case = (&'static str, (i64, i64, i64), i64, Vec<Entry>, bool);
+
+  let cases: [Case; 4] = [
     (
       "the implementation left a rejection unmended",
       (70, 71, 120),
@@ -1899,7 +1901,9 @@ async fn carried_once(ground: Arc<Ground>, job: i64) {
 // goes to a free seat of its role instead of ending the job (docs/role-agents.md, 「Which agent a run takes」).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stage_naming_an_agent_that_cannot_take_it_moves_to_another_seat_of_its_role() {
-  let cases: [(&str, i64, i64, &str, &[(&str, bool)]); 2] = [
+  type Case = (&'static str, i64, i64, &'static str, &'static [(&'static str, bool)]);
+
+  let cases: [Case; 2] = [
     ("a deleted agent", 58, 118, "coder-deleted", &[("coder-spare", true)]),
     (
       "a switched-off agent",

@@ -236,7 +236,18 @@ async fn a_resume_takes_the_seat_of_the_stage_its_job_stopped_at_and_names_that_
 
   // Each case: the jobs that ran on the item, the one whose review never opened, the job resumed, its role, and the
   // stage whose seat is taken.
-  let cases: [(&str, _, Vec<Ended>, Option<i64>, i64, Option<&str>, &str, &str); 3] = [
+  type Case = (
+    &'static str,
+    &'static str,
+    Vec<Ended>,
+    Option<i64>,
+    i64,
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+  );
+
+  let cases: [Case; 3] = [
     (
       "a later job stopped in the investigation",
       RESUMING,
