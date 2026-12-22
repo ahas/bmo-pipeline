@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::job_notices;
-use crate::watches::deploy_failures::keyed_by_room;
+use crate::watches::deploy_failures::{by_room, keyed_by_room};
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::orderer::JobService;
@@ -100,32 +100,36 @@ async fn owe(
   waits: &[&Wait],
   order: impl Fn(&str) -> String,
 ) -> Result<(), String> {
-  let mut rooms: BTreeMap<Option<i64>, Vec<&Wait>> = BTreeMap::new();
-
-  for wait in waits {
-    let room = service.orderer_of(&wait.item).await.map(|orderer| orderer.room).unwrap_or_default();
-
-    rooms.entry(room).or_default().push(wait);
-  }
-
+  let rooms = by_room(service, waits.to_vec(), |wait| &wait.item).await;
   let several = rooms.len() > 1;
 
   for (room, waits) in rooms {
-    let ids: Vec<i64> = waits.iter().map(|wait| wait.id()).collect();
-    let body = job_notices::deploy_stalled(
-      telling.event,
-      telling.repository,
-      &telling.summary,
-      &order(&listed(&waits)),
-      &ids,
-      room,
-    );
-    let notice = keyed_by_room(Notice::instruction(body, Keep::Once), several, room);
+    let notice = keyed_by_room(stalled_notice(telling, &waits, &order, room), several, room);
 
     outbox::owe(db, vars, notice).await?;
   }
 
   Ok(())
+}
+
+// The notice of the waiting commits as `telling` names them, told once, for the orderer in `room`.
+fn stalled_notice(
+  telling: &Telling<'_>,
+  waits: &[&Wait],
+  order: impl Fn(&str) -> String,
+  room: Option<i64>,
+) -> Notice {
+  let ids: Vec<i64> = waits.iter().map(|wait| wait.id()).collect();
+  let body = job_notices::deploy_stalled(
+    telling.event,
+    telling.repository,
+    &telling.summary,
+    &order(&listed(waits)),
+    &ids,
+    room,
+  );
+
+  Notice::instruction(body, Keep::Once)
 }
 
 /// Commits told as waiting too long before, raised to the owner's private room as well, under a key of their own
@@ -150,16 +154,7 @@ async fn raise(
     return Ok(());
   }
 
-  let ids: Vec<i64> = unbound.iter().map(|wait| wait.id()).collect();
-  let body = job_notices::deploy_stalled(
-    telling.event,
-    telling.repository,
-    &telling.summary,
-    &order(&listed(&unbound)),
-    &ids,
-    None,
-  );
-  let notice = Notice::instruction(body, Keep::Once);
+  let notice = stalled_notice(telling, &unbound, &order, None);
   let key = format!("{}@raised", notice.key);
 
   outbox::owe(db, vars, notice.keyed(key)).await

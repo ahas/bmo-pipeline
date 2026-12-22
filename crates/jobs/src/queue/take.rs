@@ -46,7 +46,7 @@ use crate::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL, for_accounts
 use agency_server::control::Front;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
-use agency_server::queue::orderer::JobService;
+use agency_server::queue::orderer::{JobService, Orderer};
 use agency_server::queue::settings;
 use agency_server::role_agents::RoleAgent;
 
@@ -1181,17 +1181,7 @@ async fn asked(
   let ground = Some(front.ground().as_ref());
   let said =
     order(db, ground, agent, item, orderer.ordered_by.as_deref().unwrap_or_default(), None).await?;
-  let question = asker
-    .ask(&json!({
-      "askerName": agent.name,
-      "itemId": item.id,
-      "addressee": "supervisor",
-      "supervisorOnly": true,
-      "toldByAsker": true,
-      "text": said,
-      "choices": choices(),
-    }))
-    .await?;
+  let question = put_to_supervisor(asker, agent, item.id, &said).await?;
   let Some(ask) = put(db, item.id, &agent.name, &item.queue, question, now)
     .await
     .map_err(|why| why.detail)?
@@ -1221,6 +1211,41 @@ async fn asked(
   Ok(Some(ask))
 }
 
+// The question an ask puts to the supervisor alone, told by the seat that asks.
+async fn put_to_supervisor(
+  asker: &JobService,
+  agent: &RoleAgent,
+  item: i64,
+  said: &str,
+) -> Result<i64, String> {
+  asker
+    .ask(&json!({
+      "askerName": agent.name,
+      "itemId": item,
+      "addressee": "supervisor",
+      "supervisorOnly": true,
+      "toldByAsker": true,
+      "text": said,
+      "choices": choices(),
+    }))
+    .await
+}
+
+// The notice an open ask stands told with in the orderer's room.
+fn ask_notice(ask: &Ask, orderer: &Orderer, said: String, summary: String) -> Notice {
+  let body = agency_server::outbox::tagged(json!({
+    "room": orderer.room,
+    "said": { "order": agency_server::outbox::one_line(said) },
+    "agentName": orderer.ordered_by,
+    "sort": "job",
+    "kind": ask.notice_kind(orderer.room),
+    "summary": summary,
+    "run": Value::Null,
+  }));
+
+  Notice::instruction(body, Keep::Kept).keyed(ask.owed()).marked(ask.question.to_string())
+}
+
 /// The notice of an ask: one while it stands open, replaced and never added to.
 async fn tell(
   db: &DatabaseConnection,
@@ -1242,20 +1267,7 @@ async fn tell(
       ("asked", &format!("#{}", ask.question)),
     ],
   );
-  let notice = Notice::instruction(
-    agency_server::outbox::tagged(json!({
-      "room": orderer.room,
-      "said": { "order": agency_server::outbox::one_line(said) },
-      "agentName": orderer.ordered_by,
-      "sort": "job",
-      "kind": ask.notice_kind(orderer.room),
-      "summary": format!("The seat {} asks for Job#{}", agent.name, item.id),
-      "run": Value::Null,
-    })),
-    Keep::Kept,
-  )
-  .keyed(ask.owed())
-  .marked(ask.question.to_string());
+  let notice = ask_notice(ask, &orderer, said, format!("The seat {} asks for Job#{}", agent.name, item.id));
 
   outbox::owe(db, vars, notice).await?;
   retold(db, ask.id, agency_server::now_ms()).await.map_err(|why| why.detail)?;
@@ -1294,17 +1306,7 @@ async fn asked_stage(
       ("goes", &goes),
     ],
   );
-  let question = asker
-    .ask(&json!({
-      "askerName": agent.name,
-      "itemId": wait.item,
-      "addressee": "supervisor",
-      "supervisorOnly": true,
-      "toldByAsker": true,
-      "text": said,
-      "choices": choices(),
-    }))
-    .await?;
+  let question = put_to_supervisor(asker, agent, wait.item, &said).await?;
   let Some(ask) = put(db, wait.item, &agent.name, &wait.place, question, now)
     .await
     .map_err(|why| why.detail)?
@@ -1360,20 +1362,12 @@ async fn tell_stage(
       ("asked", &format!("#{}", ask.question)),
     ],
   );
-  let notice = Notice::instruction(
-    agency_server::outbox::tagged(json!({
-      "room": orderer.room,
-      "said": { "order": agency_server::outbox::one_line(said) },
-      "agentName": orderer.ordered_by,
-      "sort": "job",
-      "kind": ask.notice_kind(orderer.room),
-      "summary": format!("The seat {} asks for the {} stage of Job#{}", agent.name, wait.key, wait.item),
-      "run": Value::Null,
-    })),
-    Keep::Kept,
-  )
-  .keyed(ask.owed())
-  .marked(ask.question.to_string());
+  let notice = ask_notice(
+    ask,
+    &orderer,
+    said,
+    format!("The seat {} asks for the {} stage of Job#{}", agent.name, wait.key, wait.item),
+  );
 
   outbox::owe(db, vars, notice).await?;
   retold(db, ask.id, agency_server::now_ms()).await.map_err(|why| why.detail)?;
@@ -2317,19 +2311,25 @@ pub async fn failures(db: &DatabaseConnection) -> Result<BTreeMap<i64, String>, 
 
 /// Every failed item as its record stands kept: each row that reads as one, keyed by the item it was written for.
 async fn kept_failures_of(db: &DatabaseConnection) -> Result<BTreeMap<i64, Failure>, String> {
-  let mut held = BTreeMap::new();
+  let rows = failure_rows(db).await?;
+
+  Ok(rows.into_iter().filter_map(|(number, kept)| Some((number, kept?))).collect())
+}
+
+// Every failure row kept, by its item, with the failure it reads as where it reads as one.
+async fn failure_rows(db: &DatabaseConnection) -> Result<Vec<(i64, Option<Failure>)>, String> {
+  let mut rows = Vec::new();
 
   for number in settings::numbered(db, FAILED_PREFIX).await.map_err(|why| why.detail)? {
     let key = format!("{FAILED_PREFIX}{number}");
     let Some(record) = settings::get(db, &key).await.map_err(|why| why.detail)? else {
       continue;
     };
-    let Some(kept) = Failure::read(&record) else { continue };
 
-    held.insert(number, kept);
+    rows.push((number, Failure::read(&record)));
   }
 
-  Ok(held)
+  Ok(rows)
 }
 
 /// The failures of this look kept: each new one written, and each standing from an earlier look let go only by the
@@ -2345,13 +2345,8 @@ async fn kept_failures(
 ) -> Result<(), String> {
   let items: BTreeMap<i64, &Open> = standing.open.iter().map(|item| (item.id, item)).collect();
 
-  for number in settings::numbered(db, FAILED_PREFIX).await.map_err(|why| why.detail)? {
-    let key = format!("{FAILED_PREFIX}{number}");
-    let Some(record) = settings::get(db, &key).await.map_err(|why| why.detail)? else {
-      continue;
-    };
-
-    let mend = match Failure::read(&record) {
+  for (number, kept) in failure_rows(db).await? {
+    let mend = match kept {
       // A row naming no road of the take is no failure anything can say has been worked, and goes.
       None => true,
       // A failure this look met again is rewritten below, from this look's moment.
@@ -2364,7 +2359,9 @@ async fn kept_failures(
     };
 
     if mend {
-      settings::forget(db, &key).await.map_err(|why| why.detail)?;
+      settings::forget(db, &format!("{FAILED_PREFIX}{number}"))
+        .await
+        .map_err(|why| why.detail)?;
     }
   }
 

@@ -21,8 +21,6 @@ use agency_server::control::{Refused, bad};
 use agency_server::door::aside;
 use agency_server::door::resident::{AsideOutcome, Overrun, Overtime, Watch};
 use agency_server::places::{AgentRow, Ground, checkout_key};
-use agency_server::run_log::RunLog;
-use agency_server::run_log::lines::Line;
 use agency_server::run_log::{AgentKind, Target};
 use agency_server::worker_session;
 use agency_server::worker_session::{Missed, PROVIDER, Sent, Side};
@@ -551,28 +549,17 @@ async fn write_line(
   name: Option<&str>,
   text: &str,
 ) -> Result<(), Refusal> {
-  if text.trim().is_empty() {
-    return Ok(());
-  }
-
-  let mut log = RunLog::new(Target {
+  let target = Target {
     agent: at.agent.clone(),
     kind: AgentKind::Checkout,
     run: at.run.clone(),
     chat_id: None,
     job_id: None,
-  })
-  .keeping_launch();
-  let line = Line {
-    kind,
-    name: name.map(str::to_owned),
-    text: text.to_owned(),
-    ..Line::default()
   };
 
-  match log.write(&ground.db, line).await {
-    Some(_) => Ok(()),
-    None => Err(Refusal::failed(format!("a line of {}'s words was not written", at.agent))),
+  match job_words::line_written(&ground.db, target, kind, name, text).await {
+    true => Ok(()),
+    false => Err(Refusal::failed(format!("a line of {}'s words was not written", at.agent))),
   }
 }
 

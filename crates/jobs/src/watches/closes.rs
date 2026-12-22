@@ -173,6 +173,15 @@ pub fn move_of(repository: Option<&str>, phase: Option<&str>, commit: Option<&st
   json!({ "repository": repository, "phase": phase, "commit": commit })
 }
 
+// One call moving the entries of `item`'s record.
+async fn moved(service: &JobService, item: i64, moves: Vec<Value>) -> Result<Value, String> {
+  let asked = json!({ "closes": moves });
+
+  service
+    .call(reqwest::Method::POST, &format!("/items/{item}/closes"), Some(&asked))
+    .await
+}
+
 /// Permits each of `permitted` — a repository and the commit the review passed — on `item`, under the supervisors'
 /// own caller, which is the only caller the job service lets open a merge (docs/job-review.md, 「The close's
 /// send」). The entries stand in the order given, which is the order the change goes live.
@@ -181,16 +190,11 @@ pub async fn permitted(
   item: i64,
   permitted: &[Close],
 ) -> Result<Vec<Close>, String> {
-  let asked = json!({
-    "closes": permitted.iter().map(|close| move_of(
-      close.repository.as_deref(),
-      Some(OPEN),
-      close.commit.as_deref(),
-    )).collect::<Vec<_>>(),
-  });
-  let answered: Value = supervisor
-    .call(reqwest::Method::POST, &format!("/items/{item}/closes"), Some(&asked))
-    .await?;
+  let moves = permitted
+    .iter()
+    .map(|close| move_of(close.repository.as_deref(), Some(OPEN), close.commit.as_deref()))
+    .collect();
+  let answered = moved(supervisor, item, moves).await?;
 
   Ok(record_of(&answered))
 }
@@ -206,17 +210,12 @@ pub async fn taken_back(
     return Ok(());
   }
 
-  let asked = json!({
-    "closes": repositories
-      .iter()
-      .map(|repository| move_of(repository.as_deref(), None, None))
-      .collect::<Vec<_>>(),
-  });
+  let moves = repositories
+    .iter()
+    .map(|repository| move_of(repository.as_deref(), None, None))
+    .collect();
 
-  supervisor
-    .call(reqwest::Method::POST, &format!("/items/{item}/closes"), Some(&asked))
-    .await
-    .map(drop)
+  moved(supervisor, item, moves).await.map(drop)
 }
 
 /// Takes back every permission of `item` that no close has merged: each entry standing `open` or `testing`, one
@@ -232,12 +231,9 @@ pub async fn withdrawn(service: &JobService, item: i64) -> Result<Vec<Close>, St
   let mut failed = Vec::new();
 
   for close in of(&held).into_iter().filter(|close| close.open() || close.testing()) {
-    let asked = json!({ "closes": [move_of(close.repository.as_deref(), None, None)] });
+    let taken_one = vec![move_of(close.repository.as_deref(), None, None)];
 
-    match service
-      .call(reqwest::Method::POST, &format!("/items/{item}/closes"), Some(&asked))
-      .await
-    {
+    match moved(service, item, taken_one).await {
       Ok(_) => taken.push(close),
       Err(why) => failed.push(why),
     }

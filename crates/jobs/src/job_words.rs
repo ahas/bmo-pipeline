@@ -612,26 +612,37 @@ pub fn notes_through(item: &Value) -> Option<i64> {
 
 // One line of the job's words in its log, under the run named; a line that could not be written is said.
 async fn line(db: &DatabaseConnection, job: &Job, run: &str, kind: &'static str, text: &str) {
-  if text.trim().is_empty() {
-    return;
-  }
-
-  let mut log = RunLog::new(Target {
+  let target = Target {
     agent: job.worker.clone(),
     kind: AgentKind::Checkout,
     run: run.to_owned(),
     chat_id: job.room,
     job_id: Some(job.id),
-  })
-  .keeping_launch();
+  };
+
+  if !line_written(db, target, kind, Some(WORD_LINE), text).await {
+    eprintln!("job {}: a line of its words was not written", job.id);
+  }
+}
+
+// A line of words written into a run's log, a blank one being none to write; false where it could not be.
+pub(crate) async fn line_written(
+  db: &DatabaseConnection,
+  target: Target,
+  kind: &'static str,
+  name: Option<&str>,
+  text: &str,
+) -> bool {
+  if text.trim().is_empty() {
+    return true;
+  }
+
   let line = Line {
     kind,
-    name: Some(WORD_LINE.to_owned()),
+    name: name.map(str::to_owned),
     text: text.to_owned(),
     ..Line::default()
   };
 
-  if log.write(db, line).await.is_none() {
-    eprintln!("job {}: a line of its words was not written", job.id);
-  }
+  RunLog::new(target).keeping_launch().write(db, line).await.is_some()
 }

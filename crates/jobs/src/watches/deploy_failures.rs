@@ -231,12 +231,16 @@ async fn carried(
   Ok(carried)
 }
 
-/// The items grouped by the room of each one's orderer.
-async fn by_room(service: &JobService, items: Vec<Value>) -> BTreeMap<Option<i64>, Vec<Value>> {
-  let mut rooms: BTreeMap<Option<i64>, Vec<Value>> = BTreeMap::new();
+/// `items` grouped by the room of each one's orderer, the job service's item read from each by `of`.
+pub(crate) async fn by_room<T>(
+  service: &JobService,
+  items: Vec<T>,
+  of: impl Fn(&T) -> &Value,
+) -> BTreeMap<Option<i64>, Vec<T>> {
+  let mut rooms: BTreeMap<Option<i64>, Vec<T>> = BTreeMap::new();
 
   for item in items {
-    let room = service.orderer_of(&item).await.map(|orderer| orderer.room).unwrap_or_default();
+    let room = service.orderer_of(of(&item)).await.map(|orderer| orderer.room).unwrap_or_default();
 
     rooms.entry(room).or_default().push(item);
   }
@@ -260,7 +264,7 @@ async fn carried_by_room(
     vec![]
   });
 
-  by_room(service, items).await
+  by_room(service, items, |item| item).await
 }
 
 /// The items a run that went live carried: those whose entry for the commit still waits, and those remembered
@@ -411,7 +415,7 @@ async fn tell_live(
   let mut rooms = match service.as_ref() {
     None => BTreeMap::new(),
     Some(service) => match carried_live(service, &repository, &root.checkout, &commit, remembered).await {
-      Ok(items) => by_room(service, items).await,
+      Ok(items) => by_room(service, items, |item| item).await,
       Err(why) => {
         eprintln!("deploy watch: the items {unit} carried were not read: {why}");
         read = false;
