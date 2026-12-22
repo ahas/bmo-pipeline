@@ -93,7 +93,7 @@ async fn running(scratch: &Scratch, worker: &str, job: i64, item: i64, stages: &
 }
 
 // The stage the job's next send works, as its row stands: what the runner keeps on the run it opens with
-// (crates/jobs/src/control/work.rs).
+// (crates/jobs/src/control/work/).
 async fn worked(scratch: &Scratch, job: i64) -> Value {
   json!(agency_server::job_facts::stage_worked(scratch.db(), job).await.expect("the row reads"))
 }
