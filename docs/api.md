@@ -154,12 +154,12 @@ Each route judges its caller as the pipeline's other routes do.
 
 | Route | Does | Refused |
 | --- | --- | --- |
-| `GET /pipelines` | The pipelines that stand, each with its latest version, and the default one's name. | |
+| `GET /pipelines` | The shared pipelines that stand, each with its latest version, and the default one's name. | |
 | `POST /pipelines` | `{name, node, edge}`: version 1, answered 201 with the record. | 400 `pipeline-invalid`; 409 `pipeline-exists` where the name stands. |
 | `GET /pipelines/{name}` | The latest version, or `?version=` one, with every version written (`version`, `writtenBy`, `writtenAt`). | 404 `no-pipeline`. |
 | `PUT /pipelines/{name}` | `{node, edge}`: the next version. | 400 `pipeline-invalid`; 404 `no-pipeline`. |
 | `DELETE /pipelines/{name}` | The pipeline stops standing, its versions staying; answered 204. | 404 `no-pipeline`; 409 `default-pipeline`; 409 `pipeline-in-use` where a job that has not ended runs on it. |
-| `PUT /pipeline-default` | `{name}`: the pipeline a job runs where its item names none. | 404 `no-pipeline`. |
+| `PUT /pipeline-default` | `{name}`: the shared default pipeline (「Pipelines of an owner」). | 404 `no-pipeline`. |
 
 A version number is past every one written under the name, a removed pipeline's too, so a name made again never
 repeats one. A saved definition registers the agents its nodes declare, and a removal withdraws them.
@@ -168,7 +168,7 @@ repeats one. A saved definition registers the agents its nodes declare, and a re
 
 - **The item's label `pipeline=<name>`** picks the pipeline a job is launched on; with no such label the default
   pipeline is. A name that is not defined, or was removed, refuses the launch 409 `no-pipeline`, and no other
-  pipeline takes its place.
+  pipeline takes its place. An owner's item looks among its owner's first (「Pipelines of an owner」).
 - **A job keeps the version it began on:** its `review_nodes` hold the pipeline's name and version, and each stage
   reads that version's nodes, words and edges. Saving or removing the pipeline changes no job under way; a job
   launched again after a restart goes on on the version it kept.

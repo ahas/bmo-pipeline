@@ -43,6 +43,8 @@ Files an item in the job service. It is raised as the account owner's own word a
   `policy/job-review.toml` (`investigation`, `implementation`, `verification`). The plan's stages run as the scout,
   the coder and the verifier; a stage's own label stands over its role, and the `role` label is checked but no
   longer chooses a stage's role.
+  `pipeline=<name>` picks the pipeline the job runs, one of where the item goes or a shared one; leave it out to run
+  the default.
   Where another item's finished investigation already settled this work's cause, the places to change and the
   tests, name it with `plan-from=<that item's number>`: its report is this item's plan, the job starts at the
   implementation, whose seat `agent` and `model` then name, and the verification is as ever. Where any of it is
