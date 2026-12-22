@@ -143,7 +143,7 @@ async fn offered(
 
   write_line(ground, &at, "prompt", Some(WORD_LINE), prompt).await?;
 
-  let Some(mut offer) = aside::offer(&run, prompt, Vec::new()) else {
+  let Some(mut offer) = aside::offer(&run, prompt, Vec::new(), false) else {
     return Ok(WordsSent {
       said: WordsSaid::Refused,
       run: Some(run),

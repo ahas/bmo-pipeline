@@ -362,6 +362,6 @@ async fn words_reach_a_run_s_working_send_over_the_session_routes() {
   let working = SessionId("working".to_owned());
 
   assert_eq!(sessions.run_going(&working).await, Ok(Some("run-41".to_owned())));
-  assert_eq!(sessions.push(&working, "one more thing", &[], &[]).await, Ok(Aside::Delivered));
+  assert_eq!(sessions.push(&working, "one more thing", &[], &[], false).await, Ok(Aside::Delivered));
   assert_eq!(inputs.recv().await, Some("one more thing".to_owned()));
 }

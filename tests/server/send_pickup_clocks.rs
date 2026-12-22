@@ -627,7 +627,7 @@ async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<S
 
   for _ in 0..200 {
     if offer.is_none() && aside::listens(run) {
-      offer = aside::offer(run, offered, Vec::new());
+      offer = aside::offer(run, offered, Vec::new(), false);
     }
 
     if !queued && herdr.prompts().iter().any(|(_, words)| words == offered) {

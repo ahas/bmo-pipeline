@@ -82,7 +82,7 @@ pub async fn offer_aside(run: &str, words: &str) -> Option<AsideOutcome> {
   match apart() {
     Some(agency) => offer_over(agency, run, words).await,
     None => {
-      let offer = aside::offer(run, words, Vec::new())?;
+      let offer = aside::offer(run, words, Vec::new(), false)?;
 
       Some(offer.answer.await.unwrap_or(AsideOutcome::Refused))
     }

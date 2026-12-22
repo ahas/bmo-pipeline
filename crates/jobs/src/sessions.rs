@@ -135,8 +135,9 @@ impl Sessions for JobSessions {
     words: &str,
     files: &[String],
     answers: &[i64],
+    now: bool,
   ) -> Result<Aside, Fault> {
-    delegated!(self.push(session, words, files, answers))
+    delegated!(self.push(session, words, files, answers, now))
   }
 
   async fn read_state(&self, session: &SessionId, model: Option<&str>) -> Result<State, Fault> {
@@ -461,11 +462,13 @@ impl Sessions for AgencySessions {
     words: &str,
     files: &[String],
     answers: &[i64],
+    now: bool,
   ) -> Result<Aside, Fault> {
     let body = SendWords {
       words: words.to_owned(),
       files: Some(files.to_vec()),
       answers: answers.to_vec(),
+      now,
     };
     let input = self.client.create_sessions_words(&session.0, &body).await.map_err(faulted)?;
 
