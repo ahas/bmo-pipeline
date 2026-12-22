@@ -24,7 +24,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use bmo_agency_client::{JobReviewAsk, JobReviewed, JobState, ReviewPosition};
 use policy::fill_marks;
-use policy::job_review::{JOB_REVIEW, NodeKind};
+use policy::job_review::{JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
 use std::sync::Arc;
@@ -226,157 +226,29 @@ pub(super) async fn acted(
     ));
   }
 
+  let making = Making {
+    ground: &ground,
+    sessions,
+    agent,
+    who,
+    id,
+    text,
+    check: &check,
+  };
+
   match action {
-    Action::Ask => {
-      let words = fill_marks(&JOB_REVIEW.question_ask, &[("check", &check), ("words", text)]);
-      let told = standing.clone();
-
-      carried_out(ground.clone(), sessions, id, &standing, QUESTION, words).await?;
-
-      // The record follows the row: a question the store refused is entered nowhere and asked once.
-      entry(ground.vars(), id, &told, "question", text, agent, json!({ "check": check })).await;
-      moves::moved(db, id, moves::ASKED, who, told.stage, told.round).await;
-    }
+    Action::Ask => ask_move(&making, &standing).await?,
     // A correction is the examiner's own sentence put into the work's hands: the round moves on and a send goes
     // out, and the count of times the work was sent back does not (docs/job-review.md, 「The checks」).
-    Action::Correct => {
-      let told = standing.clone();
-      standing.round += 1;
-      standing.check = None;
-      let words = fill_marks(&JOB_REVIEW.correction_ask, &[("words", text)]);
-      let words = rework_asked(&standing, standing.stage, words);
-
-      carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
-
-      // The correction stands under the round it was made in, and only once the row moved.
-      entry(ground.vars(), id, &told, "correction", text, agent, json!({ "corrects": "sentences" })).await;
-      moves::moved(db, id, moves::CORRECTED, who, told.stage, told.round).await;
-    }
+    Action::Correct => correct_move(&making, &mut standing).await?,
     // A review node's rejection takes its `fail` edge back to the node it examines; where the edge was taken its
     // most, the work is put to the supervisor as a question (docs/job-review.md, 「Stages」).
     Action::Reject if at.is_some_and(|node| node.kind == NodeKind::Review) => {
-      let told = standing.clone();
-      let count = standing.stages.len();
-      let mut nodes = standing.nodes_in(count).ok_or_else(|| {
-        refused(
-          StatusCode::CONFLICT,
-          "pipeline-refused",
-          format!("job {id} keeps no nodes to send back along"),
-        )
-      })?;
-
-      match pipeline_graph::next(&pipeline, &mut nodes, count, Outcome::Fail) {
-        Next::Loop { stage } => {
-          standing.stage = Some(stage);
-          standing.nodes = Some(nodes);
-          standing.rejections += 1;
-          standing.round += 1;
-          standing.check = None;
-          let words = fill_marks(&JOB_REVIEW.rejection_ask, &[("words", text)]);
-          let words = rework_asked(&standing, standing.stage, words);
-
-          carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
-
-          entry(ground.vars(), id, &told, "rejection", text, agent, json!({ "check": check })).await;
-          moves::moved(db, id, moves::REJECTED, who, told.stage, told.round).await;
-        }
-        Next::Bounded => {
-          standing.question = Some(escalated(&ground, agent, id, &standing, text).await?);
-        }
-        Next::Refused(why) => return Err(refused(StatusCode::CONFLICT, "pipeline-refused", why)),
-        Next::Run { .. } | Next::End | Next::Fork { .. } | Next::Waits => {
-          return Err(refused(
-            StatusCode::CONFLICT,
-            "pipeline-refused",
-            format!("job {id}'s review node has no edge to send the work back along"),
-          ));
-        }
-      }
+      node_reject_move(&making, &mut standing, &pipeline).await?;
     }
-    Action::Reject => {
-      let told = standing.clone();
-
-      standing.rejections += 1;
-      standing.round += 1;
-      standing.check = None;
-      let words = fill_marks(&JOB_REVIEW.rejection_ask, &[("words", text)]);
-      let words = rework_asked(&standing, standing.stage, words);
-
-      carried_out(ground.clone(), sessions, id, &standing, WORK, words).await?;
-
-      // The sending back is written once the row has moved, so a rejection the store refused counts nowhere twice.
-      entry(ground.vars(), id, &told, "rejection", text, agent, json!({ "check": check })).await;
-      moves::moved(db, id, moves::REJECTED, who, told.stage, told.round).await;
-    }
-    Action::Pass => {
-      // The plan the pass goes on with is read before anything of the verdict is written
-      // (docs/job-review.md, 「Stages」).
-      let plan = plan_for(&mut standing);
-
-      // A pass over work left outside a commit goes no further: the work goes back, and no pass is entered.
-      if sent_back_open(&ground, sessions.clone(), id, &mut standing, &plan).await? {
-        check_moved(db, ground.vars(), item, owed).await;
-
-        let (member, _) = job(db, id).await?;
-
-        publish(&ground, "job.changed", member);
-
-        return Ok(standing);
-      }
-
-      // The examiner's rewriting of the report stands in the record beside the worker's own words, which
-      // are kept whole, and moves onto the job's own line, which is what a screen and a room are told
-      // (docs/job-review.md, 「The checks」).
-      if !corrected.is_empty() {
-        run(
-          db,
-          r#"UPDATE "jobs" SET "report" = $1 WHERE "id" = $2 AND "state" = 'reviewing'"#,
-          vec![corrected.to_owned().into(), id.into()],
-        )
-        .await?;
-        entry(
-          ground.vars(),
-          id,
-          &standing,
-          "correction",
-          corrected,
-          agent,
-          json!({ "corrects": "report" }),
-        )
-        .await;
-
-        // What the job is ended with is the report its line carries, which the examiner just wrote again.
-        standing.words = Some(corrected.to_owned());
-      }
-
-      // What one verdict settled stands on the record, and every step of the bundle stands done on the
-      // item's work order once the pass carried the job on.
-      let labels = json!({ "check": check });
-
-      let told = standing.clone();
-      standing = passed(ground.clone(), sessions, agent, id, standing, plan).await?;
-
-      // A pass the store refused leaves no verdict on the record, so the same pass made again reads the
-      // very bundle it was refused on.
-      entry(ground.vars(), id, &told, "pass", text, agent, labels).await;
-      moves::moved(db, id, moves::PASSED, who, told.stage, told.round).await;
-    }
-    Action::Escalate => {
-      let most = most_sent_back(&standing);
-
-      if standing.rejections < most {
-        return Err(refused(
-          StatusCode::CONFLICT,
-          "escalation-early",
-          format!(
-            "job {id}'s work was sent back {} times; it is put to the owner only once it was sent back {most} times",
-            standing.rejections
-          ),
-        ));
-      }
-
-      standing.question = Some(escalated(&ground, agent, id, &standing, text).await?);
-    }
+    Action::Reject => reject_move(&making, &mut standing).await?,
+    Action::Pass => standing = pass_move(&making, standing, corrected).await?,
+    Action::Escalate => escalate_move(&making, &mut standing).await?,
   }
 
   check_moved(db, ground.vars(), item, owed).await;
@@ -663,4 +535,254 @@ async fn stands_waiting(db: &DatabaseConnection, id: i64, waits: &str) -> Result
   .await?;
 
   Ok(true)
+}
+
+// What one move of a review is made with.
+struct Making<'a> {
+  ground: &'a Arc<Ground>,
+  sessions: Option<Arc<JobSessions>>,
+  agent: &'a str,
+  who: &'static str,
+  id: i64,
+  text: &'a str,
+  check: &'a str,
+}
+
+// The question of a check put into the work's hands.
+async fn ask_move(making: &Making<'_>, standing: &Standing) -> Result<(), Refused> {
+  let &Making {
+    ground,
+    agent,
+    who,
+    id,
+    text,
+    check,
+    ..
+  } = making;
+  let sessions = &making.sessions;
+  let db = &ground.db;
+
+  let words = fill_marks(&JOB_REVIEW.question_ask, &[("check", check), ("words", text)]);
+  let told = standing.clone();
+
+  carried_out(ground.clone(), sessions.clone(), id, standing, QUESTION, words).await?;
+
+  // The record follows the row: a question the store refused is entered nowhere and asked once.
+  entry(ground.vars(), id, &told, "question", text, agent, json!({ "check": check })).await;
+  moves::moved(db, id, moves::ASKED, who, told.stage, told.round).await;
+
+  Ok(())
+}
+
+// The examiner's correction sent, and entered under the round it was made in.
+async fn correct_move(making: &Making<'_>, standing: &mut Standing) -> Result<(), Refused> {
+  let &Making {
+    ground,
+    agent,
+    who,
+    id,
+    text,
+    ..
+  } = making;
+  let sessions = &making.sessions;
+  let db = &ground.db;
+
+  let told = standing.clone();
+  standing.round += 1;
+  standing.check = None;
+  let words = fill_marks(&JOB_REVIEW.correction_ask, &[("words", text)]);
+  let words = rework_asked(standing, standing.stage, words);
+
+  carried_out(ground.clone(), sessions.clone(), id, standing, WORK, words).await?;
+
+  // The correction stands under the round it was made in, and only once the row moved.
+  entry(ground.vars(), id, &told, "correction", text, agent, json!({ "corrects": "sentences" })).await;
+  moves::moved(db, id, moves::CORRECTED, who, told.stage, told.round).await;
+
+  Ok(())
+}
+
+// A review node's rejection sent back along its `fail` edge, or put to the supervisor where the edge is spent.
+async fn node_reject_move(
+  making: &Making<'_>,
+  standing: &mut Standing,
+  pipeline: &Pipeline,
+) -> Result<(), Refused> {
+  let &Making {
+    ground,
+    agent,
+    who,
+    id,
+    text,
+    check,
+    ..
+  } = making;
+  let sessions = &making.sessions;
+  let db = &ground.db;
+
+  let told = standing.clone();
+  let count = standing.stages.len();
+  let mut nodes = standing.nodes_in(count).ok_or_else(|| {
+    refused(
+      StatusCode::CONFLICT,
+      "pipeline-refused",
+      format!("job {id} keeps no nodes to send back along"),
+    )
+  })?;
+
+  match pipeline_graph::next(pipeline, &mut nodes, count, Outcome::Fail) {
+    Next::Loop { stage } => {
+      standing.stage = Some(stage);
+      standing.nodes = Some(nodes);
+      standing.rejections += 1;
+      standing.round += 1;
+      standing.check = None;
+      let words = fill_marks(&JOB_REVIEW.rejection_ask, &[("words", text)]);
+      let words = rework_asked(standing, standing.stage, words);
+
+      carried_out(ground.clone(), sessions.clone(), id, standing, WORK, words).await?;
+
+      entry(ground.vars(), id, &told, "rejection", text, agent, json!({ "check": check })).await;
+      moves::moved(db, id, moves::REJECTED, who, told.stage, told.round).await;
+    }
+    Next::Bounded => {
+      standing.question = Some(escalated(ground, agent, id, standing, text).await?);
+    }
+    Next::Refused(why) => return Err(refused(StatusCode::CONFLICT, "pipeline-refused", why)),
+    Next::Run { .. } | Next::End | Next::Fork { .. } | Next::Waits => {
+      return Err(refused(
+        StatusCode::CONFLICT,
+        "pipeline-refused",
+        format!("job {id}'s review node has no edge to send the work back along"),
+      ));
+    }
+  }
+
+  Ok(())
+}
+
+// The work sent back.
+async fn reject_move(making: &Making<'_>, standing: &mut Standing) -> Result<(), Refused> {
+  let &Making {
+    ground,
+    agent,
+    who,
+    id,
+    text,
+    check,
+    ..
+  } = making;
+  let sessions = &making.sessions;
+  let db = &ground.db;
+
+  let told = standing.clone();
+
+  standing.rejections += 1;
+  standing.round += 1;
+  standing.check = None;
+  let words = fill_marks(&JOB_REVIEW.rejection_ask, &[("words", text)]);
+  let words = rework_asked(standing, standing.stage, words);
+
+  carried_out(ground.clone(), sessions.clone(), id, standing, WORK, words).await?;
+
+  // The sending back is written once the row has moved, so a rejection the store refused counts nowhere twice.
+  entry(ground.vars(), id, &told, "rejection", text, agent, json!({ "check": check })).await;
+  moves::moved(db, id, moves::REJECTED, who, told.stage, told.round).await;
+
+  Ok(())
+}
+
+// The pass, the report written again with it where the examiner wrote one.
+async fn pass_move(
+  making: &Making<'_>,
+  mut standing: Standing,
+  corrected: &str,
+) -> Result<Standing, Refused> {
+  let &Making {
+    ground,
+    agent,
+    who,
+    id,
+    text,
+    check,
+    ..
+  } = making;
+  let sessions = &making.sessions;
+  let db = &ground.db;
+
+  // The plan the pass goes on with is read before anything of the verdict is written
+  // (docs/job-review.md, 「Stages」).
+  let plan = plan_for(&mut standing);
+
+  // A pass over work left outside a commit goes no further: the work goes back, and no pass is entered.
+  if sent_back_open(ground, sessions.clone(), id, &mut standing, &plan).await? {
+    return Ok(standing);
+  }
+
+  // The examiner's rewriting of the report stands in the record beside the worker's own words, which
+  // are kept whole, and moves onto the job's own line, which is what a screen and a room are told
+  // (docs/job-review.md, 「The checks」).
+  if !corrected.is_empty() {
+    run(
+      db,
+      r#"UPDATE "jobs" SET "report" = $1 WHERE "id" = $2 AND "state" = 'reviewing'"#,
+      vec![corrected.to_owned().into(), id.into()],
+    )
+    .await?;
+    entry(
+      ground.vars(),
+      id,
+      &standing,
+      "correction",
+      corrected,
+      agent,
+      json!({ "corrects": "report" }),
+    )
+    .await;
+
+    // What the job is ended with is the report its line carries, which the examiner just wrote again.
+    standing.words = Some(corrected.to_owned());
+  }
+
+  // What one verdict settled stands on the record, and every step of the bundle stands done on the
+  // item's work order once the pass carried the job on.
+  let labels = json!({ "check": check });
+
+  let told = standing.clone();
+  standing = passed(ground.clone(), sessions.clone(), agent, id, standing, plan).await?;
+
+  // A pass the store refused leaves no verdict on the record, so the same pass made again reads the
+  // very bundle it was refused on.
+  entry(ground.vars(), id, &told, "pass", text, agent, labels).await;
+  moves::moved(db, id, moves::PASSED, who, told.stage, told.round).await;
+
+  Ok(standing)
+}
+
+// The work put to the owner, only once it was sent back its most.
+async fn escalate_move(making: &Making<'_>, standing: &mut Standing) -> Result<(), Refused> {
+  let &Making {
+    ground,
+    agent,
+    id,
+    text,
+    ..
+  } = making;
+
+  let most = most_sent_back(standing);
+
+  if standing.rejections < most {
+    return Err(refused(
+      StatusCode::CONFLICT,
+      "escalation-early",
+      format!(
+        "job {id}'s work was sent back {} times; it is put to the owner only once it was sent back {most} times",
+        standing.rejections
+      ),
+    ));
+  }
+
+  standing.question = Some(escalated(ground, agent, id, standing, text).await?);
+
+  Ok(())
 }

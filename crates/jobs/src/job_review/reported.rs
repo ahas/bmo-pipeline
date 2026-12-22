@@ -17,6 +17,7 @@ use agency_server::places::Ground;
 use agency_server::run_ledger::Spent;
 use policy::job_review::JOB_REVIEW;
 use serde_json::json;
+use std::ops::ControlFlow;
 use store::run;
 
 /// A job's answered send written into its review (docs/job-review.md, 「The checks」): the report or the answer
@@ -49,86 +50,9 @@ pub async fn reported(
     standing.check = Some(JOB_REVIEW.check.name.clone());
     standing.words = Some(told_with(words, &standing.found));
   } else if !asked {
-    // A stage whose work is not examined runs on where its send ended whole over work that stands where the step
-    // belongs: its report is written, its task done and the next stage handed over, with no check owed and nobody
-    // told. Where it cannot, what was found is told of it with its report
-    // (docs/job-review.md, 「A stage that is not examined runs on」).
-    match runs_on(ground, id, &standing, &said, carries).await {
-      // An examined report is told with the files its checkouts hold outside any commit, which its pass would
-      // send back (docs/job-review.md, 「The close's send」).
-      Ran::Examined => {
-        standing.found = uncommitted(&held_checkouts(db, id, standing.assignment).await).await;
-      }
-      Ran::Short(why) => standing.found = why,
-      // A review node stands behind the stage: its report is the one the supervisor examines there, the check due
-      // on the stage of that node (docs/job-review.md, 「Stages」).
-      Ran::Review {
-        next,
-        stages,
-        nodes,
-        found,
-      } => {
-        let left = standing.clone();
-
-        standing.found = found;
-        standing.stage = Some(next);
-        standing.round = 1;
-        standing.stages = stages;
-        standing.nodes = Some(nodes);
-        review = Some(left);
-      }
-      // The verifier ruled: a pass hands the close over, and a fail sends the implementation the work again
-      // (docs/job-review.md, 「Stages」).
-      Ran::Verdict { pass: true, .. } => {
-        return verifier_passed(ground, id, &standing, words, spent, named_checks(&said)).await;
-      }
-      Ran::Verdict { pass: false, found } => {
-        standing.found = found;
-
-        return verifier_failed(ground, id, &standing, words, spent).await;
-      }
-      Ran::Fork { stages, nodes } => {
-        return forked(ground, id, standing, words, spent, (stages, nodes), &said).await;
-      }
-      Ran::On {
-        next,
-        stages,
-        nodes,
-      } => {
-        let left = standing.stage.unwrap_or_default();
-
-        match job_branches::content_on(ground, id, &mut standing, left, next, stages.len(), words).await {
-          // What the next stage is to be given could not be read: the report is examined as an examined stage's
-          // would, and the orderer is told.
-          Err(why) => eprintln!("job {id}: its next stage was not handed over: {why}"),
-          Ok(content) => match ran_out(
-            ground,
-            id,
-            &standing,
-            words,
-            spent,
-            next,
-            &stages,
-            nodes,
-            &content,
-            (moves::RAN_ON, "agency"),
-            Some(named_checks(&said)),
-          )
-          .await
-          {
-            RanOut::Handed(handed) => {
-              parts_entry(ground.vars(), id, &standing, left).await;
-
-              return Some(handed);
-            }
-            // A job stopped meanwhile is examined by nobody and its report was not written: the send ends here.
-            RanOut::Stopped => return None,
-            // The row would not move: the report is examined as an examined stage's would, and the orderer is
-            // told.
-            RanOut::Unwritten => {}
-          },
-        }
-      }
+    match run_on_or_owed(ground, id, &mut standing, &said, carries, words, spent).await {
+      ControlFlow::Break(handed) => return handed,
+      ControlFlow::Continue(at_node) => review = at_node,
     }
 
     standing.check = Some(JOB_REVIEW.check.name.clone());
@@ -240,4 +164,107 @@ pub async fn reported(
   }
 
   None
+}
+
+// What a report that is not yet owed its check comes to: `Break` where the send ends here, with the next send it
+// hands over if any, else `Continue` with the report owed its examination, naming the stage that ended where a
+// review node takes it up.
+async fn run_on_or_owed(
+  ground: &Ground,
+  id: i64,
+  standing: &mut Standing,
+  said: &Said,
+  carries: bool,
+  words: &str,
+  spent: Option<Spent>,
+) -> ControlFlow<Option<Handover>, Option<Standing>> {
+  // A stage whose work is not examined runs on where its send ended whole over work that stands where the step
+  // belongs: its report is written, its task done and the next stage handed over, with no check owed and nobody
+  // told. Where it cannot, what was found is told of it with its report
+  // (docs/job-review.md, 「A stage that is not examined runs on」).
+  let mut review = None;
+
+  match runs_on(ground, id, standing, said, carries).await {
+    // An examined report is told with the files its checkouts hold outside any commit, which its pass would
+    // send back (docs/job-review.md, 「The close's send」).
+    Ran::Examined => {
+      standing.found = uncommitted(&held_checkouts(&ground.db, id, standing.assignment).await).await;
+    }
+    Ran::Short(why) => standing.found = why,
+    // A review node stands behind the stage: its report is the one the supervisor examines there, the check due
+    // on the stage of that node (docs/job-review.md, 「Stages」).
+    Ran::Review {
+      next,
+      stages,
+      nodes,
+      found,
+    } => {
+      let left = standing.clone();
+
+      standing.found = found;
+      standing.stage = Some(next);
+      standing.round = 1;
+      standing.stages = stages;
+      standing.nodes = Some(nodes);
+      review = Some(left);
+    }
+    // The verifier ruled: a pass hands the close over, and a fail sends the implementation the work again
+    // (docs/job-review.md, 「Stages」).
+    Ran::Verdict { pass: true, .. } => {
+      return ControlFlow::Break(
+        verifier_passed(ground, id, standing, words, spent, named_checks(said)).await,
+      );
+    }
+    Ran::Verdict { pass: false, found } => {
+      standing.found = found;
+
+      return ControlFlow::Break(verifier_failed(ground, id, standing, words, spent).await);
+    }
+    Ran::Fork { stages, nodes } => {
+      return ControlFlow::Break(
+        forked(ground, id, standing.clone(), words, spent, (stages, nodes), said).await,
+      );
+    }
+    Ran::On {
+      next,
+      stages,
+      nodes,
+    } => {
+      let left = standing.stage.unwrap_or_default();
+
+      match job_branches::content_on(ground, id, standing, left, next, stages.len(), words).await {
+        // What the next stage is to be given could not be read: the report is examined as an examined stage's
+        // would, and the orderer is told.
+        Err(why) => eprintln!("job {id}: its next stage was not handed over: {why}"),
+        Ok(content) => match ran_out(
+          ground,
+          id,
+          standing,
+          words,
+          spent,
+          next,
+          &stages,
+          nodes,
+          &content,
+          (moves::RAN_ON, "agency"),
+          Some(named_checks(said)),
+        )
+        .await
+        {
+          RanOut::Handed(handed) => {
+            parts_entry(ground.vars(), id, standing, left).await;
+
+            return ControlFlow::Break(Some(handed));
+          }
+          // A job stopped meanwhile is examined by nobody and its report was not written: the send ends here.
+          RanOut::Stopped => return ControlFlow::Break(None),
+          // The row would not move: the report is examined as an examined stage's would, and the orderer is
+          // told.
+          RanOut::Unwritten => {}
+        },
+      }
+    }
+  }
+
+  ControlFlow::Continue(review)
 }
