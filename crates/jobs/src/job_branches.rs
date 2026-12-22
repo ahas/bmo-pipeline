@@ -15,7 +15,9 @@ use tokio::sync::oneshot;
 
 use crate::agency::RunStops;
 use crate::control::work::{self, Branch, Ended, SPENT_ADDED};
-use crate::job_review::{self, Handover, Heard, Said, Standing, TakenSeat, TakenSeats, WAIT_BRANCHES};
+use crate::job_review::{
+  self, Handover, Heard, Said, Standing, TakenSeat, TakenSeats, WAIT_BRANCHES, token_values,
+};
 use crate::job_review_moves as moves;
 use crate::pipeline_graph::{self, Next, NodeProgress, Outcome, Progress, State};
 use crate::seats;
@@ -119,6 +121,7 @@ pub(crate) async fn fork(
   standing.waits = Some(WAIT_BRANCHES.to_owned());
   standing.check = None;
 
+  let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   let written = run(
     &ground.db,
     &format!(
@@ -136,10 +139,10 @@ pub(crate) async fn fork(
       spent.as_ref().map_or(0, Spent::total).into(),
       report.to_owned().into(),
       id.into(),
-      spent.as_ref().and_then(|spent| spent.input_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.output_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
+      input,
+      output,
+      cache_read,
+      cache_write,
       standing.finding.clone().into(),
       standing.nodes.as_ref().map(job_review::written_nodes).into(),
       serde_json::to_string(&standing.live_checks).ok().into(),

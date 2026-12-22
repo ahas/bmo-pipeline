@@ -392,6 +392,30 @@ fn reference(id: i64) -> String {
   format!("job:{id}")
 }
 
+// A send going out has said nothing yet of its work being done: a word a send left whose end was never heard goes.
+async fn unsaid(db: &DatabaseConnection, id: i64) {
+  if let Err(why) = forget_said(db, id).await {
+    eprintln!("job {id}: a word that its work is done was not let go: {}", why.detail);
+  }
+}
+
+// The token counts of a send, apart, as a job's row binds them.
+pub(crate) fn token_values(spent: Option<&Spent>) -> [sea_orm::Value; 4] {
+  [
+    spent.and_then(|spent| spent.input_tokens).into(),
+    spent.and_then(|spent| spent.output_tokens).into(),
+    spent.and_then(|spent| spent.cache_read_tokens).into(),
+    spent.and_then(|spent| spent.cache_write_tokens).into(),
+  ]
+}
+
+// The entries the review of `job` keeps on its item.
+async fn reviews_of(service: &JobService, item: i64, job: i64) -> Result<Value, String> {
+  let path = format!("/items/{item}/reviews?ref={}&limit=500", reference(job));
+
+  service.call(reqwest::Method::GET, &path, None).await
+}
+
 // Where the work stands in the plan, as the head of every word agency hands out names it.
 fn stands(stage: Option<i64>, stages: &[String]) -> String {
   match (stages.len(), stage) {
@@ -495,12 +519,7 @@ async fn orderer_said(ground: &Ground, id: i64, item: i64, after: Option<i64>) -
   let Some(service) = service_of(ground.vars()) else {
     return Ok(String::new());
   };
-  let page = service
-    .call(
-      reqwest::Method::GET,
-      &format!("/items/{item}/reviews?ref={}&limit=500", reference(id)),
-      None,
-    )
+  let page = reviews_of(&service, item, id)
     .await
     .map_err(|why| format!("item {item}: what its supervisor said of the work could not be read: {why}"))?;
   let said: Vec<String> = page["items"]
@@ -563,12 +582,7 @@ async fn chain_entries(service: &JobService, item: i64, chain: &[i64]) -> Result
   let mut entries = Vec::new();
 
   for job in chain.iter().rev() {
-    let page = service
-      .call(
-        reqwest::Method::GET,
-        &format!("/items/{item}/reviews?ref={}&limit=500", reference(*job)),
-        None,
-      )
+    let page = reviews_of(service, item, *job)
       .await
       .map_err(|why| format!("item {item}: what its job's review kept could not be read: {why}"))?;
     entries.extend(page["items"].as_array().into_iter().flatten().cloned());
@@ -1199,6 +1213,7 @@ async fn ran_out(
 
     serde_json::to_string(&held).unwrap_or_default()
   });
+  let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   let mut params = vec![
     serde_json::to_string(stages).unwrap_or_default().into(),
     next.into(),
@@ -1206,10 +1221,10 @@ async fn ran_out(
     spent.as_ref().map_or(0, Spent::total).into(),
     words.to_owned().into(),
     id.into(),
-    spent.as_ref().and_then(|spent| spent.input_tokens).into(),
-    spent.as_ref().and_then(|spent| spent.output_tokens).into(),
-    spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
-    spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
+    input,
+    output,
+    cache_read,
+    cache_write,
     standing.finding.clone().into(),
     moved.kept_nodes().into(),
   ];
@@ -1329,6 +1344,7 @@ async fn verifier_passed(
     pipeline_graph::next(&standing.pipeline(), nodes, count, Outcome::Pass);
   }
 
+  let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   let written = run(
     db,
     &format!(
@@ -1346,10 +1362,10 @@ async fn verifier_passed(
       spent.as_ref().map_or(0, Spent::total).into(),
       Option::<i64>::None.into(),
       id.into(),
-      spent.as_ref().and_then(|spent| spent.input_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.output_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
+      input,
+      output,
+      cache_read,
+      cache_write,
       check.clone().into(),
       (!merges).then(|| words.to_owned()).into(),
       (!merges)
@@ -1485,6 +1501,7 @@ pub(crate) async fn sent_back_row(
   rejection: &Rejection,
   nodes: &Progress,
 ) -> Result<u64, store::Fault> {
+  let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   run(
     db,
     &format!(
@@ -1501,10 +1518,10 @@ pub(crate) async fn sent_back_row(
       spent.as_ref().map_or(0, Spent::total).into(),
       (standing.rejections + 1).into(),
       rejection.words.clone().into(),
-      spent.as_ref().and_then(|spent| spent.input_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.output_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
+      input,
+      output,
+      cache_read,
+      cache_write,
       words.to_owned().into(),
       id.into(),
       written_nodes(nodes).into(),
@@ -1609,6 +1626,7 @@ pub(crate) async fn examined_row(
   spent: Option<Spent>,
   said: Said,
 ) -> Result<u64, store::Fault> {
+  let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   run(
     db,
     &format!(
@@ -1624,10 +1642,10 @@ pub(crate) async fn examined_row(
       spent.as_ref().map_or(0, Spent::total).into(),
       Option::<i64>::None.into(),
       id.into(),
-      spent.as_ref().and_then(|spent| spent.input_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.output_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_read_tokens).into(),
-      spent.as_ref().and_then(|spent| spent.cache_write_tokens).into(),
+      input,
+      output,
+      cache_read,
+      cache_write,
       Told::now(Heard::Report, said).into(),
       moved.rejections.into(),
       moved.stage.into(),
@@ -1997,12 +2015,7 @@ pub(crate) async fn last_report(ground: &Ground, id: i64, item: i64, stage: i64)
   let Some(service) = service_of(ground.vars()) else {
     return Ok(String::new());
   };
-  let page = service
-    .call(
-      reqwest::Method::GET,
-      &format!("/items/{item}/reviews?ref={}&limit=500", reference(id)),
-      None,
-    )
+  let page = reviews_of(&service, item, id)
     .await
     .map_err(|why| format!("item {item}: the reports its job's review kept could not be read: {why}"))?;
 
@@ -2684,12 +2697,7 @@ pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str)
   let item = member["itemId"].as_i64().unwrap_or_default();
   let stage = member["review"]["stage"].as_i64();
   let record = match service_of(ground.vars()) {
-    Some(service) => service
-      .call(
-        reqwest::Method::GET,
-        &format!("/items/{item}/reviews?ref={}&limit=500", reference(id)),
-        None,
-      )
+    Some(service) => reviews_of(&service, item, id)
       .await
       .map(|page| {
         page["items"]
@@ -2743,6 +2751,20 @@ async fn orderer_of(
 
 /// The prefix of the key a job's check is owed under, its item's number after it.
 pub const CHECK_OWED: &str = "job-review:";
+
+// A job whose check is owed to its orderer.
+const CHECK_DUE: &str = r#""state" = 'reviewing' AND "review_check" IS NOT NULL AND "review_step" IS NULL
+  AND "review_question" IS NULL"#;
+
+// The jobs a check was told of whose notice the outbox does not hold.
+fn told_unowed() -> String {
+  format!(
+    r#"SELECT "id", "review_told" FROM "jobs" WHERE {CHECK_DUE} AND "review_told" IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM "notices" WHERE "route" <> 'withdrawal'
+           AND "key" = '{CHECK_OWED}' || "jobs"."item_id"::text)
+       ORDER BY "id""#
+  )
+}
 
 /// What the words a check is told with are: the report, the worker's answer to the orderer's question, or the
 /// owner's word (docs/job-review.md, 「The checks」).
@@ -3259,18 +3281,14 @@ pub async fn checks_owed(db: &DatabaseConnection, vars: &BTreeMap<String, String
     return Ok(());
   }
 
-  let due: std::collections::BTreeSet<String> = store::all(
-    db,
-    r#"SELECT DISTINCT "item_id" FROM "jobs" WHERE "state" = 'reviewing' AND "review_check" IS NOT NULL
-         AND "review_step" IS NULL AND "review_question" IS NULL"#,
-    vec![],
-  )
-  .await
-  .map_err(|why| why.detail)?
-  .iter()
-  .filter_map(|row| row.try_get::<i64>("", "item_id").ok())
-  .map(|item| item.to_string())
-  .collect();
+  let due: std::collections::BTreeSet<String> =
+    store::all(db, &format!(r#"SELECT DISTINCT "item_id" FROM "jobs" WHERE {CHECK_DUE}"#), vec![])
+      .await
+      .map_err(|why| why.detail)?
+      .iter()
+      .filter_map(|row| row.try_get::<i64>("", "item_id").ok())
+      .map(|item| item.to_string())
+      .collect();
 
   for (item, row) in owed.iter().filter(|(item, _)| !due.contains(*item)) {
     outbox::let_go_as_read(db, vars, &format!("{CHECK_OWED}{item}"), row).await?;
@@ -3292,19 +3310,7 @@ pub async fn unowed_checks(
   }
 
   let grace = agency_server::notice_settings::NOTICE_OWE_GRACE_SECONDS.millis(db).await;
-  let rows = store::all(
-    db,
-    &format!(
-      r#"SELECT "id", "review_told" FROM "jobs" WHERE "state" = 'reviewing' AND "review_check" IS NOT NULL
-           AND "review_step" IS NULL AND "review_question" IS NULL AND "review_told" IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM "notices" WHERE "route" <> 'withdrawal'
-             AND "key" = '{CHECK_OWED}' || "jobs"."item_id"::text)
-         ORDER BY "id""#
-    ),
-    vec![],
-  )
-  .await
-  .map_err(|why| why.detail)?;
+  let rows = store::all(db, &told_unowed(), vec![]).await.map_err(|why| why.detail)?;
   let before = agency_server::now_ms() - grace;
   let mut owed = 0;
 
@@ -3479,6 +3485,7 @@ pub async fn reported(
     },
     _ => said,
   };
+  let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   let written = run(
     db,
     &format!(
@@ -3496,10 +3503,10 @@ pub async fn reported(
       spent.as_ref().map_or(0, Spent::total).into(),
       Option::<i64>::None.into(),
       id.into(),
-      spent.and_then(|spent| spent.input_tokens).into(),
-      spent.and_then(|spent| spent.output_tokens).into(),
-      spent.and_then(|spent| spent.cache_read_tokens).into(),
-      spent.and_then(|spent| spent.cache_write_tokens).into(),
+      input,
+      output,
+      cache_read,
+      cache_write,
       Told::now(heard, said.clone()).into(),
       review
         .as_ref()
@@ -4348,19 +4355,7 @@ pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>
     return;
   }
 
-  let Ok(rows) = all(
-    db,
-    &format!(
-      r#"SELECT "id", "review_told" FROM "jobs" WHERE "state" = 'reviewing' AND "review_check" IS NOT NULL
-           AND "review_step" IS NULL AND "review_question" IS NULL AND "review_told" IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM "notices" WHERE "route" <> 'withdrawal'
-             AND "key" = '{CHECK_OWED}' || "jobs"."item_id"::text)
-         ORDER BY "id""#
-    ),
-    vec![],
-  )
-  .await
-  else {
+  let Ok(rows) = all(db, &told_unowed(), vec![]).await else {
     return;
   };
 
@@ -4420,20 +4415,14 @@ pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>
 /// them on.
 pub async fn pass_unheld_checks(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>) {
   let db = &ground.db;
-  let rows = match all(
-    db,
-    r#"SELECT "id", "review_check" FROM "jobs" WHERE "state" = 'reviewing' AND "review_check" IS NOT NULL
-         AND "review_step" IS NULL AND "review_question" IS NULL"#,
-    vec![],
-  )
-  .await
-  {
-    Ok(rows) => rows,
-    Err(why) => {
-      eprintln!("job review: the checks the reviewing jobs stand on were not read: {}", why.detail);
-      return;
-    }
-  };
+  let rows =
+    match all(db, &format!(r#"SELECT "id", "review_check" FROM "jobs" WHERE {CHECK_DUE}"#), vec![]).await {
+      Ok(rows) => rows,
+      Err(why) => {
+        eprintln!("job review: the checks the reviewing jobs stand on were not read: {}", why.detail);
+        return;
+      }
+    };
 
   for row in rows {
     let Ok(id) = row.try_get::<i64>("", "id") else { continue };
@@ -4676,10 +4665,7 @@ async fn carried_out<S: agent_session::Sessions + 'static>(
 ) -> Result<(), Refused> {
   let words = under(head(ground.vars(), standing.item, standing.stage, &standing.stages).await, words);
 
-  // A send going out has said nothing yet of its work being done: a word a send left whose end was never heard goes.
-  if let Err(why) = forget_said(&ground.db, id).await {
-    eprintln!("job {id}: a word that its work is done was not let go: {}", why.detail);
-  }
+  unsaid(&ground.db, id).await;
 
   run(
     &ground.db,
@@ -4730,10 +4716,7 @@ pub(crate) async fn carried_stage<S: agent_session::Sessions + 'static>(
   words: String,
   continues: bool,
 ) -> Result<(), Refused> {
-  // A send going out has said nothing yet of its work being done: a word a send left whose end was never heard goes.
-  if let Err(why) = forget_said(&ground.db, id).await {
-    eprintln!("job {id}: a word that its work is done was not let go: {}", why.detail);
-  }
+  unsaid(&ground.db, id).await;
 
   run(
     &ground.db,
