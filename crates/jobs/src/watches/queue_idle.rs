@@ -1331,11 +1331,20 @@ pub async fn open_items(
 /// gives no lease is told in, since only the minute pass reads the queues.
 pub fn open_of(item: &Value, paused: bool) -> Option<Open> {
   let queue = item["queueName"].as_str().unwrap_or_default().to_owned();
-  // A launch takes the first stage's seat: an item whose investigation names its own agent or model is offered
-  // to that seat, and one naming neither is offered to the first stage's role, the scout
+  // A launch takes the seat of the stage it starts at: an item naming its own agent or model is offered to that
+  // seat, and one naming neither to that stage's role, the scout, or the coder where its plan is given
   // (docs/repositories.md, 「An agent an item names」).
   let pipeline = crate::pipeline_graph::default();
-  let first_node = pipeline.node.first();
+  let given =
+    crate::given_plan::pointed(item).and_then(|_| crate::given_plan::implementation_stage(&pipeline));
+  let first_node = match given {
+    Some(stage) => {
+      let count = crate::pipeline_graph::steps(&pipeline, &[]).len();
+
+      crate::pipeline_graph::node_at(&pipeline, stage, count)
+    }
+    None => pipeline.node.first(),
+  };
   let first = first_node.map(|node| node.key.as_str()).unwrap_or_default();
   let first_role = first_node.map(|node| node.agent.as_str()).unwrap_or_default();
   let seat = agency_server::repositories::stage_seat(&item["labels"], first, first_role, true);

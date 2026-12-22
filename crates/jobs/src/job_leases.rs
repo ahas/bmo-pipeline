@@ -24,6 +24,7 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use store::{all, run};
 
+use crate::given_plan::PLAN_LABEL;
 use crate::item_states::deploy_failed;
 use crate::job_end::{REASON_DEPLOY_FAILED, WAIT_REASON_LABEL};
 use crate::job_notices;
@@ -51,7 +52,7 @@ pub fn launch_frozen(job: i64, agent: Option<&str>, pipeline: &Pipeline) -> Valu
 fn launch_frozen_without(job: i64, agent: Option<&str>, pipeline: &Pipeline, loosened: &[String]) -> Value {
   let runs_on =
     agent.map_or_else(|| "the agent its first stage took".to_owned(), |agent| format!("the agent {agent}"));
-  let mut labels: Vec<String> = [AGENT_LABEL, ROLE_LABEL, MODEL_LABEL, REPOSITORIES_LABEL]
+  let mut labels: Vec<String> = [AGENT_LABEL, ROLE_LABEL, MODEL_LABEL, REPOSITORIES_LABEL, PLAN_LABEL]
     .iter()
     .map(|label| (*label).to_owned())
     .collect();

@@ -1756,6 +1756,8 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
   };
   let kept_before = stopped.as_ref().and_then(|stopped| stopped.nodes.as_ref());
   let pipeline = pipeline_graph::of(kept_before.or(standing.nodes.as_ref()));
+  // A new job that holds a finding as it opens was given its plan, and starts past the investigation.
+  let given = standing.resumed_from.is_none() && standing.finding.is_some();
   let (stages, seed, parts, part_repositories, finding, live_checks, looped) = match stopped {
     Some(stopped) => (
       stopped.stages,
@@ -1766,7 +1768,11 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
       stopped.live_checks,
       stopped.nodes,
     ),
-    None => (fixed_plan(&pipeline).steps, 1, None, None, None, None, None),
+    None => {
+      let seed = given.then(|| crate::given_plan::implementation_stage(&pipeline)).flatten().unwrap_or(1);
+
+      (fixed_plan(&pipeline).steps, seed, None, None, None, None, None)
+    }
   };
 
   // A new job runs its pipeline's first node, and a resumed one the node at the stage it goes on from.
@@ -1827,6 +1833,9 @@ pub async fn opened(ground: &Ground, id: i64) -> Result<String, String> {
       &JOB_REVIEW.resumed,
       &[("job", &from.to_string()), ("stage", &seed.to_string()), ("plan", &shown)],
     ),
+    None if given => {
+      fill_marks(&JOB_REVIEW.opened_on_plan, &[("stage", &seed.to_string()), ("plan", &shown)])
+    }
     None => {
       fill_marks(&JOB_REVIEW.opened, &[("stages", &stages.len().max(1).to_string()), ("plan", &shown)])
     }
@@ -2031,6 +2040,23 @@ pub(crate) async fn last_report(ground: &Ground, id: i64, item: i64, stage: i64)
   )
 }
 
+/// What an item says of the work around it, each under its own heading: its background, and what the supervisor
+/// found before filing it, which is where the work starts (docs/job-review.md, 「Stages」).
+pub(crate) fn surrounding(item: &Value) -> Vec<String> {
+  let texts = &policy::job_prompt::JOB_PROMPT.texts;
+  let mut said = Vec::new();
+
+  if let Some(background) = agency_server::item_words::background(item) {
+    said.push(format!("{}\n\n{background}", texts.background));
+  }
+
+  if let Some(found) = agency_server::item_words::found(item) {
+    said.push(format!("{}\n\n{found}", texts.found));
+  }
+
+  said
+}
+
 // What stands around the work and the words it was asked in, read from the item's record: the investigation's own
 // content, said under its own headings and nowhere else (docs/job-review.md, 「Stages」). A record that cannot be
 // read is an error naming the item; one carrying neither, or a deployment naming no job service, says nothing.
@@ -2043,17 +2069,7 @@ async fn first_stage_content(vars: &BTreeMap<String, String>, item: i64) -> Resu
     .await
     .map_err(|why| format!("item {item}: its record could not be read for the investigation: {why}"))?;
   let texts = &policy::job_prompt::JOB_PROMPT.texts;
-  let mut said = Vec::new();
-
-  if let Some(background) = agency_server::item_words::background(&body) {
-    said.push(format!("{}\n\n{background}", texts.background));
-  }
-
-  // What the supervisor found before filing the work is where the investigation starts (docs/job-review.md,
-  // 「Stages」).
-  if let Some(found) = agency_server::item_words::found(&body) {
-    said.push(format!("{}\n\n{found}", texts.found));
-  }
+  let mut said = surrounding(&body);
 
   let pieces = agency_server::item_words::conversation(&body);
 

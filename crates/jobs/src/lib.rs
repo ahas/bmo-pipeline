@@ -7,6 +7,7 @@ pub mod agency;
 pub mod apart;
 pub mod clocks;
 pub mod events;
+pub mod given_plan;
 pub mod item_states;
 pub mod job_branches;
 pub mod job_checks;

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::agency::RunStops;
 use crate::control::gone_seats;
+use crate::given_plan::Unplanned;
 use crate::job_waits;
 use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
@@ -1019,6 +1020,31 @@ async fn launched_pipeline(
   })))
 }
 
+/// The stage and the plan of a launch whose item takes another's investigation; none for an item naming none. A
+/// plan that cannot be made refuses the launch, 409 `no-plan`.
+async fn given_plan_of(
+  ground: &Ground,
+  item: &Value,
+  pipeline: &Pipeline,
+) -> Result<Option<(i64, String)>, Refused> {
+  let Some(from) = crate::given_plan::pointed(item) else {
+    return Ok(None);
+  };
+  let service = agency_server::queue::orderer::JobService::of(ground.vars());
+  let plan = crate::given_plan::plan(&ground.db, service.as_ref(), item, from, pipeline)
+    .await
+    .map_err(|why| match why {
+      Unplanned::NoPlan(why) => Refused::new(StatusCode::CONFLICT, why).with_code("no-plan"),
+      Unplanned::Unread(why) => {
+        Refused::new(StatusCode::BAD_GATEWAY, format!("item #{from} could not be read: {why}"))
+          .with_code("upstream-failed")
+      }
+      Unplanned::Failed(why) => Refused::failed(why),
+    })?;
+
+  Ok(crate::given_plan::implementation_stage(pipeline).map(|stage| (stage, plan)))
+}
+
 /// Run an item on its assigned worker.
 pub struct CreateJob;
 
@@ -1053,8 +1079,10 @@ impl Route for CreateJob {
     }
     let worker_name: String = held["workerName"].as_str().unwrap_or_default().to_owned();
     // The run's place is the queue the item stands in, which the caller's copy of the item may not name.
-    if let Some(queue) = held_item(call.ground(), item_id)
-      .await?
+    let held_by_service = held_item(call.ground(), item_id).await?;
+
+    if let Some(queue) = held_by_service
+      .as_ref()
       .and_then(|held| held["queueName"].as_str().filter(|queue| !queue.is_empty()).map(str::to_owned))
       && let Some(fields) = item.as_object_mut()
     {
@@ -1093,12 +1121,25 @@ impl Route for CreateJob {
     let node_seats = node_seats_of(call.ground(), &pipeline, account)
       .await
       .map_err(|why| Refused::new(StatusCode::BAD_GATEWAY, why))?;
-    let stage_seats = StageSeats::of(&pipeline, &item, account, &node_seats);
-    let first_stage = resumed.as_ref().map_or(1, |&(_, stage, ..)| stage);
+    // The plan the item takes from another's investigation, read from the job service's own item, which the
+    // queue's copy does not carry whole; a launch it cannot be made for is refused before anything is written.
+    let given = match held_by_service.as_ref().filter(|_| resumed.is_none()) {
+      Some(held) => given_plan_of(call.ground(), held, &pipeline).await?,
+      None => None,
+    };
+    // Where the job starts: the stage it resumes, or the one its given plan starts it at, of a plan so long.
+    let starts = match (&resumed, &given) {
+      (Some((_, stage, count, _)), _) => Some((*stage, *count)),
+      (None, Some((stage, _))) => Some((*stage, pipeline_graph::steps(&pipeline, &[]).len())),
+      (None, None) => None,
+    };
+    // The item's own `agent` and `model` name the stage a new job starts at.
+    let takes = given.as_ref().and(starts);
+    let stage_seats = StageSeats::of(&pipeline, &item, account, &node_seats, takes);
+    let first_stage = starts.map_or(1, |(stage, _)| stage);
     let fallback_role = crate::job_review::first_stage_role(&pipeline);
-    let stage_seat = resumed
-      .as_ref()
-      .and_then(|&(_, stage, count, _)| stage_seats.at(&pipeline, stage, count))
+    let stage_seat = starts
+      .and_then(|(stage, count)| stage_seats.at(&pipeline, stage, count))
       .map(|(_, seat)| seat.clone());
     let first_role = stage_seat.as_ref().and_then(|seat| seat.role.clone()).unwrap_or(fallback_role);
     let first_seat = stage_seat.unwrap_or_else(|| stage_seats.first(&pipeline, &item, &first_role));
@@ -1180,9 +1221,9 @@ impl Route for CreateJob {
       r#"INSERT INTO "jobs" ("item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
               "room_id", "state", "token_count", "started_at", "prompt", "instruction", "role", "item_provider",
               "item_model", "chosen_by", "item_agent", "notes_through", "named_repositories", "ordered_by",
-              "stage_seats", "stage_taken", "resumed_from", "review_nodes")
+              "stage_seats", "stage_taken", "resumed_from", "review_nodes", "review_finding")
          VALUES ($1, $2, $3, $4, $5, $6, 'starting', 0, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 $19, $20, $21)
+                 $19, $20, $21, $22)
          RETURNING "id""#,
       vec![
         item_id.into(),
@@ -1208,6 +1249,7 @@ impl Route for CreateJob {
         taken.into(),
         resumed.as_ref().map(|&(from, ..)| from).into(),
         pinned.into(),
+        given.map(|(_, plan)| plan).into(),
       ],
     )
     .await?
@@ -4591,7 +4633,8 @@ pub(super) struct StageSeats {
 
 impl StageSeats {
   /// What the item's labels name for every stage of the plan, the stage's own labels over the item's own: the
-  /// item's own `agent` and `model` name the first stage alone, and every stage after it runs as its role. A stage
+  /// item's own `agent` and `model` name the stage the job starts at alone, the first, or the stage `takes` names
+  /// of a plan so long, and every other stage runs as its role. A stage
   /// whose labels name neither an agent nor a model takes the agent its node names, from `agents` by node key
   /// (docs/job-review.md, 「Stages」).
   fn of(
@@ -4599,6 +4642,7 @@ impl StageSeats {
     item: &Value,
     account: Option<i64>,
     agents: &BTreeMap<String, String>,
+    takes: Option<(i64, usize)>,
   ) -> Self {
     let labels = &item["labels"];
     let place = item["queueName"]
@@ -4606,7 +4650,8 @@ impl StageSeats {
       .filter(|place| !place.is_empty())
       .unwrap_or(agency_server::queue::GLOBAL_PLACE)
       .to_owned();
-    let first = pipeline_graph::node_at(pipeline, 1, 1).map(|node| node.key.as_str());
+    let (stage, count) = takes.unwrap_or((1, 1));
+    let first = pipeline_graph::node_at(pipeline, stage, count).map(|node| node.key.as_str());
     let stages = pipeline
       .node
       .iter()
