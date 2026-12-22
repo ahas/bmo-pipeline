@@ -260,7 +260,7 @@ async fn made(scratch: &Scratch) -> Made {
   git(&["-C", &at(&base), "commit", "-q", "--allow-empty", "-m", "start"]);
   helper(scratch, home.path()).await;
 
-  let port = seeded_front(&scratch, home.path()).await;
+  let port = seeded_front(scratch, home.path()).await;
   let (status, held) = assign(port, 85).await;
 
   assert_eq!(status, 201, "{held}");
