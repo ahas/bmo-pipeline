@@ -1115,42 +1115,38 @@ async fn a_part_of_the_same_repository_goes_on_in_the_session_before_it_and_asks
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_part_of_another_repository_opens_a_new_session_on_the_handoff_the_session_before_it_wrote() {
-  let (sends, notes) = second_part_sent(23, &["area", "other"], "worker-01", false).await;
+async fn a_new_part_opens_a_new_session_on_a_handoff_and_a_rework_goes_on_in_its_own() {
+  for (case, id, repositories, earlier, reworked) in [
+    ("another repository", 23, ["area", "other"], "worker-01", false),
+    ("another seat, same repository", 24, ["area", "area"], "worker-02", false),
+    ("a rework inside a part", 25, ["area", "other"], "worker-02", true),
+  ] {
+    let (sends, notes) = second_part_sent(id, &repositories, earlier, reworked).await;
 
-  assert_eq!(sends.len(), 2, "{sends:?}");
-  assert_eq!(
-    (sends[0].1.as_deref(), sends[0].2.as_str()),
-    (Some("left-1"), JOB_HANDOFF.instruction.as_str())
-  );
-  assert_eq!(sends[1].1, None, "the part opens a session of its own");
-  assert!(sends[1].2.contains("Done: part one. Left: part two."), "{}", sends[1].2);
-  assert!(
-    sends[1].2.contains("The investigation found the guard in area.rs."),
-    "the new session is given the plan the words of a continued session leave out: {}",
-    sends[1].2
-  );
-  assert!(sends[1].2.contains("Do part two now."), "{}", sends[1].2);
-  assert_eq!(notes.len(), 1, "{notes:?}");
-  assert_eq!(notes[0]["labels"]["source"], "session");
-}
+    if reworked {
+      assert_eq!(sends.len(), 1, "{case}: {sends:?}");
+      assert_eq!(sends[0].1.as_deref(), Some("left-1"), "{case}");
+      assert!(notes.is_empty(), "{case}: {notes:?}");
+      continue;
+    }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_part_on_another_seat_opens_a_new_session_on_the_handoff_though_its_repository_is_the_same() {
-  let (sends, notes) = second_part_sent(24, &["area", "area"], "worker-02", false).await;
-
-  assert_eq!(sends.len(), 2, "{sends:?}");
-  assert_eq!(sends[1].1, None);
-  assert_eq!(notes.len(), 1, "{notes:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rework_inside_a_part_goes_on_in_its_session_and_asks_no_handoff_again() {
-  let (sends, notes) = second_part_sent(25, &["area", "other"], "worker-02", true).await;
-
-  assert_eq!(sends.len(), 1, "{sends:?}");
-  assert_eq!(sends[0].1.as_deref(), Some("left-1"));
-  assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(sends.len(), 2, "{case}: {sends:?}");
+    assert_eq!(
+      (sends[0].1.as_deref(), sends[0].2.as_str()),
+      (Some("left-1"), JOB_HANDOFF.instruction.as_str()),
+      "{case}"
+    );
+    assert_eq!(sends[1].1, None, "{case}: the part opens a session of its own");
+    assert!(sends[1].2.contains("Done: part one. Left: part two."), "{case}: {}", sends[1].2);
+    assert!(
+      sends[1].2.contains("The investigation found the guard in area.rs."),
+      "{case}: the new session is given the plan the words of a continued session leave out: {}",
+      sends[1].2
+    );
+    assert!(sends[1].2.contains("Do part two now."), "{case}: {}", sends[1].2);
+    assert_eq!(notes.len(), 1, "{case}: {notes:?}");
+    assert_eq!(notes[0]["labels"]["source"], "session", "{case}");
+  }
 }
 
 #[tokio::test(flavor = "multi_thread")]
