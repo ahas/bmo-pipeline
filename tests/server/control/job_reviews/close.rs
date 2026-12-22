@@ -1,0 +1,805 @@
+//! The close and what rides the final report.
+
+use super::*;
+
+// The close's send reads a job's checkouts by the job's own name, never by the seat holding it (docs/job-review.md,
+// 「The close's send」). On the live system a seat carries several jobs at once and the checkouts lent to one stand
+// under `job:<id>`, so reading them by the seat's holder would let one job's last pass permit another job's checkout
+// and miss its own loans. The rows stand as they were read live: the own checkout under the seat, running;
+// the loan under `job:<id>`, held; another job of the same seat on its own item, running.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_close_reads_a_seat_s_two_jobs_apart_and_each_job_s_loans_as_its_own() {
+  let scratch = Scratch::new().await;
+  let now = now_ms();
+
+  for (worker, path) in [
+    ("agency-a", "/checkouts/agency-a"),
+    ("job-a", "/checkouts/job-a"),
+    ("mail-b", "/checkouts/mail-b"),
+  ] {
+    repository(scratch.db(), worker, path, &[]).await;
+  }
+
+  let assign = |id: i64, item: i64, holder: &str, worker: &str, state: &str| {
+    vec![id.into(), item.into(), holder.into(), worker.into(), state.into(), now.into()]
+  };
+
+  for row in [
+    assign(3003, 4531, "example-01", "agency-a", "running"), // job 908544's own checkout
+    assign(3004, 4531, "job:908544", "job-a", "held"),       // job 908544's one lent checkout
+    assign(3007, 4537, "example-01", "mail-b", "running"),   // job 908546's own checkout
+  ] {
+    scratch
+      .run(
+        r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+             "changed_at")
+           VALUES ($1, $2, $3, $4, $5, $6, $6)"#,
+        row,
+      )
+      .await;
+  }
+
+  // Job 908544's own two repositories — its own checkout and the one lent to it — and nothing of the other job the
+  // same seat holds.
+  let first = agency_jobs::job_review::checkout_names(scratch.db(), 908544, 3003).await;
+
+  assert!(first.contains(&"agency-a".to_owned()), "its own checkout is read: {first:?}");
+  assert!(first.contains(&"job-a".to_owned()), "its own loan is read: {first:?}");
+  assert!(
+    !first.contains(&"mail-b".to_owned()),
+    "the seat's other job is no part of it: {first:?}"
+  );
+
+  // The other job reads only its own checkout: neither the first job's seat checkout nor its loan is its holder.
+  let second = agency_jobs::job_review::checkout_names(scratch.db(), 908546, 3007).await;
+
+  assert_eq!(second, vec!["mail-b".to_owned()], "{second:?}");
+}
+
+// A job's close reads the merge permission by the name of the repository, never by the name of the support
+// checkout the job stands in: the checkout `<repository>-w2` is held under `<repository>` unless its testbed
+// declaration gives another name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_support_checkout_without_a_declaration_is_held_under_its_repository_s_name() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let base = home.path().join("tool-repo");
+  let support = home.path().join("tool-repo-w2");
+
+  std::fs::create_dir_all(&base).unwrap();
+  std::fs::create_dir_all(&support).unwrap();
+  repository(scratch.db(), "tool-repo", base.to_str().unwrap(), &[]).await;
+  scratch
+    .run(
+      r#"INSERT INTO "support_checkouts" ("repository", "slot", "made_at") VALUES ('tool-repo', 2, 0)"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+           "changed_at")
+         VALUES (3101, 4600, 'example-01', 'tool-repo-w2', 'running', $1, $1)"#,
+      vec![now_ms().into()],
+    )
+    .await;
+
+  let held = agency_jobs::job_review::held_checkouts(scratch.db(), 908600, 3101).await;
+
+  assert_eq!(held, vec![("tool-repo".to_owned(), support.clone())], "{held:?}");
+
+  std::fs::write(support.join("testbed.toml"), "name = \"declared-name\"\n").unwrap();
+
+  let held = agency_jobs::job_review::held_checkouts(scratch.db(), 908600, 3101).await;
+
+  assert_eq!(held, vec![("declared-name".to_owned(), support)], "{held:?}");
+}
+
+// The close's send says that its close merged naming no check: the checks owed once the change is live were named as
+// the work ended, so a check the close names is refused rather than handed to the orderer a second time
+// (docs/job-review.md, 「The worker's word that the work is done」).
+#[tokio::test]
+async fn the_close_s_send_says_it_merged_and_names_no_check() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  running(&scratch, "worker-49", 49, 89, &[]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_step" = 'close' WHERE "id" = 49"#, vec![])
+    .await;
+
+  let refused = agency_jobs::job_review::say_done(
+    &ground,
+    49,
+    None,
+    vec!["Read the live column.".to_owned()],
+    Vec::new(),
+    Vec::new(),
+    None,
+    None,
+  )
+  .await
+  .expect_err("a check named in the close's send is refused");
+
+  assert_eq!(refused.code.as_deref(), Some("close-names-no-check"), "{}", refused.error);
+  said_done(&ground, 49, &[]).await;
+}
+
+// The verifier's pass is the stage's ruling: the close is owed, not a rework (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_verifier_passes_the_change_and_the_close_is_owed() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(120, item(120, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-vp", 80, 120, &fixed_plan(), 3).await;
+  let base = checkout_of(&scratch, home.path(), "worker-vp", false, false).await;
+  commit_ahead(&base, home.path(), "worker-vp", "work/120");
+  said_done(&ground, 80, &[]).await;
+
+  agency_jobs::job_review::reported(&ground, 80, "The change passes every check.", None, true).await;
+
+  assert_eq!(
+    stands(&scratch, 80).await,
+    json!({ "stage": null, "waits": "close", "step": null }),
+    "the verifier passed, so the close is owed and no rework went back"
+  );
+
+  let entries = peers.lock().unwrap().reviews[&120].clone();
+
+  assert_eq!(entries.last().unwrap()["kind"], "report", "{entries:?}");
+}
+
+// A commit a word named that the checkout has left is still owed: the checkout is fast-forwarded to it where its
+// head stands behind it, and it is permitted by name where main has moved past (docs/job-review.md, 「The close's
+// send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_the_checkout_left_is_still_owed_to_the_close() {
+  use crate::support::git::{at, git};
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  for (job, item_id, worker, main_moved) in [(81, 121, "worker-lb", false), (82, 122, "worker-ld", true)] {
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+    running_at(&scratch, worker, job, item_id, &fixed_plan(), 3).await;
+    seated(&scratch, job).await;
+
+    let base = checkout_of(&scratch, home.path(), worker, false, false).await;
+    let checkout = at(std::path::Path::new(&base));
+
+    commit_ahead(&base, home.path(), worker, &format!("work/{item_id}"));
+
+    let commit = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+    sends_held(&scratch, job, worker).await;
+    said_done(&ground, job, &[]).await;
+    git(&["-C", &checkout, "checkout", "-q", "--detach", "main"]);
+
+    if main_moved {
+      git(&["-C", &checkout, "commit", "-q", "--allow-empty", "-m", "another merge"]);
+      git(&["-C", &checkout, "push", "-q", "origin", "HEAD:main"]);
+    }
+
+    let left_at = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+    said_done(&ground, job, &[]).await;
+    agency_jobs::job_review::reported(&ground, job, "The change passes every check.", None, true).await;
+
+    assert_eq!(stands(&scratch, job).await, json!({ "stage": null, "waits": "close", "step": null }));
+
+    let head = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+    assert_eq!(head, if main_moved { left_at } else { commit.clone() });
+    agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+    assert_eq!(peers.lock().unwrap().items[&item_id]["closeRecord"][0]["commit"], json!(commit));
+  }
+}
+
+// A commit rewritten in place takes the kept one's place, and once the close is handed it, the rebase the close
+// merges it by owes nothing again; the job's end lets the kept heads go (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_rewritten_by_its_job_or_its_close_is_not_owed_under_its_old_name() {
+  use crate::support::git::{at, git};
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(128, item(128, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-rw", 88, 128, &fixed_plan(), 3).await;
+  seated(&scratch, 88).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-rw", false, false).await;
+  let checkout = at(std::path::Path::new(&base));
+
+  commit_ahead(&base, home.path(), "worker-rw", "work/128");
+  sends_held(&scratch, 88, "worker-rw").await;
+  said_done(&ground, 88, &[]).await;
+  git(&["-C", &checkout, "commit", "-q", "--amend", "-m", "cut the guard again"]);
+
+  let amended = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+  said_done(&ground, 88, &[]).await;
+  agency_jobs::job_review::reported(&ground, 88, "The change passes every check.", None, true).await;
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  assert_eq!(peers.lock().unwrap().items[&128]["closeRecord"][0]["commit"], json!(amended));
+
+  // The close rebases onto a main another merge moved, and pushes.
+  let other = at(&home.path().join("other"));
+
+  git(&["clone", "-q", &at(&home.path().join("worker-rw.git")), &other]);
+  git(&["-C", &other, "commit", "-q", "--allow-empty", "-m", "another merge"]);
+  git(&["-C", &other, "push", "-q", "origin", "HEAD:main"]);
+  git(&["-C", &checkout, "fetch", "-q", "origin"]);
+  git(&["-C", &checkout, "rebase", "-q", "origin/main"]);
+  git(&["-C", &checkout, "push", "-q", "origin", "HEAD:main"]);
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 88"#, vec![]).await;
+  said_done(&ground, 88, &[]).await;
+  agency_jobs::job_review::reported(&ground, 88, "The close merged its commit.", None, true).await;
+
+  let (status, member) = call(port, reqwest::Method::POST, "/jobs/88/owner-pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_eq!(read(port, 88).await["state"], "ended");
+  assert_eq!(owed_send(&scratch, 88).await[0], Value::Null, "no close send is owed again");
+  assert_eq!(settings::get(scratch.db(), "job_heads:88").await.unwrap(), None);
+}
+
+// A verifier's pass over a checkout holding nothing its main does not leaves nothing to merge, so no close send can
+// bring a report: the verifier's own is the final report, told to the orderer as the close's would be, and the job
+// ends with the orderer's pass, giving its seat back (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_verifier_s_report_is_the_final_one_where_there_is_nothing_to_merge() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers.lock().unwrap().items.insert(123, item(123, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-nm", 83, 123, &fixed_plan(), 3).await;
+  seated(&scratch, 83).await;
+  checkout_of(&scratch, home.path(), "worker-nm", false, false).await;
+  said_done(&ground, 83, &[]).await;
+
+  agency_jobs::job_review::reported(&ground, 83, "The change passes every check.", None, true).await;
+
+  let member = read(port, 83).await;
+
+  assert_eq!(member["state"], "reviewing", "the final report waits for its examination: {member}");
+  assert_eq!(member["review"]["waits"], Value::Null, "no close is owed: {member}");
+  assert_eq!(member["review"]["check"], "promises", "{member}");
+  assert_eq!(seat_state(&scratch, 83).await, 1, "the job holds its seat until the orderer passed");
+
+  let order = last_order(&peers).expect("the orderer was told the final report");
+
+  assert_eq!(order, "Job#123 review: job 83, stage final, round 1, check promises");
+  assert_eq!(
+    last_report(&peers, 123).as_deref(),
+    Some("The change passes every check."),
+    "the report stands in the record, and no check was named"
+  );
+
+  // Nothing is left for the close's pass to wait on, so the pass that reads the waiting reviews ends nothing.
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  assert_eq!(read(port, 83).await["state"], "reviewing");
+
+  let (status, ended) = call(port, reqwest::Method::POST, "/jobs/83/owner-pass", None).await;
+
+  assert_eq!(status, 200, "{ended}");
+
+  let member = read(port, 83).await;
+
+  assert_eq!(member["state"], "ended", "{member}");
+  assert_eq!(member["report"], "The change passes every check.", "the end keeps the report: {member}");
+  assert_eq!(seat_state(&scratch, 83).await, 0, "the seat is given back with the end");
+  assert_eq!(
+    call(port, reqwest::Method::GET, "/assignments/83", None).await.1["state"],
+    "released",
+    "the assignment is released with the end"
+  );
+}
+
+// Where nothing is left to merge, the checks the implementation named ride the verifier's final report to the
+// orderer, under their heading, as they ride the close's report (docs/job-review.md, 「The worker's word that the work
+// is done」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checks_a_running_stage_named_ride_the_final_report_where_nothing_is_left_to_merge() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let check = "Read the new column on the live console.";
+
+  peers.lock().unwrap().items.insert(141, item(141, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pb", 95, 141, &fixed_plan(), 2).await;
+  checkout_of(&scratch, home.path(), "worker-pb", false, false).await;
+
+  said_done(&ground, 95, &[check]).await;
+  agency_jobs::job_review::reported(&ground, 95, "Nothing in the repository needed to change.", None, true)
+    .await;
+  said_done(&ground, 95, &[]).await;
+  agency_jobs::job_review::reported(&ground, 95, "The result passes.", None, true).await;
+
+  let order = last_order(&peers).expect("the orderer was told the final report");
+
+  assert_eq!(
+    order,
+    format!(
+      "Job#141 review: job 95, stage final, round 1, check promises, its send named checks owed once it is live: {check}"
+    )
+  );
+  assert_eq!(
+    last_report(&peers, 141).as_deref(),
+    Some(format!("The result passes.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {check}").as_str()),
+    "the check rides the final report in the record"
+  );
+}
+
+// The checks the verifier's own word names are kept with those named before and ride its final report in the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checks_the_verifier_names_are_kept_on_the_final_record() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let earlier = "Read the new column on the live console.";
+  let verified = "Open the job page at a phone's width.";
+
+  peers.lock().unwrap().items.insert(142, item(142, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pc", 96, 142, &fixed_plan(), 2).await;
+  checkout_of(&scratch, home.path(), "worker-pc", false, false).await;
+
+  said_done(&ground, 96, &[earlier]).await;
+  agency_jobs::job_review::reported(&ground, 96, "Nothing in the repository needed to change.", None, true)
+    .await;
+  said_done(&ground, 96, &[verified]).await;
+  agency_jobs::job_review::reported(&ground, 96, "The result passes.", None, true).await;
+
+  assert_eq!(kept_checks(&scratch, 96).await, json!({ "2": [earlier], "3": [verified] }));
+  assert_eq!(
+    last_report(&peers, 142).as_deref(),
+    Some(format!("The result passes.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {earlier}\n- {verified}").as_str())
+  );
+}
+
+// Under agency's own review, a final report that names checks owed once live is passed as one that names none is,
+// the checks riding under it in the record (docs/job-review.md, 「The checks」).
+#[tokio::test(flavor = "multi_thread")]
+async fn agency_s_own_review_ends_a_job_whose_final_report_names_checks_with_no_check_told() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let check = "Open the console's job page on the live system and read the new column.";
+
+  settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+    .await
+    .unwrap();
+  peers.lock().unwrap().items.insert(140, item(140, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pa", 94, 140, &fixed_plan(), 2).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-pa", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  commit_ahead(&base, home.path(), "worker-pa", "work/140");
+
+  said_done(&ground, 94, &[check]).await;
+  agency_jobs::job_review::reported(&ground, 94, "The guard is cut and its test passes.", None, true).await;
+  said_done(&ground, 94, &[]).await;
+  agency_jobs::job_review::reported(&ground, 94, "The change passes every check.", None, true).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_step" = 'close', "state" = 'running' WHERE "id" = 94"#,
+      vec![],
+    )
+    .await;
+  crate::support::git::git(&["-C", &at, "push", "-q", "origin", "HEAD:main"]);
+  said_done(&ground, 94, &[]).await;
+  agency_jobs::job_review::reported(&ground, 94, "The close merged its commit.", None, true).await;
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  assert_eq!(
+    last_report(&peers, 140).as_deref(),
+    Some(format!("The close merged its commit.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {check}").as_str()),
+    "the check rides the close's report in the record"
+  );
+  assert_eq!(read(port, 94).await["state"], "ended", "agency passed the report that named a check");
+
+  told_of_no_check(&peers);
+}
+
+// A close the merge refused leaves its send's word unsaid and the work goes back. The rework's pass comes after the
+// verifier's, when no stage is kept, and hands the close again over the new commit rather than ending the job
+// (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_that_passes_after_a_refused_close_is_handed_the_close_again() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let agent = "refused-close-chat-agent";
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(126, item(126, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-rc", 86, 126, &fixed_plan(), 3).await;
+  seated(&scratch, 86).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-rc", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  commit_ahead(&base, home.path(), "worker-rc", "work/126");
+  sends_held(&scratch, 86, "worker-rc").await;
+  said_done(&ground, 86, &[]).await;
+  agency_jobs::job_review::reported(&ground, 86, "The change passes every check.", None, true).await;
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  assert_eq!(owed_send(&scratch, 86).await[0], json!("close"));
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 86"#, vec![]).await;
+  agency_jobs::job_review::reported(&ground, 86, "The close was refused.", None, true).await;
+
+  let (status, member) = review(port, agent, 86, "reject", Some("Rebase on main and commit again.")).await;
+
+  assert_eq!(status, 200, "{member}");
+
+  crate::support::git::git(&["-C", &at, "commit", "-q", "--allow-empty", "-m", "rebased"]);
+
+  let head = crate::support::git::git(&["-C", &at, "rev-parse", "HEAD"]);
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 86"#, vec![]).await;
+  said_done(&ground, 86, &[]).await;
+  agency_jobs::job_review::reported(&ground, 86, "The commit stands on main again.", None, true).await;
+
+  let (status, member) = call(port, reqwest::Method::POST, "/jobs/86/owner-pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_eq!(owed_send(&scratch, 86).await[0], json!("close"), "the close is handed again");
+  assert_ne!(read(port, 86).await["state"], "ended");
+
+  let held = peers.lock().unwrap();
+  let record = &held.items[&126]["closeRecord"];
+
+  assert_eq!((&record[0]["phase"], &record[0]["commit"]), (&json!("open"), &json!(head)), "{record}");
+  assert!(
+    held.reviews[&126].iter().all(|one| one["kind"] != "accepted"),
+    "{:?}",
+    held.reviews[&126]
+  );
+}
+
+// Another merge may move main past a close before its report is examined: the checkout does not hold that main, so
+// it is fetched before anything counts as unmerged, and the close that merged is not handed again
+// (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passed_close_report_ends_the_job_even_where_main_moved_on() {
+  use crate::support::git::{at, git};
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(127, item(127, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-mm", 87, 127, &fixed_plan(), 3).await;
+  seated(&scratch, 87).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-mm", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-mm", "work/127");
+  sends_held(&scratch, 87, "worker-mm").await;
+  said_done(&ground, 87, &[]).await;
+  agency_jobs::job_review::reported(&ground, 87, "The change passes every check.", None, true).await;
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  // The close merges, and another merge lands on main from elsewhere.
+  git(&["-C", &at(std::path::Path::new(&base)), "push", "-q", "origin", "HEAD:main"]);
+
+  let other = at(&home.path().join("other"));
+
+  git(&["clone", "-q", &at(&home.path().join("worker-mm.git")), &other]);
+  git(&["-C", &other, "commit", "-q", "--allow-empty", "-m", "another merge"]);
+  git(&["-C", &other, "push", "-q", "origin", "HEAD:main"]);
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 87"#, vec![]).await;
+  said_done(&ground, 87, &[]).await;
+  agency_jobs::job_review::reported(&ground, 87, "The close merged its commit.", None, true).await;
+
+  let (status, member) = call(port, reqwest::Method::POST, "/jobs/87/owner-pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_eq!(read(port, 87).await["state"], "ended");
+  assert_eq!(owed_send(&scratch, 87).await[0], Value::Null, "no close send is owed");
+
+  let held = peers.lock().unwrap();
+  let accepted = held.reviews[&127].iter().filter(|one| one["kind"] == "accepted").count();
+
+  assert_eq!(accepted, 1, "{:?}", held.reviews[&127]);
+}
+
+// A stop that lands while the review writes the permission of its close ends the job and reads the item's record
+// before the entry stands, so the review takes the entry back once it finds the job no longer under review
+// (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_landing_as_the_close_is_permitted_has_the_permission_taken_back() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(124, item(124, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-sp", 84, 124, &fixed_plan(), 3).await;
+  seated(&scratch, 84).await;
+  checkout_of(&scratch, home.path(), "worker-sp", true, false).await;
+  said_done(&ground, 84, &[]).await;
+  agency_jobs::job_review::reported(&ground, 84, "The change passes every check.", None, true).await;
+
+  let reached = Arc::new(tokio::sync::Notify::new());
+  let release = Arc::new(tokio::sync::Notify::new());
+
+  peers.lock().unwrap().pausing = Some((reached.clone(), release.clone()));
+
+  let send = tokio::spawn({
+    let ground = ground.clone();
+
+    async move { agency_jobs::job_review::owed_sends(ground, None).await }
+  });
+
+  tokio::time::timeout(Duration::from_secs(30), reached.notified())
+    .await
+    .expect("the permission was written");
+  assert_eq!(
+    peers.lock().unwrap().items[&124]["closeRecord"][0]["phase"],
+    "open",
+    "the entry stands while the stop lands"
+  );
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'ended' WHERE "id" = 84"#, vec![]).await;
+  release.notify_one();
+  tokio::time::timeout(Duration::from_secs(30), send)
+    .await
+    .expect("the pass ended")
+    .unwrap();
+
+  assert_eq!(
+    peers.lock().unwrap().items[&124]["closeRecord"],
+    json!([]),
+    "the permission no job can use is taken back"
+  );
+  assert_eq!(
+    owed_send(&scratch, 84).await[0],
+    Value::Null,
+    "no close send went out for a job that is no longer reviewing"
+  );
+}
+
+// A job raised again on an item whose record still holds a permission its earlier job left opens its review by
+// taking the open and the testing entry back, so only its own review's close permits a commit; an entry waiting
+// for its deployment stays, and a review already opened leaves the record alone (docs/job-review.md, 「The close's
+// send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_opening_takes_back_the_permission_an_earlier_job_left() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let record = json!([
+    { "repository": "web", "phase": "open", "commit": "0a8e69ab539a" },
+    { "repository": "api", "phase": "testing", "commit": "1b9f7ac640be" },
+    { "repository": "docs", "phase": "waiting-batch", "commit": "2c0a8bd751cf" },
+  ]);
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(125, item(125, "leased", json!({ "roomId": -5, "closeRecord": record })));
+  running_at(&scratch, "worker-ro", 85, 125, &fixed_plan(), 1).await;
+
+  // The review of the job is opened already: its send stands, so the record is not touched.
+  agency_jobs::job_review::opened(&ground, 85)
+    .await
+    .expect("the opened review answers its words");
+
+  assert_eq!(
+    peers.lock().unwrap().items[&125]["closeRecord"],
+    record,
+    "an opened review leaves the record"
+  );
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = NULL, "review_step" = NULL, "review_stages" = NULL WHERE "id" = 85"#,
+      vec![],
+    )
+    .await;
+  agency_jobs::job_review::opened(&ground, 85).await.expect("the review opens");
+
+  assert_eq!(
+    peers.lock().unwrap().items[&125]["closeRecord"],
+    json!([{ "repository": "docs", "phase": "waiting-batch", "commit": "2c0a8bd751cf" }]),
+    "only the entry waiting for its deployment stays"
+  );
+}
+
+// A permission the review writes under the repository's declared name moves the entry the item's record kept
+// under the old name in place: one repository stands as one entry, whichever name wrote it
+// (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_under_the_declared_name_keeps_the_old_entry_as_one() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(
+    128,
+    item(
+      128,
+      "leased",
+      json!({
+        "roomId": -5,
+        "closeRecord": [{ "repository": "worker-cn", "phase": "waiting-batch", "commit": "oldcommit" }],
+      }),
+    ),
+  );
+  running_at(&scratch, "worker-cn", 88, 128, &fixed_plan(), 3).await;
+  seated(&scratch, 88).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-cn", false, false).await;
+  let at = crate::support::git::at(std::path::Path::new(&base));
+
+  // The checkout declares the repository under its `bmo-` name; the record still holds the name before it.
+  std::fs::write(std::path::Path::new(&base).join("testbed.toml"), "name = \"bmo-worker-cn\"\n").unwrap();
+  crate::support::git::git(&["-C", &at, "add", "testbed.toml"]);
+  crate::support::git::git(&["-C", &at, "commit", "-q", "-m", "declare the repository"]);
+  commit_ahead(&base, home.path(), "worker-cn", "work/128");
+
+  let head = crate::support::git::git(&["-C", &at, "rev-parse", "HEAD"]);
+
+  sends_held(&scratch, 88, "worker-cn").await;
+  said_done(&ground, 88, &[]).await;
+  agency_jobs::job_review::reported(&ground, 88, "The change passes every check.", None, true).await;
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  let held = peers.lock().unwrap();
+  let record = &held.items[&128]["closeRecord"];
+
+  assert_eq!(
+    record,
+    &json!([{ "repository": "bmo-worker-cn", "phase": "open", "commit": head }]),
+    "the permission under the declared name moves the old entry in place, not beside it: {record}"
+  );
+}
+
+// The checks owed once the change is live that the word running the implementation on named are kept on the job
+// and ride its final report to the orderer: the implementation is asked for them with the word that runs it on,
+// the verifier's own word keeps what stood before, and the close's report carries them under their heading
+// (docs/job-review.md, 「A stage that is not examined runs on」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checks_a_running_stage_named_ride_the_final_report_to_the_orderer() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let check = "Open the console's job page on the live system and read the new column.";
+
+  peers.lock().unwrap().items.insert(130, item(130, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-lc", 90, 130, &fixed_plan(), 2).await;
+
+  let opening = agency_jobs::job_review::opened(&ground, 90)
+    .await
+    .expect("the review keeps the stage the job stands at");
+
+  assert!(
+    opening.contains("--live-check"),
+    "the step that runs on is asked for the checks owed once the change is live: {opening}"
+  );
+
+  // A checkout standing on the item's branch, one commit ahead of its main.
+  let base = checkout_of(&scratch, home.path(), "worker-lc", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-lc", "work/130");
+
+  // The implementation's send says its step is done, naming the check owed once the change is live.
+  said_done(&ground, 90, &[check]).await;
+  agency_jobs::job_review::reported(&ground, 90, "The guard is cut and its test passes.", None, true).await;
+
+  assert_eq!(
+    kept_checks(&scratch, 90).await,
+    json!({ "2": [check] }),
+    "the run-on keeps its stage's check on the job"
+  );
+
+  // The verifier's send rules the change passed, naming no check of its own.
+  said_done(&ground, 90, &[]).await;
+  agency_jobs::job_review::reported(&ground, 90, "The change passes every check.", None, true).await;
+
+  assert_eq!(
+    stands(&scratch, 90).await,
+    json!({ "stage": null, "waits": "close", "step": null }),
+    "the verifier passed, so the close is owed"
+  );
+  assert_eq!(
+    kept_checks(&scratch, 90).await,
+    json!({ "2": [check] }),
+    "the verifier's word names no checks and clears none of the implementation's"
+  );
+
+  // The close's send merges and ends, naming no check.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_step" = 'close', "state" = 'running' WHERE "id" = 90"#,
+      vec![],
+    )
+    .await;
+  said_done(&ground, 90, &[]).await;
+  agency_jobs::job_review::reported(&ground, 90, "The close merged its commit.", None, true).await;
+
+  let order = last_order(&peers).expect("the orderer told the close's report");
+
+  assert_eq!(
+    order,
+    format!(
+      "Job#130 review: job 90, stage final, round 1, check promises, its send named checks owed once it is live: {check}"
+    )
+  );
+  assert_eq!(
+    last_report(&peers, 130).as_deref(),
+    Some(format!("The close merged its commit.\n\n## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {check}").as_str()),
+    "the check rides the close's report in the record"
+  );
+}
+
+// The word that runs a stage on is the latest word of its checks owed once the change is live: a rework's own
+// word stands in place of what the stage's first send named (docs/job-review.md, 「A stage that is not examined
+// runs on」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_latest_running_word_keeps_the_checks_owed_once_live() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let first = "Read the new column on the live console.";
+  let later = "Watch the mail go out on the live system.";
+
+  running_at(&scratch, "worker-lw", 91, 131, &fixed_plan(), 2).await;
+
+  said_done(&ground, 91, &[first]).await;
+  agency_jobs::job_review::reported(&ground, 91, "The guard is cut.", None, true).await;
+
+  assert_eq!(
+    kept_checks(&scratch, 91).await,
+    json!({ "2": [first] }),
+    "the run-on keeps its own word"
+  );
+
+  // The verifier fails the change, and the rework's word names a different check.
+  agency_jobs::job_review::reported(&ground, 91, "The guard still refuses a good command.", None, true)
+    .await;
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 91"#, vec![]).await;
+  said_done(&ground, 91, &[later]).await;
+  agency_jobs::job_review::reported(&ground, 91, "The guard now takes a good command.", None, true).await;
+
+  assert_eq!(
+    kept_checks(&scratch, 91).await,
+    json!({ "2": [later] }),
+    "the latest whole word of the stage stands"
+  );
+}

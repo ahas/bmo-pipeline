@@ -10,6 +10,7 @@ use agency_server::now_ms;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::support::access::call;
 use crate::support::grounds::seeded_with;
 use crate::support::rows::{holders, repository, seats_of_no_owner, stage_roles};
 use crate::support::scratch::Scratch;
@@ -20,20 +21,6 @@ const REFUSED: &str = "refused-supervisor";
 const RESUMING: &str = "resuming-supervisor";
 const UNCLOSED: &str = "unclosed-supervisor";
 const CLOSING: &str = "closing-supervisor";
-
-async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
-  let mut request = reqwest::Client::new()
-    .request(method, format!("http://127.0.0.1:{port}{path}"))
-    .bearer_auth(TOKEN);
-
-  if let Some(body) = body {
-    request = request.json(&body);
-  }
-
-  let answer = request.send().await.unwrap();
-
-  (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
-}
 
 fn item() -> Value {
   json!({ "title": "item 51", "goal": "Carry on.", "labels": {} })

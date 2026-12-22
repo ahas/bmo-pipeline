@@ -12,7 +12,7 @@ use agency_server::now_ms;
 use policy::fill_marks;
 use policy::job_prompt::JOB_PROMPT;
 
-use crate::support::git::{at, git};
+use crate::support::git::{at, git, git_in, repository_of_one_commit};
 use crate::support::grounds::seeded_with;
 use crate::support::rows::{repository, supports};
 use crate::support::scratch::Scratch;
@@ -126,24 +126,8 @@ fn a_checkout_on_a_work_node_is_told_no_workbench_and_no_dev_server() {
 
 // A git checkout of one commit, standing on the branch given.
 fn checkout_on(path: &Path, branch: &str) {
-  std::fs::create_dir_all(path).unwrap();
-
-  let here = at(path);
-
-  git(&["-C", &here, "init", "--quiet", "--initial-branch", "main"]);
-
-  for (key, value) in [
-    ("user.name", "tester"),
-    ("user.email", "tester@example.com"),
-    ("commit.gpgsign", "false"),
-  ] {
-    git(&["-C", &here, "config", key, value]);
-  }
-
-  std::fs::write(path.join("README.md"), "base\n").unwrap();
-  git(&["-C", &here, "add", "."]);
-  git(&["-C", &here, "commit", "--quiet", "--message", "base"]);
-  git(&["-C", &here, "checkout", "--quiet", "-b", branch]);
+  repository_of_one_commit(path);
+  git_in(path, &["checkout", "--quiet", "-b", branch]);
 }
 
 // The address the checkout's origin remote is set to.

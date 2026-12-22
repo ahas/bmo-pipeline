@@ -94,3 +94,17 @@ pub fn stand(socket: &std::path::Path) -> Arc<Mutex<Kept>> {
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
   kept
 }
+
+/// A host on `socket` that keeps nothing: one token issued to every record and every token taken back, which a
+/// run's program waits for.
+pub fn issuing(socket: &std::path::Path) {
+  let listener = tokio::net::UnixListener::bind(socket).unwrap();
+  let app = axum::Router::new()
+    .route(
+      "/tool-sessions",
+      axum::routing::post(|| async { (StatusCode::CREATED, axum::Json(json!({ "token": "job-token" }))) }),
+    )
+    .fallback(|| async { StatusCode::NO_CONTENT });
+
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+}

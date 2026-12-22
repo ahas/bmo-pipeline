@@ -110,3 +110,18 @@ pub async fn send(
 
   (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
 }
+
+// A call of the front as the deployment's own holder of its token.
+pub async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+  let mut request = reqwest::Client::new()
+    .request(method, format!("http://127.0.0.1:{port}{path}"))
+    .bearer_auth(TOKEN);
+
+  if let Some(body) = body {
+    request = request.json(&body);
+  }
+
+  let answer = request.send().await.unwrap();
+
+  (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
+}

@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Mutex;
 
 use agency_jobs::watches::deploy_failures::{
@@ -19,6 +18,7 @@ use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
 
 use crate::server::after_work::Held;
+use crate::support::git::git_in;
 use crate::support::peers::{Peers, item, stand};
 use crate::support::scratch::Scratch;
 
@@ -39,33 +39,16 @@ impl Units for StandIn {
   }
 }
 
-fn git(path: &Path, args: &[&str]) -> String {
-  let done = Command::new("git")
-    .arg("-C")
-    .arg(path)
-    .args(args)
-    .env("GIT_AUTHOR_NAME", "tester")
-    .env("GIT_AUTHOR_EMAIL", "tester@example.com")
-    .env("GIT_COMMITTER_NAME", "tester")
-    .env("GIT_COMMITTER_EMAIL", "tester@example.com")
-    .output()
-    .unwrap();
-
-  assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-
-  String::from_utf8_lossy(&done.stdout).trim().to_owned()
-}
-
 /// A checkout holding two commits, the first a close handed over and the second the batch's head.
 fn checkout(path: &Path) -> (String, String) {
-  git(path, &["init", "-q", "-b", "main"]);
-  git(path, &["commit", "-q", "--allow-empty", "-m", "the mend"]);
+  git_in(path, &["init", "-q", "-b", "main"]);
+  git_in(path, &["commit", "-q", "--allow-empty", "-m", "the mend"]);
 
-  let handed = git(path, &["rev-parse", "HEAD"]);
+  let handed = git_in(path, &["rev-parse", "HEAD"]);
 
-  git(path, &["commit", "-q", "--allow-empty", "-m", "the batch's head"]);
+  git_in(path, &["commit", "-q", "--allow-empty", "-m", "the batch's head"]);
 
-  (handed, git(path, &["rev-parse", "HEAD"]))
+  (handed, git_in(path, &["rev-parse", "HEAD"]))
 }
 
 fn record(unit: &str, commit: &str, ending: Value) -> Value {

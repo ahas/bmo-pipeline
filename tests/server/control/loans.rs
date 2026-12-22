@@ -19,33 +19,12 @@ use agency_server::queue::workers::workers;
 use policy::workers::WORKERS;
 use serde_json::json;
 
-use crate::support::git::{at, git};
+use crate::support::git::{at, git, repository_of_one_commit};
 use crate::support::grounds::seeded_with;
 use crate::support::rows::{checkout_at, repository, supports};
 use crate::support::scratch::Scratch;
 use crate::support::stand_in::StandIn;
 use crate::support::{binary, standing};
-
-// A repository of one commit on main, committing under a neutral author.
-fn made_repository(path: &Path) {
-  std::fs::create_dir_all(path).unwrap();
-
-  let here = at(path);
-
-  git(&["-C", &here, "init", "--quiet", "--initial-branch", "main"]);
-
-  for (key, value) in [
-    ("user.name", "tester"),
-    ("user.email", "tester@example.com"),
-    ("commit.gpgsign", "false"),
-  ] {
-    git(&["-C", &here, "config", key, value]);
-  }
-
-  std::fs::write(path.join("README.md"), "base\n").unwrap();
-  git(&["-C", &here, "add", "."]);
-  git(&["-C", &here, "commit", "--quiet", "--message", "base"]);
-}
 
 // The repository's support worktree at slot 2, made on the branch given and recorded, as an earlier loan of that
 // branch would have left it: the one checkout git lets take the branch.
@@ -144,9 +123,9 @@ async fn a_launch_lends_each_repository_its_item_names_on_the_job_s_branch_and_n
   let (web, ui) = (home.path().join("web"), home.path().join("ui"));
 
   // The job's own checkout is a plain base on main, so its prompt carries no bundle above the lent checkouts.
-  made_repository(&home.path().join("helper"));
-  made_repository(&web);
-  made_repository(&ui);
+  repository_of_one_commit(&home.path().join("helper"));
+  repository_of_one_commit(&web);
+  repository_of_one_commit(&ui);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "web", &at(&web), &[]).await;
   repository(scratch.db(), "ui", &at(&ui), &[]).await;
@@ -197,8 +176,8 @@ async fn a_launch_waits_while_its_branch_stands_in_a_held_checkout_taking_none_a
   let ground = Arc::new(seeded_with(scratch.db(), home.path(), &Default::default()).await);
   let (web, ui) = (home.path().join("web"), home.path().join("ui"));
 
-  made_repository(&web);
-  made_repository(&ui);
+  repository_of_one_commit(&web);
+  repository_of_one_commit(&ui);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "web", &at(&web), &[]).await;
   repository(scratch.db(), "ui", &at(&ui), &[]).await;
@@ -254,8 +233,8 @@ async fn loans_stand_through_a_review_round_and_a_paused_job_parks_them_and_take
   let ground = seeded_with(scratch.db(), home.path(), &Default::default()).await;
   let (web, ui) = (home.path().join("web"), home.path().join("ui"));
 
-  made_repository(&web);
-  made_repository(&ui);
+  repository_of_one_commit(&web);
+  repository_of_one_commit(&ui);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "web", &at(&web), &[]).await;
   repository(scratch.db(), "ui", &at(&ui), &[]).await;
@@ -401,7 +380,7 @@ async fn a_base_is_never_lent_and_a_loan_is_a_support_checkout_of_its_own() {
   let ground = seeded_with(scratch.db(), home.path(), &Default::default()).await;
   let web = home.path().join("web");
 
-  made_repository(&web);
+  repository_of_one_commit(&web);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "web", &at(&web), &[]).await;
   job(&scratch, 25, 250, "running", None).await;
@@ -442,7 +421,7 @@ async fn a_borrowing_that_waits_says_what_it_waits_for_and_is_lent_once_the_chec
   let other = home.path().join("other");
 
   std::fs::create_dir_all(&data).unwrap();
-  made_repository(&other);
+  repository_of_one_commit(&other);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "other", &at(&other), &[]).await;
 
@@ -535,9 +514,9 @@ async fn a_lent_library_and_its_lent_consumer_reach_one_another_until_they_are_g
   let ground = seeded_with(scratch.db(), home.path(), &Default::default()).await;
   let (library, consumer) = (home.path().join("bmo/base/lib"), home.path().join("bmo/services/app"));
 
-  made_repository(&home.path().join("helper"));
-  made_repository(&library);
-  made_repository(&consumer);
+  repository_of_one_commit(&home.path().join("helper"));
+  repository_of_one_commit(&library);
+  repository_of_one_commit(&consumer);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "lib", &at(&library), &[]).await;
   repository(scratch.db(), "app", &at(&consumer), &[]).await;
@@ -579,8 +558,8 @@ async fn a_machine_at_its_count_of_jobs_still_makes_a_checkout_for_a_loan() {
   let ground = seeded_with(scratch.db(), home.path(), &vars).await;
   let ui = home.path().join("ui");
 
-  made_repository(&home.path().join("helper"));
-  made_repository(&ui);
+  repository_of_one_commit(&home.path().join("helper"));
+  repository_of_one_commit(&ui);
   repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
   repository(scratch.db(), "ui", &at(&ui), &[]).await;
   job(&scratch, 23, 230, "starting", Some("ui")).await;

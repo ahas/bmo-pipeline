@@ -7,7 +7,6 @@
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
 use harness_providers::Machine;
 use serde_json::{Value, json};
@@ -26,6 +25,7 @@ use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
 use crate::support::stand_in::StandIn;
 use crate::support::standing;
+use crate::support::tool_host;
 
 const TOKEN: &str = "secret";
 
@@ -121,19 +121,6 @@ async fn resumed(scratch: &Scratch, id: i64) -> i64 {
     .await
 }
 
-// A tool host on the socket given, issuing one token to every record and taking every token back.
-pub(in crate::server) fn tool_host(socket: &std::path::Path) {
-  let listener = tokio::net::UnixListener::bind(socket).unwrap();
-  let app = axum::Router::new()
-    .route(
-      "/tool-sessions",
-      axum::routing::post(|| async { (StatusCode::CREATED, axum::Json(json!({ "token": "job-token" }))) }),
-    )
-    .fallback(|| async { StatusCode::NO_CONTENT });
-
-  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_waiting_for_a_road_then_its_slot_is_launched_again_by_each_process_started_after_a_kill() {
   let scratch = Scratch::new().await;
@@ -145,7 +132,7 @@ async fn a_job_waiting_for_a_road_then_its_slot_is_launched_again_by_each_proces
   std::fs::create_dir_all(&data).unwrap();
   signed_in(&login);
   std::fs::create_dir_all(home.path().join("helper")).unwrap();
-  tool_host(&host);
+  tool_host::issuing(&host);
   // The repository is the person's whose supervisor launches the work.
   repository(
     scratch.db(),

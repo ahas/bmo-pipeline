@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::assert_answers_the_job_schema;
 use crate::support::grounds::{OrderEntry, deepseek_balance, seeded_with, set_provider_order, signed_in};
+use crate::support::tool_host;
 
 use axum::http::StatusCode;
 use harness_providers::ARCHIVE_PROVIDERS;
@@ -85,20 +86,6 @@ async fn assigned(port: u16, token: &str, item_id: i64) -> i64 {
   assignment["id"].as_i64().unwrap()
 }
 
-// A tool host on the socket given, issuing one token to every record and taking every token back: a run's
-// program waits for its token until the host answers.
-fn tool_host(socket: &std::path::Path) {
-  let listener = tokio::net::UnixListener::bind(socket).unwrap();
-  let app = axum::Router::new()
-    .route(
-      "/tool-sessions",
-      axum::routing::post(|| async { (StatusCode::CREATED, axum::Json(json!({ "token": "job-token" }))) }),
-    )
-    .fallback(|| async { StatusCode::NO_CONTENT });
-
-  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-}
-
 async fn run_job(port: u16, token: &str, assignment: i64, item_id: i64, item: Value) -> (u16, Value) {
   post(
     port,
@@ -151,7 +138,7 @@ async fn a_job_waits_for_a_login_ends_with_why_and_frees_its_worker() {
 
   signed_in(&login);
   std::fs::create_dir_all(home.path().join("helper")).unwrap();
-  tool_host(&host);
+  tool_host::issuing(&host);
   // The repository is the person's whose supervisor launches the work.
   repository(
     scratch.db(),

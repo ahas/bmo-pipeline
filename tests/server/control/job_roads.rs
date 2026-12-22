@@ -14,6 +14,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 
+use crate::support::git::{at, git_in};
 use crate::support::grounds::{OrderEntry, deepseek_balance, set_provider_order, signed_in};
 use agency_jobs::control::work::{Carried, Carrier, carry_job};
 use agency_server::Service;
@@ -1556,28 +1557,6 @@ fn a_job_launched_again_is_told_it_continues_the_work_in_the_checkout() {
   assert!(prompt.ends_with("# An item"), "{prompt}");
 }
 
-// A git command in a directory, with the identity a machine without one configured still commits under.
-fn git(path: &Path, args: &[&str]) -> String {
-  let done = Command::new("git")
-    .arg("-C")
-    .arg(path)
-    .args(args)
-    .env("GIT_AUTHOR_NAME", "tester")
-    .env("GIT_AUTHOR_EMAIL", "tester@example.com")
-    .env("GIT_COMMITTER_NAME", "tester")
-    .env("GIT_COMMITTER_EMAIL", "tester@example.com")
-    .output()
-    .unwrap();
-
-  assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-
-  String::from_utf8_lossy(&done.stdout).trim().to_owned()
-}
-
-fn at(path: &Path) -> String {
-  path.to_string_lossy().into_owned()
-}
-
 // A repository whose base checkout stands on main and whose one support worktree is not there yet, and a job
 // in that support checkout: the first road that can answer is the pane program's.
 async fn support_standing(scratch: &Scratch, home: &Path) -> (Ground, PathBuf, PathBuf, String) {
@@ -1635,10 +1614,10 @@ async fn support_standing(scratch: &Scratch, home: &Path) -> (Ground, PathBuf, P
     r#"{"name":"support-test","scripts":{"worktree:setup":"touch setup-ran"}}"#,
   )
   .unwrap();
-  git(&base, &["add", "-A"]);
-  git(&base, &["commit", "-q", "-m", "the base"]);
+  git_in(&base, &["add", "-A"]);
+  git_in(&base, &["commit", "-q", "-m", "the base"]);
 
-  let head = git(&base, &["rev-parse", "HEAD"]);
+  let head = git_in(&base, &["rev-parse", "HEAD"]);
 
   repository(scratch.db(), "web", &at(&base), &[]).await;
   supports(scratch.db(), "web", 1).await;
@@ -1665,7 +1644,7 @@ struct Standing {
 impl Carrier for Standing {
   async fn carry(&mut self, taken: &Road, _entry: &Entry, _prompt: &str) -> Result<SendEnd, String> {
     self.providers.push(taken.provider.clone());
-    self.stood = self.at.join(".git").exists() && git(&self.at, &["rev-parse", "HEAD"]) == self.head;
+    self.stood = self.at.join(".git").exists() && git_in(&self.at, &["rev-parse", "HEAD"]) == self.head;
 
     Ok(SendEnd::answered("job-8", "Done."))
   }
@@ -1700,10 +1679,10 @@ async fn a_first_launch_on_a_fresh_support_makes_its_worktree_before_the_pane_ro
   assert!(carrier.stood, "the worktree stood before the pane road's send was taken");
   assert!(cwd.join(".git").exists());
   assert!(cwd.join("setup-ran").exists(), "the repository's own setup ran in it");
-  assert_eq!(git(&cwd, &["rev-parse", "HEAD"]), head, "detached at the base's main");
+  assert_eq!(git_in(&cwd, &["rev-parse", "HEAD"]), head, "detached at the base's main");
 
   // The worktree gone, the next launch makes it again by the same cut.
-  git(&base, &["worktree", "remove", "--force", &at(&cwd)]);
+  git_in(&base, &["worktree", "remove", "--force", &at(&cwd)]);
   assert!(!cwd.exists());
 
   let mut again = Standing {
@@ -1717,7 +1696,7 @@ async fn a_first_launch_on_a_fresh_support_makes_its_worktree_before_the_pane_ro
 
   assert!(again.stood, "a missing worktree is made again at the next launch");
   assert!(cwd.join(".git").exists());
-  assert_eq!(git(&cwd, &["rev-parse", "HEAD"]), head);
+  assert_eq!(git_in(&cwd, &["rev-parse", "HEAD"]), head);
 }
 
 // A job whose agent's own road cannot answer for a clear reason — its key file gone, read before anything goes out —

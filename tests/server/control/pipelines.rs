@@ -9,27 +9,13 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 
 use crate::server::pipeline_graph::forked;
-use crate::support::access::{TOKEN, front, ground};
+use crate::support::access::{call, front, ground};
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
 
 const SCOUT: &str = "investigation";
 const CODER: &str = "implementation";
 const VERIFIER: &str = "verification";
-
-async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
-  let mut request = reqwest::Client::new()
-    .request(method, format!("http://127.0.0.1:{port}{path}"))
-    .bearer_auth(TOKEN);
-
-  if let Some(body) = body {
-    request = request.json(&body);
-  }
-
-  let answer = request.send().await.unwrap();
-
-  (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
-}
 
 async fn stood() -> (Scratch, u16) {
   let scratch = Scratch::new().await;
@@ -72,7 +58,7 @@ fn node_words(record: &Value, key: &str) -> String {
     .unwrap()
 }
 
-fn worded(pipeline: &Pipeline, words: &str) -> Pipeline {
+pub(super) fn worded(pipeline: &Pipeline, words: &str) -> Pipeline {
   let mut pipeline = pipeline.clone();
 
   pipeline

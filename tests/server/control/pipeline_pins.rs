@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::node_stages::ground_with_seats;
+use super::pipelines::worded;
 use crate::support::rows::{holders, repository, stage_roles};
 use crate::support::scratch::Scratch;
 
@@ -19,17 +20,6 @@ const TOKEN: &str = "secret";
 const SCOUT: &str = "investigation";
 const HOLDER: &str = "pins-holder";
 const ITEM: i64 = 61;
-
-fn worded(pipeline: &Pipeline, words: &str) -> Pipeline {
-  let mut pipeline = pipeline.clone();
-
-  pipeline
-    .node
-    .iter_mut()
-    .filter(|node| node.key == SCOUT)
-    .for_each(|node| node.instruction = words.to_owned());
-  pipeline
-}
 
 // The most the verification's fail edge back to the implementation may be taken, as the graph a job reads has it.
 fn most_back(pipeline: &Pipeline) -> Option<i64> {

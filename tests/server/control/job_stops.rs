@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use agency_server::Service;
 use agency_server::config::Config;
-use agency_server::control::{Front, router};
 use agency_server::door::execution::cancelled;
 use agency_server::lines::place::Place;
 use agency_server::now_ms;
@@ -19,15 +18,13 @@ use agency_server::places::Ground;
 use agency_server::run_pickup::{InFlight, at_start, keep};
 use harness_providers::Machine;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 
 use super::assert_answers_the_job_schema;
+use crate::support::access::{call, front};
 use crate::support::grounds::{deepseek_balance, job_slot, seeded, slot_now};
 use crate::support::program;
 use crate::support::rows::{repository, supports};
 use crate::support::scratch::Scratch;
-
-const TOKEN: &str = "secret";
 
 fn ground(scratch: &Scratch, home: &std::path::Path) -> Arc<Ground> {
   let variables: HashMap<String, String> = HashMap::new();
@@ -42,31 +39,6 @@ fn ground(scratch: &Scratch, home: &std::path::Path) -> Arc<Ground> {
   );
 
   crate::piped::piped(Ground::new(&service, &machine, None))
-}
-
-// The server's control front on the ground, served on a loopback port of its own.
-async fn front(ground: Arc<Ground>) -> u16 {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let port = listener.local_addr().unwrap().port();
-  let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground).unwrap()));
-
-  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-  port
-}
-
-async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
-  let mut request = reqwest::Client::new()
-    .request(method, format!("http://127.0.0.1:{port}{path}"))
-    .bearer_auth(TOKEN);
-
-  if let Some(body) = body {
-    request = request.json(&body);
-  }
-
-  let answer = request.send().await.unwrap();
-
-  (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
 }
 
 // A repository's checkout with one running job on an item, its assignment running; the job's send under `run`

@@ -14,7 +14,7 @@ use policy::job_prompt::JOB_PROMPT;
 use serde_json::{Value, json};
 
 use crate::support::access::seeded_front;
-use crate::support::git::{at, git};
+use crate::support::git::{at, git, init_repository};
 use crate::support::grounds::ground_on;
 use crate::support::rows::{repository, seats};
 use crate::support::scratch::Scratch;
@@ -177,16 +177,7 @@ async fn an_ended_job_s_copy_is_parked_and_taken_away() {
   std::fs::create_dir_all(&data).unwrap();
   std::fs::create_dir_all(home.path().join("sibling")).unwrap();
   std::fs::write(home.path().join("sibling").join("kept.txt"), "the sibling's own\n").unwrap();
-  git(&["init", "-q", "-b", "main", &at(&base)]);
-
-  for (key, value) in [
-    ("user.name", "tester"),
-    ("user.email", "tester@example.com"),
-    ("commit.gpgsign", "false"),
-  ] {
-    git(&["-C", &at(&base), "config", key, value]);
-  }
-
+  init_repository(&base);
   git(&["-C", &at(&base), "commit", "-q", "--allow-empty", "-m", "start"]);
   helper(&scratch, home.path()).await;
 
@@ -455,16 +446,7 @@ fn an_ended_job_s_work_is_parked_on_its_branch_and_its_worktree_cleared() {
   let base = home.path().join("helper");
   let slot = home.path().join("helper-w2");
 
-  git(&["init", "-q", "-b", "main", &at(&base)]);
-
-  for (key, value) in [
-    ("user.name", "tester"),
-    ("user.email", "tester@example.com"),
-    ("commit.gpgsign", "false"),
-  ] {
-    git(&["-C", &at(&base), "config", key, value]);
-  }
-
+  init_repository(&base);
   std::fs::write(base.join(".gitignore"), "installs/\n").unwrap();
   git(&["-C", &at(&base), "add", "."]);
   git(&["-C", &at(&base), "commit", "-q", "-m", "start"]);

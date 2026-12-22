@@ -4,45 +4,17 @@
 
 use std::sync::Arc;
 
-use agency_server::control::{Front, router};
 use agency_server::door::execution::cancelled;
 use agency_server::now_ms;
-use agency_server::places::Ground;
 use agency_server::queue::stops::job_move_reason;
 use agency_server::run_pickup::{InFlight, keep};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 
+use crate::support::access::{call, front};
 use crate::support::grounds::seeded_with;
 use crate::support::peers::{Peers, stand};
 use crate::support::rows::{repository, seats_of_no_owner, stage_roles};
 use crate::support::scratch::Scratch;
-
-const TOKEN: &str = "secret";
-
-async fn front(ground: Arc<Ground>) -> u16 {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let port = listener.local_addr().unwrap().port();
-  let app = router(Arc::new(Front::new(TOKEN.to_owned(), ground).unwrap()));
-
-  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-  port
-}
-
-async fn call(port: u16, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
-  let mut request = reqwest::Client::new()
-    .request(method, format!("http://127.0.0.1:{port}{path}"))
-    .bearer_auth(TOKEN);
-
-  if let Some(body) = body {
-    request = request.json(&body);
-  }
-
-  let answer = request.send().await.unwrap();
-
-  (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
-}
 
 async fn job_move(port: u16, body: Value) -> (u16, Value) {
   call(port, reqwest::Method::POST, "/job-moves", Some(body)).await

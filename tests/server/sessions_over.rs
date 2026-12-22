@@ -20,13 +20,13 @@ use axum::{Json, Router};
 use harness_providers::ARCHIVE_PROVIDERS;
 use serde_json::{Value, json};
 
-use super::control::job_restart::tool_host;
 use super::review_sessions::{TAKEN, standing_on_registered};
 use crate::support::grounds::{OrderEntry, seeded_with, set_provider_order, signed_in};
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
 use crate::support::stand_in::StandIn;
 use crate::support::standing;
+use crate::support::tool_host;
 
 const TOKEN: &str = "secret";
 
@@ -246,7 +246,7 @@ pub(super) async fn prepared() -> Prepared {
   std::fs::create_dir_all(&data).unwrap();
   signed_in(&login);
   std::fs::create_dir_all(home.path().join("helper")).unwrap();
-  tool_host(&host);
+  tool_host::issuing(&host);
   repository(
     scratch.db(),
     "helper",
