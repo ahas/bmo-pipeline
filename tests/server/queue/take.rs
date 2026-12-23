@@ -78,6 +78,7 @@ fn seat(name: &str, place: Option<&str>) -> RoleAgent {
     sessions: Default::default(),
     fold_ratio: None,
     prompt: None,
+    provider_prompts: Default::default(),
     bundles: None,
     skills: None,
     added_at: 0,
