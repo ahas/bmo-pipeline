@@ -1,3 +1,4 @@
+use super::belongs::Belongs;
 use super::standing::{Open, Standing};
 use agency_server::role_agents::RoleAgent;
 use policy::fill_marks;
@@ -58,7 +59,8 @@ pub fn idle_agents(standing: &Standing) -> Vec<Idle<'_>> {
 }
 
 /// Every free agent that could take no open item while items of its place and role wait that it cannot take, by
-/// role and then by name, each with those items in the queue's order, the paused ones after them.
+/// role and then by name, each with those items of its own receiver in the queue's order, the paused ones after
+/// them.
 pub fn kept_from_work(standing: &Standing) -> Vec<Idle<'_>> {
   let waiting = not_let_wait(standing);
 
@@ -73,6 +75,7 @@ pub fn kept_from_work(standing: &Standing) -> Vec<Idle<'_>> {
         .copied()
         .filter(|item| {
           serves(agent, item)
+            && Belongs::of_item(item) == Belongs::of_agent(agent)
             && item.role() == agent.role
             && (item.account.is_none() || Standing::launches(item, agent))
         })

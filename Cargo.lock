@@ -28,6 +28,7 @@ dependencies = [
  "sse-stream",
  "store",
  "tokio",
+ "tool-call",
  "url",
 ]
 

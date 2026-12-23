@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tool_call::account_service::{AccountService, Mode};
 
 /// One call the stand-in heard.
 #[derive(Clone, Debug)]
@@ -64,6 +65,11 @@ pub struct Held {
   /// Each account's private room as the receiver keeps it; an account with none here is answered 404
   /// `private-room-missing`.
   pub private_rooms: BTreeMap<i64, i64>,
+  /// The voice of each room as the receiver's `GET /rooms/{roomId}/answerers` names it.
+  pub voices: BTreeMap<i64, String>,
+  /// The account service's owner records by their label, as its `GET /owners/{owner}` answers them; a label with
+  /// none here is answered 404.
+  pub owners: BTreeMap<String, Value>,
   /// The deployment's owner as the receiver's `GET /owner` names him by his sender numbers, the first of
   /// them his own; none here is answered 404 `owner-missing`.
   pub owner: Option<Vec<i64>>,
@@ -475,6 +481,17 @@ fn respond(
           .into_response(),
       }
     }
+    ("GET", path) if path.starts_with("/rooms/") && path.ends_with("/answerers") => {
+      let room: i64 = path["/rooms/".len()..path.len() - "/answerers".len()].parse().unwrap_or_default();
+
+      axum::Json(json!({ "voice": held.voices.get(&room) })).into_response()
+    }
+    ("GET", path) if path.starts_with("/owners/") => {
+      match held.owners.get(path.trim_start_matches("/owners/")) {
+        Some(record) => axum::Json(record.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+      }
+    }
     ("GET", path) if path.starts_with("/instructions/") => {
       let id: i64 = path.trim_start_matches("/instructions/").parse().unwrap_or_default();
 
@@ -815,6 +832,16 @@ pub async fn stand() -> (Peers, BTreeMap<String, String>) {
   .into();
 
   (peers, vars)
+}
+
+/// The account service as the stand-in serves it.
+pub fn accounts(vars: &BTreeMap<String, String>) -> AccountService {
+  AccountService {
+    address: vars["BMO_RECEIVER_URL"].clone(),
+    token: "web-token".to_owned(),
+    key: None,
+    mode: Mode::Console,
+  }
 }
 
 /// An item as the job service answers it.

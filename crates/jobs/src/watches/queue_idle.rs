@@ -7,11 +7,13 @@
 //! and it reads the job service's events for the rest. An item whose notices are switched off is told of by none
 //! of these (「An item's notices switched off」).
 
+mod belongs;
 mod drafts;
 mod readiness;
 mod standing;
 mod tell;
 
+pub use belongs::Belongs;
 pub use drafts::{Draft, approval_instruction, draft_of, drafts_due};
 pub use readiness::{
   Resting, idle_agents, notices_off, reasons, resting_words, serves, unlaunchable, why_waiting,
@@ -20,7 +22,7 @@ pub use readiness::{
 pub use standing::{Open, Standing, for_accounts, held, merged_awaiting_deploy, open_items, open_of};
 pub use tell::{
   agent_told_let_go, no_candidate_told_let_go, tell_agent_refused, tell_no_candidate, tell_role_unknown,
-  tell_take_failures, tell_unused,
+  tell_stopped_look, tell_take_failures, tell_unused,
 };
 
 use agency_server::peers::gate::Gate;
@@ -49,16 +51,18 @@ pub const NO_CANDIDATE_TOLD_PREFIX: &str = "queue_no_candidate_told:";
 /// The settings rows, one an item by its number, of when the orderer was told the draft awaits approval.
 pub const DRAFT_TOLD_PREFIX: &str = "queue_draft_told:";
 
-/// The settings rows, one an item, role and model as `<item>:<role>:<model>`, of when the item was first seen
-/// keeping free agents of that role and model from work.
+/// The settings rows, one a pair as `<item>:<receiver>:<role>:<model>`, of when the item was first seen keeping
+/// free agents of that receiver, role and model from work.
 pub const UNUSED_SEEN_PREFIX: &str = "queue_agent_unused:";
-/// The settings rows, keyed as those of `UNUSED_SEEN_PREFIX`, of when the owner was told of the pair, each kept
+/// The settings rows, keyed as those of `UNUSED_SEEN_PREFIX`, of when the receiver was told of the pair, each kept
 /// while its item waits.
 pub const UNUSED_TOLD_PREFIX: &str = "queue_agent_unused_told:";
-/// The key the owner's notice of the agents kept from work is owed under.
+/// The key each receiver's notice of its agents kept from work is owed under, followed by `:<receiver>`.
 pub const UNUSED_OWED: &str = "agents-unused";
-/// The key the owner's notice of a take that cannot work its items is owed under.
+/// The key each receiver's notice of the items a take cannot work is owed under, followed by `:<receiver>`.
 pub const TAKE_FAILED_OWED: &str = "queue-take-failed";
+/// The key the platform owner's notice of a take whose look stands stopped is owed under.
+pub const TAKE_STOPPED_OWED: &str = "queue-take-failed:look";
 /// The settings rows, one an item by its number, of the kind of reason its orderer was last told of under.
 pub const ROOM_TOLD_PREFIX: &str = "queue_room_told:";
 
@@ -137,12 +141,18 @@ pub async fn pass(
 
   standing.stalled = front.take_stall().told(now);
 
-  if let Err(why) = tell_unused(db, vars, &standing, now).await {
+  let accounts = agency_server::apps::service(front.ground());
+
+  if let Err(why) = tell_unused(db, vars, &accounts, &standing, now).await {
     eprintln!("queue: the agents kept from work were not told: {why}");
   }
 
-  if let Err(why) = tell_take_failures(db, vars, &standing).await {
+  if let Err(why) = tell_take_failures(db, vars, &accounts, &standing).await {
     eprintln!("queue: what the take could not work was not told: {why}");
+  }
+
+  if let Err(why) = tell_stopped_look(db, vars, &standing).await {
+    eprintln!("queue: a stopped look was not told: {why}");
   }
 
   if let Err(why) = tell_room_waits(db, vars, &standing, &since, now).await {
@@ -187,8 +197,7 @@ pub async fn pass(
 
 /// The minute pass where the queue could not be read at all: the stopped look is noted and told, and the pass
 /// stops there. An empty reading is nobody's standing: telling one would take back the notices that still hold and
-/// say the queue is clear when nothing was read. So only what the take could not work is told, from the items the
-/// store still keeps failed and this look's own sentence
+/// say the queue is clear when nothing was read. So only this look's own sentence is told
 /// (docs/agent-control.md, 「A take that cannot work an item says so」).
 async fn not_looked(
   db: &DatabaseConnection,
@@ -203,12 +212,11 @@ async fn not_looked(
   eprintln!("queue: the ordered take did not run: {said}");
 
   let stalled = Standing {
-    failed: crate::queue::take::failures(db).await.unwrap_or_default(),
     stalled: front.take_stall().told(now),
     ..Standing::default()
   };
 
-  tell_take_failures(db, vars, &stalled).await
+  tell_stopped_look(db, vars, &stalled).await
 }
 
 /// What cannot go told at once, as the owner adds, changes, switches or removes an agent or a role

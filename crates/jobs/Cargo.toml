@@ -32,5 +32,6 @@ serde_json.workspace = true
 sha2.workspace = true
 sse-stream.workspace = true
 store = { path = "../../../agency/crates/store" }
+tool-call = { path = "../../../agency/crates/tool-call" }
 tokio.workspace = true
 url.workspace = true

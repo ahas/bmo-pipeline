@@ -24,7 +24,7 @@ use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::support::rows::{repository, seats, supports};
+use crate::support::rows::{repository, seats, supervisor, supports};
 use crate::support::scratch::Scratch;
 use crate::support::wording::assert_no_instruction;
 
@@ -50,6 +50,7 @@ async fn pass(
 
 // The account the items and the seats of these tests are for, whose seats its items alone take.
 const ACCOUNT: i64 = 7;
+const OTHER: i64 = 8;
 
 fn open(id: i64, assignee: Option<&str>) -> Open {
   Open {
@@ -1345,14 +1346,45 @@ fn each_waiting_item_keeps_its_reason_and_whose_it_is() {
   assert!(reason.reason.contains("its orderer lets it wait"), "{}", reason.reason);
 }
 
+// The supervisors, private rooms and project record the kept seats of these tests are told through.
+async fn receivers(db: &sea_orm::DatabaseConnection, peers: &crate::support::peers::Peers) {
+  for (name, account) in [("sv-a", ACCOUNT), ("sv-b", OTHER)] {
+    supervisor(db, name, &[("owner_account", account.into())]).await;
+  }
+
+  let mut held = peers.lock().unwrap();
+
+  held.private_rooms = [(ACCOUNT, -700), (OTHER, -800)].into();
+  held.owners.insert("project:3".to_owned(), json!({ "room": "-300" }));
+  held.voices.insert(-300, "voice-3".to_owned());
+}
+
+fn owned_by(account: i64, place: &str, name: &str) -> RoleAgent {
+  RoleAgent {
+    owner_account: Some(account),
+    place: Some(place.to_owned()),
+    ..coder(name, "opus")
+  }
+}
+
+// An item of `account` in `queue` naming a busy seat, which keeps the other seats of its receiver from work.
+fn naming(id: i64, account: i64, queue: &str, seat: &str) -> Open {
+  Open {
+    agent: Some(seat.to_owned()),
+    queue: queue.to_owned(),
+    account: Some(account),
+    ..for_coder(id)
+  }
+}
+
 // A seat that is free while an item naming the busy seat of its role waits is kept from work by it: told once
-// after `unused_seconds` as a count by role and model, not again as the seat takes work and frees, once more for
-// an item newly keeping another place's seat, and withdrawn once no told item waits.
+// after `unused_seconds` as a count by role and model, not again as the seat takes work and frees, once more to
+// the project alone for an item newly keeping its seat, and withdrawn once no told item waits.
 #[tokio::test]
 async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_none_waits() {
   use agency_jobs::watches::queue_idle::tell_unused;
 
-  use crate::support::peers::stand;
+  use crate::support::peers::{accounts, stand};
 
   const START: i64 = 1_000_000_000;
   const MINUTE: i64 = 60_000;
@@ -1360,30 +1392,24 @@ async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_non
   let scratch = Scratch::new().await;
   let db = scratch.db();
   let (peers, vars) = stand().await;
-  let in_project = |name: &str| RoleAgent {
-    place: Some("project-3".to_owned()),
-    ..coder(name, "opus")
-  };
-  let naming = |id, queue: &str, seat: &str| Open {
-    agent: Some(seat.to_owned()),
-    queue: queue.to_owned(),
-    ..for_coder(id)
-  };
+
+  receivers(db, &peers).await;
+
   let mut held = Standing {
     agents: vec![
       coder("coder-busy", "opus"),
       coder("coder-free", "opus"),
-      in_project("coder-p-busy"),
-      in_project("coder-p-free"),
+      owned_by(ACCOUNT, "project-3", "coder-p-busy"),
+      owned_by(ACCOUNT, "project-3", "coder-p-free"),
       agent("writer-a", "writer", "opus"),
     ],
     roles: vec!["coder".to_owned(), "writer".to_owned()],
     carrying: vec!["coder-busy".to_owned(), "coder-p-busy".to_owned()],
-    ..standing(vec![naming(1, "todo", "coder-busy")], &["w1"])
+    ..standing(vec![naming(1, ACCOUNT, "todo", "coder-busy")], &["w1"])
   };
   let told = || kinds(&peers).len();
   let at = async |held: &Standing, minutes: i64| {
-    tell_unused(db, &vars, held, START + minutes * MINUTE).await.unwrap();
+    tell_unused(db, &vars, &accounts(&vars), held, START + minutes * MINUTE).await.unwrap();
   };
 
   at(&held, 0).await;
@@ -1392,8 +1418,8 @@ async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_non
 
   at(&held, 15).await;
   at(&held, 16).await;
-  assert_eq!(told(), 1, "told once, the seats of a place with nothing to do never");
-  assert_eq!(order_of(&peers, "agents-unused"), "idle: 1 coder opus; cannot take Job#1 15m");
+  assert_eq!(kinds(&peers), [("agents-unused:account-7".to_owned(), json!(-700))]);
+  assert_eq!(order_of(&peers, "agents-unused:account-7"), "idle: 1 coder opus; cannot take Job#1 15m");
 
   held.carrying.push("coder-free".to_owned());
   at(&held, 17).await;
@@ -1403,17 +1429,15 @@ async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_non
   assert_eq!(told(), 1, "the only free seat took work and freed again");
   assert!(peers.lock().unwrap().withdrawn().is_empty(), "the told item still waits");
 
-  held.open.push(naming(2, "project-3", "coder-p-busy"));
+  held.open.push(naming(2, ACCOUNT, "project-3", "coder-p-busy"));
   at(&held, 41).await;
   at(&held, 55).await;
   assert_eq!(told(), 1);
 
   at(&held, 56).await;
-  assert_eq!(told(), 2, "another place's seat newly kept from work");
-  assert_eq!(
-    order_of(&peers, "agents-unused"),
-    "idle: 2 coder opus; cannot take Job#1 38m, Job#2 15m"
-  );
+  assert_eq!(told(), 2, "the project alone is told of its seat");
+  assert_eq!(kinds(&peers)[1], ("agents-unused:project-3".to_owned(), json!(-300)));
+  assert_eq!(order_of(&peers, "agents-unused:project-3"), "idle: 1 coder opus; cannot take Job#2 15m");
 
   held.open = vec![Open {
     role: Some("writer".to_owned()),
@@ -1422,14 +1446,96 @@ async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_non
   }];
   at(&held, 57).await;
   assert_eq!(told(), 2);
-  assert_eq!(peers.lock().unwrap().withdrawn().len(), 1, "no told item waits");
+  assert_eq!(peers.lock().unwrap().withdrawn().len(), 2, "no told item waits");
+}
+
+// "Whom a notice is for": each receiver is told of its own seats and items; one that cannot be read holds nothing
+// else up; and a notice and marks kept under the one key of every seat are let go and the pairs told anew.
+#[tokio::test]
+async fn each_receiver_is_told_of_its_own_seats_kept_from_work() {
+  use agency_jobs::watches::queue_idle::{UNUSED_OWED, tell_unused};
+  use agency_server::outbox::{Keep, Notice};
+  use agency_server::queue::settings;
+
+  use crate::support::peers::{accounts, stand};
+
+  const START: i64 = 1_000_000_000;
+  const DUE: i64 = START + 15 * 60_000;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+
+  receivers(db, &peers).await;
+
+  let legacy = agency_server::watches::availability::owner_instruction(
+    UNUSED_OWED,
+    UNUSED_OWED,
+    "agents are kept from work".to_owned(),
+    "every seat".to_owned(),
+    &Orderer::default(),
+  );
+
+  agency_server::outbox::owe(db, &vars, Notice::instruction(legacy, Keep::Kept)).await.unwrap();
+  settings::set(db, "queue_agent_unused_told:1:coder:opus", "1").await.unwrap();
+
+  let held = Standing {
+    accounts: [ACCOUNT, OTHER].into(),
+    agents: vec![
+      owned_by(ACCOUNT, "todo", "a-busy"),
+      owned_by(ACCOUNT, "todo", "a-free"),
+      owned_by(OTHER, "todo", "b-busy"),
+      owned_by(OTHER, "todo", "b-free"),
+      owned_by(OTHER, "project-3", "p-busy"),
+      owned_by(OTHER, "project-3", "p-free"),
+    ],
+    roles: vec!["coder".to_owned()],
+    carrying: ["a-busy", "b-busy", "p-busy"].map(str::to_owned).to_vec(),
+    ..standing(
+      vec![
+        naming(1, ACCOUNT, "todo", "a-busy"),
+        naming(2, OTHER, "todo", "b-busy"),
+        naming(3, OTHER, "project-3", "p-busy"),
+      ],
+      &["w1"],
+    )
+  };
+  let at = async |now: i64| tell_unused(db, &vars, &accounts(&vars), &held, now).await.unwrap();
+
+  at(START).await;
+  assert_eq!(peers.lock().unwrap().withdrawn().len(), 1, "the notice of every seat is let go");
+
+  peers.lock().unwrap().failing.insert("/accounts/8/private-room".to_owned());
+  at(DUE).await;
+
+  let told = |peers: &crate::support::peers::Peers| kinds(peers).split_off(1);
+
+  assert_eq!(
+    told(&peers),
+    [
+      ("agents-unused:account-7".to_owned(), json!(-700)),
+      ("agents-unused:project-3".to_owned(), json!(-300)),
+    ]
+  );
+
+  peers.lock().unwrap().failing.clear();
+  at(DUE).await;
+
+  assert_eq!(told(&peers)[2], ("agents-unused:account-8".to_owned(), json!(-800)));
+
+  for (key, item) in [("account-7", 1), ("account-8", 2), ("project-3", 3)] {
+    assert_eq!(
+      order_of(&peers, &format!("agents-unused:{key}")),
+      format!("idle: 1 coder opus; cannot take Job#{item} 15m")
+    );
+  }
 }
 
 #[tokio::test]
 async fn an_item_its_orderer_lets_wait_keeps_no_seat_from_work() {
   use agency_jobs::watches::queue_idle::tell_unused;
 
-  use crate::support::peers::stand;
+  use crate::support::peers::{accounts, stand};
 
   let scratch = Scratch::new().await;
   let db = scratch.db();
@@ -1444,8 +1550,9 @@ async fn an_item_its_orderer_lets_wait_keeps_no_seat_from_work() {
     ..coders(vec![let_wait], &["coder-b"])
   };
 
-  tell_unused(db, &vars, &held, 1_000_000_000).await.unwrap();
-  tell_unused(db, &vars, &held, 2_000_000_000).await.unwrap();
+  for now in [1_000_000_000, 2_000_000_000] {
+    tell_unused(db, &vars, &accounts(&vars), &held, now).await.unwrap();
+  }
 
   assert!(kinds(&peers).is_empty(), "{:?}", kinds(&peers));
 }

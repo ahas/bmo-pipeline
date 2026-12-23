@@ -23,10 +23,13 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bmo_job_client::{ItemChange, ItemsRelabel};
+use policy::fill_marks;
+use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 
-use crate::support::rows::{repository, supports};
+use crate::support::peers::accounts;
+use crate::support::rows::{repository, supervisor, supports};
 use crate::support::scratch::Scratch;
 
 // ── a seat, an item and a standing, as one look at the queue holds them ─────────────────────────────────────
@@ -900,6 +903,13 @@ async fn served(State(peers): State<Peers>, request: Request) -> Response {
     }
     (axum::http::Method::DELETE, _) if path.starts_with("/leases/") => {
       axum::Json(json!({})).into_response()
+    }
+    (axum::http::Method::GET, _) if path.ends_with("/private-room") => {
+      axum::Json(json!({ "room": -700 })).into_response()
+    }
+    (axum::http::Method::GET, "/owners/project:3") => axum::Json(json!({ "room": "-300" })).into_response(),
+    (axum::http::Method::GET, "/rooms/-300/answerers") => {
+      axum::Json(json!({ "voice": "voice-3" })).into_response()
     }
     _ => axum::Json(json!({ "id": 1 })).into_response(),
   }
@@ -2511,6 +2521,54 @@ async fn a_label_merge_is_asked_of_the_route_that_merges_and_reads_what_is_refus
   );
 }
 
+// The supervisor of the account the items are for, whose private room its items' failures are told in.
+async fn receiving(db: &DatabaseConnection) {
+  supervisor(db, "sv", &[("owner_account", ACCOUNT.into())]).await;
+}
+
+// "A take that cannot work an item says so": each receiver is told of its own items alone, and a failed item the
+// look no longer lists, as one already at work, is found on the job service and told where it belongs.
+#[tokio::test]
+async fn each_receiver_is_told_of_the_items_of_its_own_the_take_could_not_work() {
+  use agency_jobs::watches::queue_idle;
+
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  receiving(db).await;
+  peers.set(
+    95,
+    json!({ "id": 95, "state": "in_progress", "queueName": "project-3", "labels": { "account": "7" } }),
+  );
+
+  let mut read = standing(vec![item(96, GLOBAL_PLACE)], vec![]);
+
+  read.failed = BTreeMap::from([(95, "first".to_owned()), (96, "second".to_owned())]);
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &read).await.expect("told");
+
+  let said: Vec<(Value, Value, Value)> = peers
+    .told("queue-take-failed")
+    .iter()
+    .map(|body| (body["kind"].clone(), body["room"].clone(), body["said"]["order"].clone()))
+    .collect();
+  let order = |item: i64, why: &str| {
+    let listed =
+      fill_marks(&QUEUE_IDLE.take_failed_item, &[("item", &item.to_string()), ("why", why)]);
+
+    json!(fill_marks(&QUEUE_IDLE.take_failed_order, &[("items", &listed)]))
+  };
+
+  assert_eq!(
+    said,
+    [
+      (json!("queue-take-failed:account-7"), json!(-700), order(96, "second")),
+      (json!("queue-take-failed:project-3"), json!(-300), order(95, "first")),
+    ]
+  );
+}
+
 // One item the take cannot work holds nothing else up (docs/agent-control.md, 「A take that cannot work an item
 // says so」): the look goes on with every other item, keeps the sentence of the failure under the item that
 // failed, says it on that item's row, and tells the owner once — again only when the set of failures changed.
@@ -2523,6 +2581,9 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
   let vars = stand(&peers).await;
   let scratch = Scratch::new().await;
   let db = scratch.db();
+
+  receiving(db).await;
+
   let home = tempfile::TempDir::new().unwrap();
   let front = crate::support::grounds::front_on(db, home.path());
 
@@ -2564,11 +2625,11 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
   assert!(why.text.contains("not-found"), "{}", why.text);
 
   // The owner is told once, not again while the same failure stands, and again when the set of them changed.
-  queue_idle::tell_take_failures(db, &vars, &read).await.expect("told");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &read).await.expect("told");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "one instruction for the stuck take");
 
-  queue_idle::tell_take_failures(db, &vars, &read).await.expect("told again");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &read).await.expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "the same failure stands, so nothing new is told");
 
@@ -2576,7 +2637,7 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
 
   both.failed = BTreeMap::from([(81, said.clone()), (82, "its ask would not be put".to_owned())]);
 
-  queue_idle::tell_take_failures(db, &vars, &both).await.expect("told again");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &both).await.expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 2, "the set of items changed, so it is told again");
 
@@ -2593,7 +2654,7 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
 
   let clear = standing(vec![], vec![]);
 
-  queue_idle::tell_take_failures(db, &vars, &clear).await.expect("let go");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &clear).await.expect("let go");
 }
 
 // A failure is let go only by the road that failed having been worked: a look with no seat free to ask with, and a
@@ -2608,6 +2669,9 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
   let vars = stand(&peers).await;
   let scratch = Scratch::new().await;
   let db = scratch.db();
+
+  receiving(db).await;
+
   let home = tempfile::TempDir::new().unwrap();
   let front = crate::support::grounds::front_on(db, home.path());
 
@@ -2632,7 +2696,7 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
   let mut told = free.clone();
 
   told.failed = failed.clone();
-  queue_idle::tell_take_failures(db, &vars, &told).await.expect("told");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &told).await.expect("told");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "the owner is told of the one item");
 
@@ -2653,7 +2717,7 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
   let mut again = busy.clone();
 
   again.failed = failed.clone();
-  queue_idle::tell_take_failures(db, &vars, &again).await.expect("told again");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &again).await.expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "the same failure standing tells nobody afresh");
 
@@ -2666,7 +2730,7 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
 
   let clear = standing(vec![item(90, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
 
-  queue_idle::tell_take_failures(db, &vars, &clear).await.expect("let go");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &clear).await.expect("let go");
 
   assert!(
     peers.saw("DELETE /instructions/"),
@@ -2683,8 +2747,7 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
 #[tokio::test]
 async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_runs() {
   use agency_jobs::watches::queue_idle;
-  use agency_jobs::watches::queue_idle::TAKE_FAILED_OWED as TAKE_FAILED;
-  use policy::queue_idle::QUEUE_IDLE;
+  use agency_jobs::watches::queue_idle::TAKE_STOPPED_OWED as TAKE_FAILED;
 
   let peers = Peers::default();
   let vars = stand(&peers).await;
@@ -2712,7 +2775,7 @@ async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_run
     ..Standing::default()
   };
 
-  queue_idle::tell_take_failures(db, &vars, &read).await.expect("told");
+  queue_idle::tell_stopped_look(db, &vars, &read).await.expect("told");
   let told = peers.told(TAKE_FAILED);
 
   assert_eq!(told.len(), 1, "one instruction for the take that cannot look");
@@ -2724,7 +2787,7 @@ async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_run
   );
 
   // The same cause standing tells nobody again; a changed one is told afresh.
-  queue_idle::tell_take_failures(db, &vars, &read).await.expect("told again");
+  queue_idle::tell_stopped_look(db, &vars, &read).await.expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "the same cause stands, so nothing new is told");
 
@@ -2733,7 +2796,7 @@ async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_run
     ..read.clone()
   };
 
-  queue_idle::tell_take_failures(db, &vars, &changed).await.expect("told again");
+  queue_idle::tell_stopped_look(db, &vars, &changed).await.expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 2, "the cause changed, so it is told again");
 
@@ -2746,7 +2809,7 @@ async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_run
     counted(
       db,
       r#"SELECT COUNT(*) AS "count" FROM "notices"
-         WHERE "key" = 'queue-take-failed' AND "route" <> 'withdrawal'"#
+         WHERE "key" = 'queue-take-failed:look' AND "route" <> 'withdrawal'"#
     )
     .await,
     0,
@@ -2756,7 +2819,7 @@ async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_run
     counted(
       db,
       r#"SELECT COUNT(*) AS "count" FROM "notices"
-         WHERE "key" = 'queue-take-failed' AND "route" = 'withdrawal'"#
+         WHERE "key" = 'queue-take-failed:look' AND "route" = 'withdrawal'"#
     )
     .await,
     1,
