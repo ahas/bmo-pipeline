@@ -203,7 +203,12 @@ async fn a_restart_before_a_part_s_send_went_out_sends_it_on_the_session_the_job
 }
 
 // The mark of the job's send once `count` sends went out, the last of them still standing.
-async fn mark_of_send(scratch: &Scratch, sessions: &StandIn, job: i64, count: usize) -> Option<BrowserMark> {
+async fn mark_of_send(
+  scratch: &Scratch,
+  sessions: &StandIn,
+  job: i64,
+  count: usize,
+) -> Option<BrowserMark> {
   crate::server::control::job_branches::sent(sessions, count).await;
 
   job_browser::read(scratch.db(), job).await.unwrap()
@@ -260,7 +265,13 @@ async fn each_send_marks_its_part_for_the_browser_guard_and_its_end_lets_the_mar
 
   let last = mark_of_send(&scratch, &sessions, 170, 3).await.expect("a mark for the last part");
 
-  assert_eq!(last, BrowserMark { part: Some((2, 2)), runs: BTreeMap::new() });
+  assert_eq!(
+    last,
+    BrowserMark {
+      part: Some((2, 2)),
+      runs: BTreeMap::new()
+    }
+  );
 
   // A send that ends without the word hands no stage on, so no later send writes the mark again.
   sessions.release("job-171", "The rework is not finished.");
