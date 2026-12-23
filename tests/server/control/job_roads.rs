@@ -45,7 +45,6 @@ use std::time::Duration;
 use crate::support::rows::{repository, supports};
 use crate::support::scratch::Scratch;
 
-
 // A ground as `ground_on` stands it, with the peers a test stands in for named beside its own variables.
 fn ground_naming(
   db: DatabaseConnection,
