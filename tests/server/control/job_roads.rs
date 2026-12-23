@@ -933,8 +933,10 @@ async fn rests_at_deepseek_s_peak(scratch: &Scratch, fallbacks: &str) {
     .await;
   scratch
     .run(
-      r#"INSERT INTO "provider_peak_hours" ("provider", "days", "starts", "ends", "timezone", "updated_at")
-         VALUES ('deepseek', '[1,2,3,4,5,6,7]', '00:00', '00:00', 'UTC', 0)"#,
+      r#"WITH "added" AS (
+           INSERT INTO "rest_windows" ("days", "starts", "ends", "timezone", "updated_at")
+             VALUES ('[1,2,3,4,5,6,7]', '00:00', '00:00', 'UTC', 0) RETURNING "id")
+         INSERT INTO "rest_window_providers" ("window_id", "provider") SELECT "id", 'deepseek' FROM "added""#,
       vec![],
     )
     .await;
@@ -1013,7 +1015,7 @@ async fn a_new_stage_with_no_road_off_peak_waits_and_goes_out_as_the_peak_ends()
     let held = job_column(&scratch, "held_for").await.unwrap_or_default();
 
     assert!(held.contains("peak hours"), "{held}");
-    scratch.run(r#"DELETE FROM "provider_peak_hours""#, vec![]).await;
+    scratch.run(r#"DELETE FROM "rest_windows""#, vec![]).await;
     ground.events.publish(DeploymentResting::of(RestKind::Limit, "login-a", 0));
   };
   let carried_job = job();
