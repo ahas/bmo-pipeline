@@ -1,7 +1,7 @@
+use super::Looking;
 use super::answers::job_changed;
 use super::ask::standing_asks;
 use super::matching::stage_held;
-use super::Looking;
 use crate::queue::stage_waits::{self, StageWait};
 use std::collections::BTreeSet;
 

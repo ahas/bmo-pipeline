@@ -565,7 +565,8 @@ pub async fn pass(
       }
 
       let missed =
-        seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &still_kept, &mut failed).await;
+        seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &still_kept, &mut failed)
+          .await;
 
       unasked.extend(missed);
     }
