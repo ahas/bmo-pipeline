@@ -2971,6 +2971,76 @@ async fn a_job_passes_only_the_login_its_limit_names_and_waits_where_every_login
   assert_eq!(logins, [Some("default"), Some("second"), Some("second")]);
 }
 
+// A stand-in whose logins rest as the limit each send ends on names them, as agency rests them.
+struct Resting<'s> {
+  scratch: &'s Scratch,
+  ends: Ends,
+}
+
+impl Carrier for Resting<'_> {
+  async fn carry(&mut self, taken: &Road, entry: &Entry, prompt: &str) -> Result<SendEnd, String> {
+    if let Some(SendEnd {
+      failure: Some(Failure::Limit {
+        account: Some(login),
+        ..
+      }),
+      ..
+    }) = self.ends.ends.front()
+    {
+      rests(self.scratch, login).await;
+    }
+
+    self.ends.carry(taken, entry, prompt).await
+  }
+}
+
+// A road that names no login is left whole by a limit naming one, so the job waits once every login rests rather
+// than going out again at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_on_a_road_naming_no_login_waits_where_every_login_its_limits_name_rests() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+  let met = |login: &str| SendEnd {
+    failure: Some(Failure::Limit {
+      resets_at: None,
+      account: Some(login.to_owned()),
+      silenced: false,
+      model: None,
+    }),
+    ..SendEnd::failed("job-7", "You've hit your session limit · resets 6am", None)
+  };
+  let mut carrier = Resting {
+    scratch: &scratch,
+    ends: Ends {
+      ends: VecDeque::from([met("default"), met("second"), SendEnd::answered("job-7", "Done.")]),
+      sends: vec![],
+    },
+  };
+  let reopen = async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    scratch.run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:second'"#, vec![]).await;
+    ground.events.publish(agency_server::rest::DeploymentResting::of(
+      agency_server::rest::RestKind::Limit,
+      "second",
+      0,
+    ));
+  };
+  let carried_job = job();
+  let (carried, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::join!(carry_job(&ground, &carried_job, &mut carrier), reopen)
+  })
+  .await
+  .expect("the job waits for a login rather than ending or going out again at once");
+
+  assert_eq!(carried.unwrap().expect("an end").1, None);
+  assert_eq!(carrier.ends.sends.len(), 3);
+}
+
 fn blocked() -> SendEnd {
   SendEnd {
     failure: Some(Failure::Person),

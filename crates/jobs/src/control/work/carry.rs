@@ -624,11 +624,13 @@ pub async fn carry_job<C: Carrier>(
     prompt = crate::job_handoff::ahead(&handoff.text, &continued(&ended_on, &stopped, job.prompt));
     job.keep_words(&ground.db, &prompt).await;
     last_stop = road::BlockKind::of_words(&stopped);
-    // A limit naming its login leaves that one alone: a picked-up send tried none after it. Otherwise every
-    // account the send walked is a road it left, each by its own account; a road that named none is left whole.
+    // A limit naming a login the send was walking leaves that one alone: a picked-up send tried none after it.
+    // Otherwise every account the send walked is a road it left, each by its own account; a road that named none is
+    // left whole.
     if let Some(agent_session::Failure::Limit {
       account: Some(met), ..
     }) = &end.failure
+      && walked.contains(met)
     {
       left.push(Closed {
         account: Some(met.clone()),
