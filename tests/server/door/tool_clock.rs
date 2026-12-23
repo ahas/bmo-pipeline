@@ -1797,7 +1797,7 @@ fn resting(window_ms: i64, after_ms: i64) -> RestClock {
   )
 }
 
-fn rested(task: &str, command: &str, at: i64) -> RestCall {
+fn rested(task: &str, command: &str, at: Option<i64>) -> RestCall {
   RestCall {
     task: task.to_owned(),
     command: command.to_owned(),
@@ -1827,7 +1827,11 @@ async fn a_resting_command_that_writes_nothing_is_asked_about_within_the_window_
   let dir = tempfile::tempdir().unwrap();
   let program = with_tasks(dir.path(), &[("brest", "while :; do sleep 0.2; done")]);
   let began = agency_server::now_ms();
-  let calls = [rested("brest", "bmo wait log /tmp/never-printed.log --for READY --timeout 1200", began)];
+  let calls = [rested(
+    "brest",
+    "bmo wait log /tmp/never-printed.log --for READY --timeout 1200",
+    Some(began),
+  )];
   let mut resting = resting(400, i64::MAX / 4);
   let mut said = vec![];
   let mut now = began;
@@ -1880,11 +1884,19 @@ async fn a_resting_command_with_no_moment_of_its_own_is_counted_from_when_the_cl
   }
 
   let now = agency_server::now_ms();
-  let calls = [rested("bnone", "bmo job close --then x", 0)];
+  let calls = [rested("bnone", "bmo job close --then x", None)];
   let mut resting = resting(60_000, i64::MAX / 4);
+  // What the rest tells is kept by the run's name, so this test takes one no other test looks under.
+  let run = "job-rest-without-a-start";
   let mut said = vec![];
 
-  looked_at_rest(&mut resting, program.pid, &calls, now, &mut said).await;
+  for at in [now, now + 5_000] {
+    said.extend(sentences(resting.look(run, program.pid, &calls, at).await));
+
+    let told: Vec<i64> = agency_server::run_waits::rests(run).iter().map(|rest| rest.at).collect();
+
+    assert_eq!(told, [now], "the told start is the first look's at every look");
+  }
 
   let start = said
     .iter()
@@ -1913,7 +1925,7 @@ async fn a_resting_command_whose_awaited_work_moves_is_left_alone_until_that_wor
   let writer = started(&program, "held-check 1000").await;
   started(&program, &format!("bash -c {wait}")).await;
 
-  let calls = [rested("bwait", &wait, began)];
+  let calls = [rested("bwait", &wait, Some(began))];
   let mut resting = resting(1_000, i64::MAX / 4);
   let mut said = vec![];
   let mut now = began;
@@ -1971,8 +1983,8 @@ async fn a_resting_command_keeping_a_server_up_is_not_asked_about_while_a_wait_b
   let program = with_tasks(dir.path(), &[("bserve", serve), ("bwait", "while :; do sleep 0.2; done")]);
   let began = agency_server::now_ms();
   let calls = [
-    rested("bserve", serve, began),
-    rested("bwait", "bmo wait process 999999 --timeout 900", began),
+    rested("bserve", serve, Some(began)),
+    rested("bwait", "bmo wait process 999999 --timeout 900", Some(began)),
   ];
   let mut resting = resting(500, i64::MAX / 4);
   let mut said = vec![];
@@ -2006,7 +2018,7 @@ async fn a_resting_round_that_stands_still_is_told_as_stalled_once_and_let_go_wh
   let program =
     with_tasks(dir.path(), &[("bstall", "echo 'asking the deployment whether it is up'; sleep 1000")]);
   let began = agency_server::now_ms();
-  let calls = [rested("bstall", "bmo wait log /tmp/deploy.log --for live --timeout 900", began)];
+  let calls = [rested("bstall", "bmo wait log /tmp/deploy.log --for live --timeout 900", Some(began))];
   let mut resting = resting(i64::MAX / 4, 600);
   let mut said = vec![];
   let mut now = began;
@@ -2148,7 +2160,7 @@ async fn a_resting_command_whose_own_log_keeps_failing_is_handed_once_with_that_
   );
   let program = with_tasks(dir.path(), &[("bfail", &script)]);
   let began = agency_server::now_ms();
-  let calls = [rested("bfail", "bmo-testbed cargo test --workspace", began)];
+  let calls = [rested("bfail", "bmo-testbed cargo test --workspace", Some(began))];
   let mut resting = resting(i64::MAX / 4, i64::MAX / 4);
   let mut handed = None;
   let mut now = began;
@@ -2206,7 +2218,11 @@ async fn a_cut_on_a_resting_command_stops_its_processes_and_says_the_resting_roa
   let dir = tempfile::tempdir().unwrap();
   let program = with_tasks(dir.path(), &[("bcut", "while :; do sleep 0.2; done")]);
   let began = agency_server::now_ms();
-  let calls = [rested("bcut", "bmo wait log /tmp/never-printed.log --for READY --timeout 1200", began)];
+  let calls = [rested(
+    "bcut",
+    "bmo wait log /tmp/never-printed.log --for READY --timeout 1200",
+    Some(began),
+  )];
   let mut resting = resting(400, i64::MAX / 4);
   let mut said = vec![];
   let mut now = began;
@@ -2327,7 +2343,7 @@ async fn a_rested_command_that_ended_is_handed_over_with_what_its_log_counted_at
   let script = format!("exec 3>{}; printf 'running the suite\\n' >&3; sleep 1000", log.display());
   let program = with_tasks(dir.path(), &[("bbrowser", &script)]);
   let began = agency_server::now_ms();
-  let calls = [rested("bbrowser", "bmo-testbed bun test tests/browser/todo.test.ts", began)];
+  let calls = [rested("bbrowser", "bmo-testbed bun test tests/browser/todo.test.ts", Some(began))];
   let mut resting = resting(i64::MAX / 4, i64::MAX / 4);
   let mut now = began;
 
@@ -2428,7 +2444,7 @@ async fn a_check_sent_to_the_background_and_failing_each_time_marks_the_job() {
     let sent = began + round * 3 * MINUTE;
     let id = format!("send{round}");
     let task = format!("bround{round}");
-    let calls = [rested(&task, command, sent)];
+    let calls = [rested(&task, command, Some(sent))];
     let mut records = vec![used(&id, command, sent)];
 
     watch.look("job-44", &records, 0, program.pid, sent + 100, &mut NoQuestion).await;

@@ -111,6 +111,27 @@ fn uncounted_and_unread_time_stays_out_and_the_longest_runs_are_kept() {
 }
 
 #[test]
+fn a_run_with_no_real_start_is_neither_kept_nor_told() {
+  let ran = |command: &str, since: i64, seen: i64| json!({ "command": command, "since": since, "seen": seen, "running": false });
+  let mut account: Account = serde_json::from_value(json!({
+    "model_ms": 0,
+    "checks_ms": 0,
+    "queue_ms": 0,
+    "other_ms": 0,
+    "read_at": T0,
+    "told_minutes": 0,
+    "runs": [ran("kept from the epoch", 0, T0), ran("cargo test", T0, T0 + 240_000)],
+  }))
+  .unwrap();
+
+  account.count(T0 + STEP, T0, None, &[("handed from the epoch".to_owned(), 0)].into());
+
+  let notice = account.notice(7, 9, "2");
+
+  assert!(notice.contains("longest runs: cargo test (4m); running now: none"), "{notice}");
+}
+
+#[test]
 fn a_checkout_waits_in_line_only_where_all_it_has_there_waits() {
   let checkouts = [PathBuf::from("/w/pipeline")];
   let entry = |checkout: &str, held: Value| json!({ "checkout": checkout, "heldAt": held });

@@ -118,6 +118,9 @@ impl Account {
       }
     }
 
+    // A run with no real start, kept or handed over, would count its length from the epoch.
+    self.runs.retain(|ran| ran.since > 0);
+
     // Every running command is kept, and of the ended ones the longest.
     self.runs.sort_by_key(|ran| (!ran.running, Reverse(ran.took())));
 
