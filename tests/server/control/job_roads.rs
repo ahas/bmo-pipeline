@@ -2994,14 +2994,22 @@ impl Carrier for Resting<'_> {
   }
 }
 
-// A road that names no login is left whole by a limit naming one, so the job waits once every login rests rather
-// than going out again at once.
+// A road that names no login stays open past a limit naming one: the job goes out on the next login, and waits once
+// every login rests rather than going out again at once.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_job_on_a_road_naming_no_login_waits_where_every_login_its_limits_name_rests() {
+async fn a_job_on_a_road_naming_no_login_goes_on_the_next_and_waits_where_every_login_its_limits_name_rests() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   crate::support::grounds::standalone(&home.path().join("data"));
   let ground = two_logins(&scratch, home.path()).await;
+  // The agent's one road names no login and no other road stands in, so a job with no login open waits.
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET "provider" = 'claude-code', "model" = $1, "fallbacks" = '[]'
+         WHERE "name" = (SELECT "item_agent" FROM "jobs" WHERE "id" = 7)"#,
+      vec![ITEM_MODEL.into()],
+    )
+    .await;
   let met = |login: &str| SendEnd {
     failure: Some(Failure::Limit {
       resets_at: None,
@@ -3038,7 +3046,13 @@ async fn a_job_on_a_road_naming_no_login_waits_where_every_login_its_limits_name
   .expect("the job waits for a login rather than ending or going out again at once");
 
   assert_eq!(carried.unwrap().expect("an end").1, None);
-  assert_eq!(carrier.ends.sends.len(), 3);
+  let sends = &carrier.ends.sends;
+
+  assert!(sends.iter().all(|(_, entry, _)| entry.account.is_none()), "the road names no login");
+
+  let logins: Vec<Option<&str>> = sends.iter().map(|(road, _, _)| road.account.as_deref()).collect();
+
+  assert_eq!(logins, [Some("default"), Some("second"), Some("second")]);
 }
 
 fn blocked() -> SendEnd {
