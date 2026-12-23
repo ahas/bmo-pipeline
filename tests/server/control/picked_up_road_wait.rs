@@ -3,6 +3,7 @@
 //! restarts, leaves the job running with its next send's words and the road blocked, while a refusal of the
 //! request itself still ends the job failed. A road through the gateway is closed while the gateway cannot
 //! serve it (docs/provider-order.md, 「A road that fails」).
+//! A limit that names the login it met keeps the job running with no road blocked.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,7 +17,7 @@ use agency_server::queue::routes::JOB_WORK_KEY;
 use agency_server::road;
 use agency_server::road::Road;
 use agency_server::road::continued;
-use agent_session::SendEnd;
+use agent_session::{Failure, SendEnd};
 use axum::http::StatusCode;
 use axum::routing::get;
 use harness_providers::Machine;
@@ -197,6 +198,38 @@ async fn a_picked_up_send_whose_request_was_refused_still_ends_failed() {
 
   assert_ne!(state, "running");
   assert_eq!(outcome.as_deref(), Some("failed"));
+}
+
+#[tokio::test]
+async fn a_picked_up_send_at_a_limit_that_names_its_login_keeps_its_job_running() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = ground_on(&scratch, home.path(), &closed_port().await);
+  let end = SendEnd {
+    failure: Some(Failure::Limit {
+      resets_at: None,
+      account: Some("tester".to_owned()),
+      silenced: false,
+      model: None,
+    }),
+    ..SendEnd::failed("job-41", "You've hit your session limit", None)
+  };
+
+  running_job(&scratch).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "roads" = '[{"provider":"claude-code","model":"opus","account":"tester"}]'
+         WHERE "id" = 41"#,
+      vec![],
+    )
+    .await;
+  job_send_ended(&ground, 41, end).await;
+
+  let (state, outcome, words, closed) = read_job(&scratch).await;
+
+  assert_eq!((state.as_str(), outcome), ("running", None), "the job goes on rather than ending");
+  assert!(closed, "the send's run is closed in the ledger");
+  assert!(words.expect("the next send's words").ends_with(CARRIED));
 }
 
 #[tokio::test]

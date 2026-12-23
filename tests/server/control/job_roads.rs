@@ -2888,6 +2888,89 @@ impl Carrier for Tiring<'_> {
   }
 }
 
+// A send that would walk both logins of its role's order ends on a limit naming the first, as one picked up does:
+// the job goes on to the second, which the send never tried, and where that one meets its limit too it waits for a
+// login to reopen rather than ending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_passes_only_the_login_its_limit_names_and_waits_where_every_login_rests() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let ground = two_logins(&scratch, home.path()).await;
+
+  crate::support::rows::seats(
+    scratch.db(),
+    "worker",
+    &[("claude-code", ITEM_MODEL), ("claude-code", ITEM_MODEL), ("claude-code", ITEM_MODEL)],
+  )
+  .await;
+  for (seat, login) in [("worker-02", "default"), ("worker-03", "second")] {
+    scratch
+      .run(
+        r#"UPDATE "role_agents" SET "account" = $1 WHERE "name" = $2"#,
+        vec![login.into(), seat.into()],
+      )
+      .await;
+  }
+  // The job's seat holds no road, so the job walks its role's order, and no account pays for it: a refusal of a
+  // person's own supply takes another path, which leaves no road.
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET "provider" = NULL, "model" = NULL WHERE "name" = 'worker-01'"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "item_agent" = 'worker-01', "item_provider" = NULL, "item_model" = NULL WHERE "id" = 7"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(r#"UPDATE "repositories" SET "pinned_provider" = NULL, "pinned_model" = NULL"#, vec![])
+    .await;
+  let met = |login: &str| SendEnd {
+    failure: Some(Failure::Limit {
+      resets_at: None,
+      account: Some(login.to_owned()),
+      silenced: false,
+      model: None,
+    }),
+    ..SendEnd::failed("job-7", "You've hit your session limit · resets 6am", None)
+  };
+  let mut carrier = Tiring {
+    scratch: &scratch,
+    ends: Ends {
+      ends: VecDeque::from([met("default"), met("second"), SendEnd::answered("job-7", "Done.")]),
+      sends: vec![],
+    },
+  };
+  let reopen = async {
+    while job_column(&scratch, "held_for").await.is_none() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    scratch.run(r#"DELETE FROM "settings" WHERE "key" = 'rest_until:second'"#, vec![]).await;
+    ground.events.publish(agency_server::rest::DeploymentResting::of(
+      agency_server::rest::RestKind::Limit,
+      "second",
+      0,
+    ));
+  };
+  let carried_job = job();
+  let (carried, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::join!(carry_job(&ground, &carried_job, &mut carrier), reopen)
+  })
+  .await
+  .expect("the job waits for a login rather than ending");
+
+  assert_eq!(carried.unwrap().expect("an end").1, None);
+
+  let logins: Vec<_> = carrier.ends.sends.iter().map(|(road, ..)| road.account.as_deref()).collect();
+
+  assert_eq!(logins, [Some("default"), Some("second"), Some("second")]);
+}
+
 fn blocked() -> SendEnd {
   SendEnd {
     failure: Some(Failure::Person),

@@ -117,19 +117,31 @@ async fn owed_or_prompt(db: &sea_orm::DatabaseConnection, id: i64) -> Option<Str
 // refused or a server error, as while agency's gateway restarts — ends no job, as the live carrying's send does
 // not (docs/sessions.md, 「A restart hands the session over」): the road is left with its block, the send's run
 // closed in the ledger, and the job kept running with the words of its next send, the road's stop ahead of the
-// words the send carried, to go on in the session the pickup kept once the road answers again. It goes on
+// words the send carried, to go on in the session the pickup kept once the road answers again. A limit that
+// names the login it met waits on no block: agency rests that login, and the carrying passes it for another or
+// waits for it to reopen. It goes on
 // through the session contract where one stands, and otherwise through the launches that follow the pickup at
-// the server's start. A job asked to stop, whose road is not known or whose road no failure blocks ends as its
-// send did. Answers whether the job waits.
+// the server's start. A job asked to stop, whose road is not known or whose road no failure blocks, a limit
+// naming no login among them, ends as its send did. Answers whether the job waits.
 async fn waits_for_road(ground: &Ground, id: i64, ledger: i64, end: &agent_session::SendEnd) -> bool {
   let Some(stopped) = road::stopped_answering(end, JOB_WORK_KEY) else {
     return false;
   };
 
-  if !matches!(
-    road::BlockKind::of_words(&stopped),
-    Some(road::BlockKind::Outage | road::BlockKind::RetryAfter { .. })
-  ) {
+  let met_on_a_login = matches!(
+    end.failure,
+    Some(agent_session::Failure::Limit {
+      account: Some(_),
+      ..
+    })
+  );
+
+  if !met_on_a_login
+    && !matches!(
+      road::BlockKind::of_words(&stopped),
+      Some(road::BlockKind::Outage | road::BlockKind::RetryAfter { .. })
+    )
+  {
     return false;
   }
 
@@ -145,10 +157,10 @@ async fn waits_for_road(ground: &Ground, id: i64, ledger: i64, end: &agent_sessi
   };
 
   // The road's block is what holds the job until the road answers; a road no failure blocks, one on a provider
-  // that holds logins, has nothing to wait on.
+  // that holds logins, has nothing to wait on beyond the login a limit rests.
   road::leave(ground, &taken, &stopped).await;
 
-  if road::block_until(ground, &taken).await.is_none() {
+  if !met_on_a_login && road::block_until(ground, &taken).await.is_none() {
     return false;
   }
 
