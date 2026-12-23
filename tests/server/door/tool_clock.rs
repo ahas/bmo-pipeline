@@ -160,19 +160,6 @@ async fn gone(pid: i32) -> bool {
 // hands it to `cat`, which then waits on a read that never comes.
 const BLOCKED: &str = "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; cat <&3";
 
-// The job's own question still waiting, counting how often it is read.
-struct QuestionWaits {
-  read: usize,
-}
-
-impl QuestionWait for QuestionWaits {
-  async fn waits_on_question(&mut self, _call: &str) -> bool {
-    self.read += 1;
-
-    true
-  }
-}
-
 // The processes of the program's own tree whose command line is `line`. The tree is the program's process group:
 // another run of the suite on the machine starts processes of the same command lines, which are not this test's.
 fn running(program: &Program, line: &str) -> Vec<i32> {

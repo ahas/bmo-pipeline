@@ -4,6 +4,87 @@
 
 use super::*;
 
+// What the resident program left where the API's firewall refused its request, as the jobs it ended wrote it.
+const CLOUDFLARE: &str = "Please run /login · API Error: 403 Attention Required! | Cloudflare";
+
+// A job's send on Claude Code carried by the account walk itself: each login the send goes out on kept with
+// the prompt it went out with, the logins named answering with the firewall's refusal and any other with the
+// work done, and every login passed over told and kept as a job's send tells and keeps it.
+struct Walked<'g> {
+  ground: &'g Ground,
+  refusing: Vec<&'static str>,
+  went_out: Vec<(String, String)>,
+  prompt: String,
+  log: RunLog,
+}
+
+impl Renewing for Walked<'_> {}
+
+impl Attempt<String> for Walked<'_> {
+  async fn attempt(&mut self, account: Option<Account>) -> Result<String, ClaudeFailure> {
+    let id = account.expect("a login").id;
+
+    self.went_out.push((id.clone(), self.prompt.clone()));
+
+    if self.refusing.contains(&id.as_str()) {
+      return Err(of_unanswered(CLOUDFLARE, "coder"));
+    }
+
+    Ok("Done.".to_owned())
+  }
+
+  async fn passed_over(&mut self, passed: &PassedOver<'_>) {
+    let mut moves = JobMoves::of(self.ground, &mut self.log, Some(7), ITEM_MODEL);
+
+    if let Some(prompt) = moves.passed_over(passed, &self.prompt.clone()).await {
+      self.prompt = prompt;
+    }
+  }
+}
+
+// The job's sends, each carried account by account by the walk, its end the send's end as a job's send ends.
+struct Walks<'g> {
+  ground: &'g Ground,
+  refusing: Vec<&'static str>,
+  sends: Vec<Vec<(String, String)>>,
+}
+
+impl Carrier for Walks<'_> {
+  async fn carry(&mut self, taken: &Road, _entry: &Entry, prompt: &str) -> Result<SendEnd, String> {
+    let mut walked = Walked {
+      ground: self.ground,
+      refusing: self.refusing.clone(),
+      went_out: vec![],
+      prompt: prompt.to_owned(),
+      log: RunLog::new(Target {
+        agent: "helper".to_owned(),
+        kind: agency_server::run_log::AgentKind::Unnamed,
+        run: "job-7".to_owned(),
+        chat_id: None,
+        job_id: Some(7),
+      }),
+    };
+    let end = match on_accounts(
+      &Walking {
+        accounts: Default::default(),
+        ground: self.ground,
+        model: &taken.model,
+      },
+      "coder",
+      Some(crate::support::grounds::SEED_OWNER),
+      &mut walked,
+    )
+    .await
+    {
+      Ok(answer) => SendEnd::answered("job-7", answer),
+      Err(failure) => ended("job-7", Err(failure), Beside::default()),
+    };
+
+    self.sends.push(walked.went_out);
+    Ok(end)
+  }
+}
+
 // A job whose first Claude account answers with the firewall's 403 goes out again, in the same send, on the
 // next account: the refusing account rests alone, the job's log names it and its words, its roads keep the
 // account it moved to with that refusal as the reason, its prompt there says it continues the work, and its

@@ -4,6 +4,19 @@
 
 use super::*;
 
+// The job's own question still waiting, counting how often it is read.
+struct QuestionWaits {
+  read: usize,
+}
+
+impl QuestionWait for QuestionWaits {
+  async fn waits_on_question(&mut self, _call: &str) -> bool {
+    self.read += 1;
+
+    true
+  }
+}
+
 fn answered(id: &str, at: i64, is_error: bool) -> Value {
   json!({
     "type": "user", "timestamp": stamp(at),
