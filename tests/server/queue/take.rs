@@ -3201,6 +3201,171 @@ async fn a_free_seat_asks_for_a_waiting_stage_before_the_top_item() {
   );
 }
 
+// The machine's room holds items alone: with no room a free seat still asks about a waiting stage and about no
+// item, and the stage ask stands through the looks that follow (docs/agent-control.md, 「A launch waits for room」).
+#[tokio::test]
+async fn a_stage_is_asked_about_while_the_machine_holds_launches() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let front = crate::support::grounds::front_on(db, house.path());
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1" }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+  agency_jobs::queue::stage_waits::write(db, &a_stage_wait(71, 41, "implementation"))
+    .await
+    .unwrap();
+
+  let mut roomless = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  roomless.machine_held = vec!["available memory 1.5GB < 4GB".to_owned()];
+
+  for _ in 0..2 {
+    take::pass(db, &vars, &front, &roomless, now_ms()).await.expect("the take looked");
+
+    let asked = peers.bodies("POST /questions");
+
+    assert_eq!(asked.len(), 1, "one question, about the stage alone");
+    assert_eq!(asked[0]["itemId"], 41);
+    assert_eq!(ask_state(db, 41).await, "open");
+  }
+}
+
+// What a kept answer for item #46 needs to be launched once nothing holds it: its seat, its repository and itself.
+async fn stand_launchable(peers: &Peers, scratch: &Scratch) {
+  seat_row(scratch, "coder-a", true).await;
+  repository(scratch.db(), "w1", "/checkouts/w1", &[("owner_account", ACCOUNT.into())]).await;
+  supports(scratch.db(), "w1", 1).await;
+  peers.set(
+    46,
+    json!({ "id": 46, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1" }),
+  );
+  stand_kept(scratch, 46, "coder-a", 906, 0).await;
+}
+
+// A seat keeping an answer asks about no second item and still asks about a stage; while that stage ask stands the
+// kept answer launches nothing, and a job the seat takes withdraws it.
+#[tokio::test]
+async fn a_seat_keeping_an_answer_asks_about_stages_alone() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let front = crate::support::grounds::front_seeded(db, house.path()).await;
+
+  stand_launchable(&peers, &scratch).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w2" }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+
+  let mut other = item(30, GLOBAL_PLACE);
+  other.assignee = Some("w2".to_owned());
+
+  let mut read = standing(vec![item(46, GLOBAL_PLACE), other], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  // The checkout the kept answer needs is at work, and the other item's stands free.
+  read.free = vec!["w2".to_owned()];
+  read.known = vec!["w1".to_owned(), "w2".to_owned()];
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked");
+  assert_eq!(peers.bodies("POST /questions").len(), 0, "no second item is asked about");
+
+  agency_jobs::queue::stage_waits::write(db, &a_stage_wait(71, 41, "implementation"))
+    .await
+    .unwrap();
+  read.machine_held = vec!["available memory 1.5GB < 4GB".to_owned()];
+  take::pass(db, &vars, &front, &read, now_ms())
+    .await
+    .expect("the take looked with no room");
+
+  let asked = peers.bodies("POST /questions");
+
+  assert_eq!(asked.len(), 1, "the stage is asked about");
+  assert_eq!(asked[0]["itemId"], 41);
+  assert_eq!(ask_state(db, 46).await, take::PENDING);
+
+  read.machine_held = vec![];
+  read.free = vec!["w1".to_owned()];
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked with room");
+  assert_eq!(peers.bodies("POST /leases").len(), 0, "nothing is launched beside the open stage ask");
+  assert_eq!(ask_state(db, 46).await, take::PENDING);
+
+  read.carrying = ["coder-a".to_owned()].into();
+  take::pass(db, &vars, &front, &read, now_ms())
+    .await
+    .expect("the take looked at a busy seat");
+  assert_eq!(ask_state(db, 46).await, "none", "the seat's other job withdraws the kept answer");
+}
+
+// A stage `start` read in the same look as the room returns wins the seat: the kept answer launches nothing and is
+// withdrawn on the next look, the seat being promised to the stage.
+#[tokio::test]
+async fn a_kept_answer_gives_way_to_a_stage_the_seat_is_given() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let ground = crate::support::grounds::ground_with(db.clone(), house.path(), &vars);
+  let front =
+    Arc::new(agency_server::control::Front::new("test-front".to_owned(), Arc::new(ground)).unwrap());
+
+  stand_launchable(&peers, &scratch).await;
+  stage_job(&scratch, 72, 42, json!({})).await;
+  peers.set(42, json!({ "id": 42, "state": "leased", "title": "stage job", "labels": {} }));
+
+  let mut wait = a_stage_wait(72, 42, "implementation");
+
+  wait.question = Some(7);
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+  stand_an_ask(&scratch, 42, "coder-a", 7).await;
+  peers.answer(7, START, None);
+
+  let read = standing(vec![item(46, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked");
+  assert_eq!(take::by_question(db, 7).await.unwrap().unwrap().state, "seated");
+  assert_eq!(ask_state(db, 46).await, take::PENDING);
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked again");
+  assert_eq!(ask_state(db, 46).await, "none", "the promised seat keeps no answer");
+  assert_eq!(peers.bodies("POST /leases").len(), 0, "the item was never launched");
+}
+
+// The look that carries a kept answer out asks its seat about no stage, whatever the seat read as when it began.
+#[tokio::test]
+async fn a_seat_whose_kept_answer_goes_out_asks_no_stage_in_that_look() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let front = crate::support::grounds::front_seeded(db, house.path()).await;
+
+  stand_launchable(&peers, &scratch).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+  agency_jobs::queue::stage_waits::write(db, &a_stage_wait(71, 41, "implementation"))
+    .await
+    .unwrap();
+
+  let read = standing(vec![item(46, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked");
+
+  assert_eq!(peers.bodies("POST /leases").len(), 1, "the kept answer goes out");
+  assert_eq!(peers.bodies("POST /questions").len(), 0, "the seat asks about nothing more");
+}
+
 // A stage waiting for a seat is asked about even when no open item names the seat's account: the wait's own
 // account is what its seat takes, so the take need not find it through an open item's account.
 #[tokio::test]

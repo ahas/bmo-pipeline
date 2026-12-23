@@ -8,21 +8,18 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Whether a seat may ask for work of its own: the machine has room for a launch, and the seat is switched on,
-/// free here, able to be used now, of a place, not at rest, and not held back by its engine serving all of its
-/// runs at once (docs/role-agents.md, 「A seat at rest」, docs/agent-control.md, 「A seat whose engine is full
-/// asks for nothing」 and 「A launch waits for room」).
+/// Whether a seat may ask about an item: the machine has room for a launch, the seat may ask at all, and the
+/// account whose open item it would be offered for has it (docs/agent-control.md, 「A launch waits for room」).
 pub fn may_ask(standing: &Standing, agent: &RoleAgent) -> bool {
-  seat_ready(standing, agent) && standing.offers(agent)
+  standing.machine_held.is_empty() && seat_ready(standing, agent) && standing.offers(agent)
 }
 
-/// Whether the seat may ask for anything at all, apart from the account whose open item it would be offered for:
-/// the machine has room for a launch, and the seat is switched on, on a road naming a provider and a model,
-/// carrying no run, usable now, of a place, not at rest, not held back by its engine serving all of its runs at
-/// once, and not held off (docs/agent-control.md, 「A seat asks where all of these hold」).
+/// Whether the seat may ask for anything at all, a stage of a running job included: it is switched on, on a road
+/// naming a provider and a model, carrying no run, usable now, of a place, not at rest, not held back by its engine
+/// serving all of its runs at once, and not held off. The machine's room holds no stage
+/// (docs/agent-control.md, 「A seat asks where all of these hold」).
 pub(super) fn seat_ready(standing: &Standing, agent: &RoleAgent) -> bool {
-  standing.machine_held.is_empty()
-    && agent.enabled
+  agent.enabled
     && agent.provider.is_some()
     && agent.model.is_some()
     && !standing.carrying.contains(&agent.name)

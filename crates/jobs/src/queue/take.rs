@@ -23,10 +23,12 @@
 //! receiver. A deployment naming no supervisors' token cannot ask at all, so the whole look says so with what to
 //! set rather than putting its ask where the service will refuse it.
 //!
-//! A machine with no room for a launch stops the take as it stops a launch: while the room is held no seat asks,
-//! and an answer `start` already given for the machine's room or a checkout still at work is kept, its lease and
-//! its checkout let go, and carried out by itself once the block has passed — the supervisor is not asked twice.
-//! Any other answer that cannot be carried out is refused, said once, and asked about again later.
+//! A machine with no room for a launch holds new items alone: while the room is held no seat asks about an item,
+//! and a stage of a running job is still asked about. An answer `start` already given for the machine's room or a
+//! checkout still at work is kept, its lease and its checkout let go, and carried out by itself once the block has
+//! passed — the supervisor is not asked twice. A seat keeping such an answer still asks about stages, and the
+//! answer gives way to a stage the seat takes. Any other answer that cannot be carried out is refused, said once,
+//! and asked about again later.
 //!
 //! What may run alongside what is never settled here: the seat asks, the supervisor answers, and the judgement is
 //! in the answer.
@@ -130,6 +132,8 @@ struct Looking<'a> {
   service: &'a JobService,
   asker: &'a JobService,
   standing: &'a Standing,
+  // The seats live jobs were promised as this look began.
+  promised: &'a BTreeSet<String>,
   now: i64,
 }
 
@@ -241,6 +245,7 @@ async fn item_ask_tended(
     vars,
     service,
     standing,
+    promised,
     now,
     ..
   } = looking;
@@ -248,10 +253,13 @@ async fn item_ask_tended(
   let moved = item.is_none_or(|item| item.queue != ask.place);
   let gone = seat.is_none_or(|seat| item.is_some_and(|item| !serves(seat, item)));
   // A kept answer holds only while the item stands as it did when the answer was given and the seat still
-  // waits to carry it: an item changed or put on hold, or a seat resting or switched off, is asked about again.
+  // waits to carry it: an item changed or put on hold, or a seat resting, switched off, or given another job, is
+  // asked about again.
   let lapsed = ask.state == PENDING
     && (item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default())
-      || seat.is_some_and(|seat| seat.rest || !seat.enabled));
+      || seat.is_some_and(|seat| seat.rest || !seat.enabled)
+      || standing.carrying.contains(&ask.agent)
+      || promised.contains(&ask.agent));
 
   // A seat whose peak hours began takes nothing, so what it asked and what was answered is taken back.
   let peaking = standing.peak.contains_key(&ask.agent);
@@ -292,8 +300,8 @@ async fn item_ask_tended(
   let said = if peaking {
     "the seat rests for its provider's peak hours"
   } else if ask.state == PENDING {
-    "the item changed, was taken or was put on hold, or the seat rests, is gone or has moved, so its kept \
-     answer is asked about again"
+    "the item changed, was taken or was put on hold, or the seat rests, is gone, has moved or has another job, \
+     so its kept answer is asked about again"
   } else {
     "the item was taken, changed state or was put on hold, or the seat serves its place no longer"
   };
@@ -312,13 +320,15 @@ async fn item_ask_tended(
   }
 }
 
-// What one free seat asks in a look: the stage waiting for a seat first, else the top item of its place.
+// What one free seat asks in a look: the stage waiting for a seat first, else the top item of its place. A seat
+// keeping an answer asks about no second item.
 async fn seat_asks(
   looking: &Looking<'_>,
   agent: &RoleAgent,
   waits: &mut [StageWait],
   open_questions: &mut BTreeSet<i64>,
   held: &mut BTreeMap<i64, Ask>,
+  still_kept: &BTreeSet<String>,
   failed: &mut BTreeMap<i64, Failure>,
 ) {
   let &Looking {
@@ -329,6 +339,7 @@ async fn seat_asks(
     asker,
     standing,
     now,
+    ..
   } = looking;
 
   // A stage waiting for its supervisor to give it a seat is asked about before the top item of the seat's
@@ -367,7 +378,7 @@ async fn seat_asks(
 
   // An item is asked about only by a seat the item's account offers: open items are what build that
   // account set, so no open item means no item ask of its own.
-  if !may_ask(standing, agent) {
+  if still_kept.contains(&agent.name) || !may_ask(standing, agent) {
     return;
   }
 
@@ -417,8 +428,8 @@ async fn seat_asks(
 
 /// The whole of one look at the take: every ask whose item or seat moved is taken back, every open one still
 /// standing is kept told, every `start` answer kept for the machine's room or a free checkout is carried out once
-/// its block has passed, every wait whose named thing has come is taken off its item, and every seat that may ask
-/// is given the top item of its place.
+/// its block has passed and its seat has no stage ask open, every wait whose named thing has come is taken off its
+/// item, and every seat that may ask is given a waiting stage or the top item of its place.
 pub async fn pass(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -456,11 +467,15 @@ pub async fn pass(
   }
 
   let asks = standing_asks(db).await.map_err(|why| why.detail)?;
+  // Read after the asks, so a stage answered just before this look shows as a promise.
+  let promised = crate::control::work::promised_seats(front.ground()).await?;
   let mut held = holding(db, now).await.map_err(|why| why.detail)?;
   let items: BTreeMap<i64, &Open> = standing.open.iter().map(|item| (item.id, item)).collect();
   let seats: BTreeMap<&str, &RoleAgent> =
     standing.agents.iter().map(|agent| (agent.name.as_str(), agent)).collect();
   let asking: BTreeSet<&str> = asks.iter().map(|ask| ask.agent.as_str()).collect();
+  let opened: BTreeSet<&str> =
+    asks.iter().filter(|ask| ask.state == "open").map(|ask| ask.agent.as_str()).collect();
   let mut kept: Vec<Ask> = Vec::new();
 
   let mut failed: BTreeMap<i64, Failure> = BTreeMap::new();
@@ -472,6 +487,7 @@ pub async fn pass(
     service: &service,
     asker: &asker,
     standing,
+    promised: &promised,
     now,
   };
 
@@ -495,7 +511,9 @@ pub async fn pass(
     }
   }
 
-  for ask in &kept {
+  // A seat whose stage ask stood open as the look began launches nothing on its kept answer: a `start` for the
+  // stage may have been read above.
+  for ask in kept.iter().filter(|ask| !opened.contains(ask.agent.as_str())) {
     if let Err(why) = carried_out(db, vars, front, &service, ask, standing, now).await {
       eprintln!("queue: the answer kept for item #{} did not go out: {why}", ask.item);
       failed.insert(ask.item, Failure::of(Step::Kept, format!("its kept answer would not go out: {why}")));
@@ -517,22 +535,25 @@ pub async fn pass(
 
   failed.extend(stages_over(db, front, &service, &mut waits, now).await);
 
-  let mut open_questions: BTreeSet<i64> = standing_asks(db)
-    .await
-    .map_err(|why| why.detail)?
-    .into_iter()
-    .filter(|ask| ask.state == "open" || ask.state == PENDING)
-    .map(|ask| ask.question)
-    .collect();
-  let promised = crate::control::work::promised_seats(front.ground()).await?;
+  let stood = standing_asks(db).await.map_err(|why| why.detail)?;
+  let mut open_questions: BTreeSet<i64> = stood.iter().map(|ask| ask.question).collect();
+  let still_kept: BTreeSet<String> =
+    stood.into_iter().filter(|ask| ask.state == PENDING).map(|ask| ask.agent).collect();
 
   if Receiver::of(vars).is_some() {
     for agent in standing.agents.iter().filter(|agent| seat_ready(standing, agent)) {
-      if asking.contains(agent.name.as_str()) || promised.contains(&agent.name) {
+      // A seat with an ask standing as the look began asks again only where that ask is its kept answer still.
+      let name = agent.name.as_str();
+
+      if promised.contains(name)
+        || opened.contains(name)
+        || (asking.contains(name) && !still_kept.contains(name))
+      {
         continue;
       }
 
-      seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &mut failed).await;
+      seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &still_kept, &mut failed)
+        .await;
     }
   }
 

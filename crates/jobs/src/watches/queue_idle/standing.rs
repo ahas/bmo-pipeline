@@ -132,8 +132,8 @@ pub struct Standing {
   /// (docs/agent-control.md, 「A take that cannot work an item says so」).
   pub stalled: Option<String>,
   /// Why a launch stands held for the machine's room, each reason with its figure; empty where the machine has
-  /// room. While it is not, no seat asks for an item and no kept answer is carried out
-  /// (docs/agent-control.md, 「A launch waits for room」).
+  /// room. While it is not, no seat asks for an item and no kept answer is carried out; a stage of a running job
+  /// is still asked about (docs/agent-control.md, 「A launch waits for room」).
   pub machine_held: Vec<String>,
   /// The agents holding a job of their own that rests — its program resting on its own
   /// background work, or its send waiting on shell commands alone — by the agent's name. Such a seat is free for
