@@ -321,6 +321,7 @@ async fn holding_a_session() -> (String, UnboundedReceiver<String>) {
           holder: None,
           prefix_change_reason: None,
           options: json!({}),
+          resumed: None,
           fold_ratio: None,
           context: None,
           folds_itself: false,

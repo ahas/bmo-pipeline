@@ -370,6 +370,8 @@ fn member_session(member: bmo_agency_client::Session) -> Session {
   let (provider, model, cwd) = (member.provider, member.model, member.place.unwrap_or_default());
   let scope = match member.scope {
     SessionScope::Room => Scope::Room(member.room_id.unwrap_or_default().to_string()),
+    SessionScope::OwnRoom => Scope::OwnRoom(member.room_id.unwrap_or_default().to_string()),
+    SessionScope::LiveTalk => Scope::LiveTalk(member.room_id.unwrap_or_default().to_string()),
     SessionScope::Agent => Scope::Agent,
     SessionScope::Role => Scope::Apart(Apart {
       provider,
