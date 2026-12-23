@@ -801,6 +801,9 @@ async fn a_gone_named_session_on_a_claude_code_road_opens_the_fresh_one_on_the_w
   assert_eq!(composed.prompt, carried, "the fresh session opens on what the old one held");
 }
 
+// Whether the job said its work done, its send's answers, and the report it is to keep.
+type Case = (bool, &'static [(&'static str, Opened, i64)], &'static str);
+
 // A job's report is what it said done on: an answer after it, to words handed in or to a background notice, does not
 // push it out, and a wait ahead of it is no part of it (docs/job-review.md, 「The words」).
 #[tokio::test(flavor = "multi_thread")]
@@ -811,7 +814,7 @@ async fn an_answer_after_a_job_s_report_does_not_push_the_report_out() {
   let (_peers, vars) = crate::support::peers::stand().await;
   let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
   // Each answer with what opened its send and when it ended, in milliseconds from the word that the work is done.
-  let cases: [(bool, &[(&str, Opened, i64)], &str); 2] = [
+  let cases: [Case; 2] = [
     (
       true,
       &[
