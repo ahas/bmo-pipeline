@@ -631,7 +631,9 @@ async fn a_loan_the_machine_has_no_room_for_waits_as_room() {
   let (_peers, vars) = crate::support::peers::stand().await;
   let mut ground = seeded_with(scratch.db(), home.path(), &vars).await;
   let short = Arc::new(AtomicBool::new(true));
-  ground.peers.node = Arc::new(Machine { short: short.clone() });
+  ground.peers.node = Arc::new(Machine {
+    short: short.clone(),
+  });
   let ground = Arc::new(ground);
   let ui = home.path().join("ui");
 

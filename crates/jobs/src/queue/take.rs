@@ -326,7 +326,7 @@ async fn item_ask_tended(
 }
 
 // What one free seat asks in a look: the stage waiting for a seat first, else the top item of its place. A seat
-// keeping an answer asks about no second item.
+// keeping an answer asks about no second item. The stage whose ask could not be put is answered, by job and key.
 async fn seat_asks(
   looking: &Looking<'_>,
   agent: &RoleAgent,
@@ -335,8 +335,7 @@ async fn seat_asks(
   held: &mut BTreeMap<i64, Ask>,
   still_kept: &BTreeSet<String>,
   failed: &mut BTreeMap<i64, Failure>,
-  unasked: &mut BTreeSet<(i64, String)>,
-) {
+) -> Option<(i64, String)> {
   let &Looking {
     db,
     vars,
@@ -376,20 +375,21 @@ async fn seat_asks(
           agent.name, wait.key, wait.item
         );
         failed.insert(wait.item, Failure::of(Step::Ask, format!("its stage ask would not be put: {why}")));
-        unasked.insert((wait.job, wait.key.clone()));
+
+        return Some((wait.job, wait.key));
       }
     }
 
-    return;
+    return None;
   }
 
   // An item is asked about only by a seat the item's account offers: open items are what build that
   // account set, so no open item means no item ask of its own.
   if still_kept.contains(&agent.name) || !may_ask(standing, agent) {
-    return;
+    return None;
   }
 
-  let Some(was) = top_item(standing, agent, &standing.open, held) else { return };
+  let Some(was) = top_item(standing, agent, &standing.open, held) else { return None };
 
   // The item is read again at the moment its ask is put. An answer carried out since this look read the
   // queue — by the event of its reply, or by this look's own reading of it — lands on the item in between, and
@@ -411,7 +411,7 @@ async fn seat_asks(
       was_id = was.id
     );
 
-    return;
+    return None;
   };
 
   match asked(db, vars, front, service, asker, agent, &item, now).await {
@@ -431,6 +431,8 @@ async fn seat_asks(
       failed.insert(item.id, Failure::of(Step::Ask, format!("its ask would not be put: {why}")));
     }
   }
+
+  None
 }
 
 /// The whole of one look at the take: every ask whose item or seat moved is taken back, every open one still
@@ -562,17 +564,10 @@ pub async fn pass(
         continue;
       }
 
-      seat_asks(
-        &looking,
-        agent,
-        &mut waits,
-        &mut open_questions,
-        &mut held,
-        &still_kept,
-        &mut failed,
-        &mut unasked,
-      )
-      .await;
+      let missed =
+        seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &still_kept, &mut failed).await;
+
+      unasked.extend(missed);
     }
   }
 
