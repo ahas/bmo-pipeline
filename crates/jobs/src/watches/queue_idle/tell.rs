@@ -1,11 +1,11 @@
 use super::readiness::{
-  Why, agent_refusal, idle_agents, role_unknown, shared_reason, unlaunchable, why_waiting,
+  Why, agent_refusal, kept_from_work, not_let_wait, role_unknown, unlaunchable, why_waiting,
   without_candidate,
 };
 use super::standing::{Open, Standing};
 use super::{
   AGENT_TOLD_PREFIX, NO_CANDIDATE_TOLD_PREFIX, PAUSED_TOLD_PREFIX, ROLE_TOLD_PREFIX, ROOM_TOLD_PREFIX,
-  TAKE_FAILED_OWED, UNLAUNCHABLE_TOLD_PREFIX, UNUSED_OWED, UNUSED_SEEN_PREFIX, room_of,
+  TAKE_FAILED_OWED, UNLAUNCHABLE_TOLD_PREFIX, UNUSED_OWED, UNUSED_SEEN_PREFIX, UNUSED_TOLD_PREFIX, room_of,
 };
 use crate::job_notices;
 use agency_server::Refusal;
@@ -65,10 +65,133 @@ async fn orderer(service: Option<&JobService>, item: &Value) -> Result<Orderer, 
   }
 }
 
-/// The free agents that can be used and could take no open item told to the owner's private room once they have
-/// stood so for `unused_seconds`, in one notice kept while any stands so and owed again where the set changes
-/// (docs/agent-control.md, 「An idle agent with nothing to take is told to the owner」); the moment each was first
-/// seen so marked, and let go once it is not.
+// The free agents of one role and model that one item keeps from work.
+struct Kept<'a> {
+  item: i64,
+  role: &'a str,
+  model: &'a str,
+  agents: BTreeSet<&'a str>,
+}
+
+// Each item with each role and model it keeps from work, by the key its rows are kept under.
+fn kept_pairs(standing: &Standing) -> BTreeMap<String, Kept<'_>> {
+  let mut pairs = BTreeMap::new();
+
+  for idle in kept_from_work(standing) {
+    let (role, model) = (idle.agent.role.as_str(), idle.agent.model.as_deref().unwrap_or_default());
+
+    for item in idle.items {
+      pairs
+        .entry(format!("{}:{role}:{model}", item.id))
+        .or_insert_with(|| Kept {
+          item: item.id,
+          role,
+          model,
+          agents: BTreeSet::new(),
+        })
+        .agents
+        .insert(idle.agent.name.as_str());
+    }
+  }
+
+  pairs
+}
+
+// Since when each pair has stood, the moment kept for a new one and let go for one that no longer stands.
+async fn seen_since(
+  db: &DatabaseConnection,
+  pairs: &BTreeMap<String, Kept<'_>>,
+  now: i64,
+) -> Result<BTreeMap<String, i64>, String> {
+  let fault = |why: Refusal| why.detail;
+  let mut seen = BTreeMap::new();
+
+  for pair in settings::named(db, UNUSED_SEEN_PREFIX).await.map_err(fault)? {
+    let key = format!("{UNUSED_SEEN_PREFIX}{pair}");
+
+    if pairs.contains_key(&pair) {
+      seen.insert(pair, setting_number(db, &key).await.map_err(fault)?.unwrap_or(now));
+    } else {
+      settings::forget(db, &key).await.map_err(fault)?;
+    }
+  }
+
+  for pair in pairs.keys() {
+    if !seen.contains_key(pair) {
+      settings::set(db, &format!("{UNUSED_SEEN_PREFIX}{pair}"), &now.to_string())
+        .await
+        .map_err(fault)?;
+      seen.insert(pair.clone(), now);
+    }
+  }
+
+  Ok(seen)
+}
+
+// The pairs already told, each let go once its item no longer waits.
+async fn told_pairs(db: &DatabaseConnection, standing: &Standing) -> Result<BTreeSet<String>, String> {
+  let fault = |why: Refusal| why.detail;
+  let waiting: BTreeSet<i64> = not_let_wait(standing).iter().map(|item| item.id).collect();
+  let mut told = BTreeSet::new();
+
+  for pair in settings::named(db, UNUSED_TOLD_PREFIX).await.map_err(fault)? {
+    let item = pair.split_once(':').and_then(|(item, _)| item.parse::<i64>().ok());
+
+    if item.is_some_and(|item| waiting.contains(&item)) {
+      told.insert(pair);
+    } else {
+      settings::forget(db, &format!("{UNUSED_TOLD_PREFIX}{pair}")).await.map_err(fault)?;
+    }
+  }
+
+  Ok(told)
+}
+
+// What the owner is told of the due pairs, each with how long it has stood, and how many agents they keep: the
+// agents counted by role and model, each item once with its longest time.
+fn kept_order(standing: &Standing, due: &[(&Kept<'_>, i64)]) -> (usize, String) {
+  let mut agents: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+  let mut stood: BTreeMap<i64, i64> = BTreeMap::new();
+
+  for (kept, for_ms) in due {
+    agents.entry((kept.role, kept.model)).or_default().extend(&kept.agents);
+
+    let longest = stood.entry(kept.item).or_default();
+
+    *longest = (*longest).max(*for_ms);
+  }
+
+  let counted: Vec<String> = agents
+    .iter()
+    .map(|((role, model), names)| {
+      fill_marks(
+        &QUEUE_IDLE.agents_unused_agent,
+        &[("count", &names.len().to_string()), ("role", role), ("model", model)],
+      )
+    })
+    .collect();
+  let items: Vec<String> = not_let_wait(standing)
+    .iter()
+    .filter_map(|item| {
+      let minutes = (stood.get(&item.id)? / 60_000).to_string();
+
+      Some(fill_marks(
+        &QUEUE_IDLE.agents_unused_item,
+        &[("item", &item.id.to_string()), ("minutes", &minutes)],
+      ))
+    })
+    .collect();
+  let order = fill_marks(
+    &QUEUE_IDLE.agents_unused_order,
+    &[("agents", &counted.join(", ")), ("items", &items.join(", "))],
+  );
+
+  (agents.values().map(BTreeSet::len).sum(), order)
+}
+
+/// The free agents that waiting items keep from work told to the owner's private room, once for each item, role
+/// and model that has stood so for `unused_seconds`, in one notice kept while a told item still waits
+/// (docs/agent-control.md, 「An idle agent with nothing to take is told to the owner」).
 pub async fn tell_unused(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -80,82 +203,47 @@ pub async fn tell_unused(
   }
 
   let fault = |why: Refusal| why.detail;
-  let idle: BTreeSet<String> = idle_agents(standing).iter().map(|one| one.agent.name.clone()).collect();
-  let unused: Vec<&RoleAgent> = standing
-    .agents
+  let pairs = kept_pairs(standing);
+  let seen = seen_since(db, &pairs, now).await?;
+  let told = told_pairs(db, standing).await?;
+  let due: Vec<(&String, &Kept<'_>, i64)> = pairs
     .iter()
-    .filter(|agent| standing.free_agent(agent) && !idle.contains(&agent.name))
-    .collect();
-  let names: BTreeSet<&str> = unused.iter().map(|agent| agent.name.as_str()).collect();
-  let mut seen: BTreeMap<String, i64> = BTreeMap::new();
+    .filter_map(|(pair, kept)| {
+      let for_ms = now - seen.get(pair)?;
 
-  for name in settings::named(db, UNUSED_SEEN_PREFIX).await.map_err(fault)? {
-    let key = format!("{UNUSED_SEEN_PREFIX}{name}");
-
-    if names.contains(name.as_str()) {
-      seen.insert(name, setting_number(db, &key).await.map_err(fault)?.unwrap_or(now));
-    } else {
-      settings::forget(db, &key).await.map_err(fault)?;
-    }
-  }
-
-  for name in &names {
-    if !seen.contains_key(*name) {
-      settings::set(db, &format!("{UNUSED_SEEN_PREFIX}{name}"), &now.to_string())
-        .await
-        .map_err(fault)?;
-      seen.insert((*name).to_owned(), now);
-    }
-  }
-
-  let due: Vec<(&RoleAgent, i64)> = unused
-    .into_iter()
-    .filter_map(|agent| {
-      let since = *seen.get(&agent.name)?;
-
-      (now - since >= QUEUE_IDLE.unused_seconds.saturating_mul(1000)).then_some((agent, since))
+      (for_ms >= QUEUE_IDLE.unused_seconds.saturating_mul(1000)).then_some((pair, kept, for_ms))
     })
     .collect();
-  let owed = outbox::owed(db, UNUSED_OWED).await?.remove("");
 
-  if due.is_empty() {
-    if let Some(owed) = owed {
+  if due.iter().all(|(pair, ..)| told.contains(*pair)) {
+    if told.is_empty()
+      && let Some(owed) = outbox::owed(db, UNUSED_OWED).await?.remove("")
+    {
       outbox::let_go_as_read(db, vars, UNUSED_OWED, &owed).await?;
     }
 
     return Ok(());
   }
 
-  let mark: Vec<&str> = due.iter().map(|(agent, _)| agent.name.as_str()).collect();
-  let mark = mark.join(",");
-
-  if owed.is_some_and(|owed| owed.mark == mark) {
-    return Ok(());
-  }
-
-  let listed: Vec<String> = due
-    .iter()
-    .map(|(agent, since)| {
-      fill_marks(
-        &QUEUE_IDLE.agents_unused_agent,
-        &[("agent", &agent.name), ("minutes", &((now - since) / 60_000).to_string())],
-      )
-    })
-    .collect();
-  let shared = shared_reason(standing)
-    .map_or_else(String::new, |why| fill_marks(&QUEUE_IDLE.agents_unused_shared, &[("why", &why)]));
-  let order =
-    fill_marks(&QUEUE_IDLE.agents_unused_order, &[("agents", &listed.join(", ")), ("shared", &shared)]);
+  let stood: Vec<(&Kept<'_>, i64)> = due.iter().map(|(_, kept, for_ms)| (*kept, *for_ms)).collect();
+  let (agents, order) = kept_order(standing, &stood);
   let body = agency_server::watches::availability::owner_instruction(
     UNUSED_OWED,
     UNUSED_OWED,
-    format!("{} agents have nothing to take", due.len()),
-    order,
+    format!("{agents} agents are kept from work"),
+    order.clone(),
     None,
   );
 
-  outbox::owe(db, vars, Notice::instruction(body, Keep::Kept).marked(mark.clone())).await?;
-  println!("queue: the agents {mark} have nothing to take, owed to the owner");
+  outbox::owe(db, vars, Notice::instruction(body, Keep::Kept)).await?;
+
+  for (pair, ..) in due {
+    settings::set(db, &format!("{UNUSED_TOLD_PREFIX}{pair}"), &now.to_string())
+      .await
+      .map_err(fault)?;
+  }
+
+  println!("queue: {order}, owed to the owner");
 
   Ok(())
 }

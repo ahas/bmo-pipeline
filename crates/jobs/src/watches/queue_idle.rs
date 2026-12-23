@@ -14,13 +14,13 @@ mod tell;
 
 pub use drafts::{Draft, approval_instruction, draft_of, drafts_due};
 pub use readiness::{
-  Resting, idle_agents, notices_off, reasons, resting_words, serves, shared_reason, unlaunchable,
-  why_waiting, without_candidate,
+  Resting, idle_agents, notices_off, reasons, resting_words, serves, unlaunchable, why_waiting,
+  without_candidate,
 };
 pub use standing::{Open, Standing, for_accounts, held, merged_awaiting_deploy, open_items, open_of};
 pub use tell::{
   agent_told_let_go, no_candidate_told_let_go, tell_agent_refused, tell_no_candidate, tell_role_unknown,
-  tell_take_failures,
+  tell_take_failures, tell_unused,
 };
 
 use agency_server::peers::gate::Gate;
@@ -30,7 +30,7 @@ use sea_orm::DatabaseConnection;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use tell::{tell_room_waits, tell_stuck, tell_unused};
+use tell::{tell_room_waits, tell_stuck};
 
 pub use agency_server::queue::orderer::{parent_of, room_of};
 
@@ -49,10 +49,13 @@ pub const NO_CANDIDATE_TOLD_PREFIX: &str = "queue_no_candidate_told:";
 /// The settings rows, one an item by its number, of when the orderer was told the draft awaits approval.
 pub const DRAFT_TOLD_PREFIX: &str = "queue_draft_told:";
 
-/// The settings rows, one an agent by its name, of when a free agent that can be used was first seen with nothing
-/// to take.
+/// The settings rows, one an item, role and model as `<item>:<role>:<model>`, of when the item was first seen
+/// keeping free agents of that role and model from work.
 pub const UNUSED_SEEN_PREFIX: &str = "queue_agent_unused:";
-/// The key the owner's notice of the agents with nothing to take is owed under.
+/// The settings rows, keyed as those of `UNUSED_SEEN_PREFIX`, of when the owner was told of the pair, each kept
+/// while its item waits.
+pub const UNUSED_TOLD_PREFIX: &str = "queue_agent_unused_told:";
+/// The key the owner's notice of the agents kept from work is owed under.
 pub const UNUSED_OWED: &str = "agents-unused";
 /// The key the owner's notice of a take that cannot work its items is owed under.
 pub const TAKE_FAILED_OWED: &str = "queue-take-failed";
@@ -135,7 +138,7 @@ pub async fn pass(
   standing.stalled = front.take_stall().told(now);
 
   if let Err(why) = tell_unused(db, vars, &standing, now).await {
-    eprintln!("queue: the agents with nothing to take were not told: {why}");
+    eprintln!("queue: the agents kept from work were not told: {why}");
   }
 
   if let Err(why) = tell_take_failures(db, vars, &standing).await {

@@ -57,6 +57,42 @@ pub fn idle_agents(standing: &Standing) -> Vec<Idle<'_>> {
     .collect()
 }
 
+/// Every free agent that could take no open item while items of its place and role wait that it cannot take, by
+/// role and then by name, each with those items in the queue's order, the paused ones after them.
+pub fn kept_from_work(standing: &Standing) -> Vec<Idle<'_>> {
+  let waiting = not_let_wait(standing);
+
+  standing
+    .agents
+    .iter()
+    .filter(|agent| standing.free_agent(agent))
+    .filter(|agent| !standing.open.iter().any(|item| standing.could_take(agent, item)))
+    .filter_map(|agent| {
+      let items: Vec<&Open> = waiting
+        .iter()
+        .copied()
+        .filter(|item| {
+          serves(agent, item)
+            && item.role() == agent.role
+            && (item.account.is_none() || Standing::launches(item, agent))
+        })
+        .collect();
+
+      (!items.is_empty()).then_some(Idle { agent, items })
+    })
+    .collect()
+}
+
+/// The waiting items their orderer did not let wait, in the queue's order, the paused ones after them.
+pub fn not_let_wait(standing: &Standing) -> Vec<&Open> {
+  let idle: Vec<&RoleAgent> = standing.agents.iter().filter(|agent| standing.free_agent(agent)).collect();
+
+  waiting_in_order(standing)
+    .into_iter()
+    .filter(|item| !why_waiting(standing, item, &idle).lets_wait())
+    .collect()
+}
+
 /// The open items naming a model, and no agent, that no agent of their role switched on runs, so no launch
 /// takes them (docs/repositories.md, 「An agent an item names」).
 pub fn without_candidate(standing: &Standing) -> Vec<&Open> {
@@ -112,20 +148,6 @@ pub fn role_unknown(standing: &Standing) -> Vec<&Open> {
 /// service answers its switch-off, with its reason, as `noticesOff`.
 pub fn notices_off(item: &Value) -> bool {
   item["noticesOff"].is_object()
-}
-
-/// The reason every waiting item an orderer could move stands under, where they all share one; none where there is
-/// no such item or their reasons differ. An item its own orderer let wait is none an orderer could move.
-pub fn shared_reason(standing: &Standing) -> Option<String> {
-  let idle: Vec<&RoleAgent> = standing.agents.iter().filter(|agent| standing.free_agent(agent)).collect();
-  let mut reasons = waiting_in_order(standing)
-    .into_iter()
-    .map(|item| why_waiting(standing, item, &idle))
-    .filter(|why| !why.lets_wait())
-    .map(|why| why.text);
-  let first = reasons.next()?;
-
-  reasons.all(|text| text == first).then_some(first)
 }
 
 // The waiting items in the queue's order, the paused ones after them.

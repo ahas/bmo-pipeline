@@ -1289,12 +1289,10 @@ fn the_standing_offers_the_seats_the_deployment_s_own_launch_takes_and_names_no_
   assert_eq!(why(&standing), "every agent that could take it is busy: coder-platform");
 }
 
-// "The queue's standing, and why each item waits": each waiting item has its reason kept as a record, whose it is said
-// to be, and the idle agents' line ends on the one reason every waiting item an orderer could move shares.
+// "The queue's standing, and why each item waits": each waiting item has its reason kept as a record, whose it is
+// said to be.
 #[test]
-fn each_waiting_item_keeps_its_reason_and_the_agents_line_shares_one_that_all_stand_under() {
-  use agency_jobs::watches::queue_idle::shared_reason;
-
+fn each_waiting_item_keeps_its_reason_and_whose_it_is() {
   let mut ready = for_coder(1);
   let mut busy = for_coder(2);
   let mut no_model = for_coder(3);
@@ -1331,52 +1329,125 @@ fn each_waiting_item_keeps_its_reason_and_the_agents_line_shares_one_that_all_st
     "every checkout w2 names is at work, and none is made for it on this machine"
   );
   assert_eq!(why("item:5"), "its queue held-queue gives no lease");
-  assert_eq!(shared_reason(&standing), None, "the items stand under different reasons");
 
-  // Where every one of them waits on the same thing, the idle agents' line says it once.
-  let alike = Standing {
-    agents: vec![coder("coder-busy", "model-a")],
-    carrying: vec!["coder-busy".to_owned()],
-    roles: vec!["coder".to_owned()],
-    ..standing.clone()
-  };
-  let alike = Standing {
-    open: vec![
-      Open {
-        position: 1,
-        ..for_coder(1)
-      },
-      Open {
-        position: 2,
-        ..for_coder(2)
-      },
-    ],
-    paused: vec![],
-    ..alike
-  };
-
-  assert_eq!(
-    shared_reason(&alike).as_deref(),
-    Some("every agent that could take it is busy: coder-busy"),
-    "{:?}",
-    reasons(&alike)
-  );
-
-  // "An item its own orderer let wait" is no item an orderer could move: its reason is that orderer's own word, kept
-  // as a record whose source says so, and it shares nothing with the others.
-  let mut held = alike.clone();
+  // "An item its own orderer let wait": its reason is that orderer's own word, kept as a record whose source says
+  // so.
+  let mut held = standing.clone();
 
   held.open[0].waiting_why = Some("waits for the owner's review of #3".to_owned());
 
+  let id = held.open[0].id;
   let kept = reasons(&held);
-  let reason = kept.iter().find(|reason| reason.subject == "item:1").expect("its reason");
+  let subject = format!("item:{id}");
+  let reason = kept.iter().find(|reason| reason.subject == subject).expect("its reason");
 
   assert_eq!((reason.code.as_str(), reason.source.as_str()), ("seat-wait", "orderer"));
   assert!(reason.reason.contains("its orderer lets it wait"), "{}", reason.reason);
+}
+
+// A seat that is free while an item naming the busy seat of its role waits is kept from work by it: told once
+// after `unused_seconds` as a count by role and model, not again as the seat takes work and frees, once more for
+// an item newly keeping another place's seat, and withdrawn once no told item waits.
+#[tokio::test]
+async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_none_waits() {
+  use agency_jobs::watches::queue_idle::tell_unused;
+
+  use crate::support::peers::stand;
+
+  const START: i64 = 1_000_000_000;
+  const MINUTE: i64 = 60_000;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let in_project = |name: &str| RoleAgent {
+    place: Some("project-3".to_owned()),
+    ..coder(name, "opus")
+  };
+  let naming = |id, queue: &str, seat: &str| Open {
+    agent: Some(seat.to_owned()),
+    queue: queue.to_owned(),
+    ..for_coder(id)
+  };
+  let mut held = Standing {
+    agents: vec![
+      coder("coder-busy", "opus"),
+      coder("coder-free", "opus"),
+      in_project("coder-p-busy"),
+      in_project("coder-p-free"),
+      agent("writer-a", "writer", "opus"),
+    ],
+    roles: vec!["coder".to_owned(), "writer".to_owned()],
+    carrying: vec!["coder-busy".to_owned(), "coder-p-busy".to_owned()],
+    ..standing(vec![naming(1, "todo", "coder-busy")], &["w1"])
+  };
+  let told = || kinds(&peers).len();
+  let at = async |held: &Standing, minutes: i64| {
+    tell_unused(db, &vars, held, START + minutes * MINUTE).await.unwrap();
+  };
+
+  at(&held, 0).await;
+  at(&held, 14).await;
+  assert_eq!(told(), 0, "nothing before its time");
+
+  at(&held, 15).await;
+  at(&held, 16).await;
+  assert_eq!(told(), 1, "told once, the seats of a place with nothing to do never");
+  assert_eq!(order_of(&peers, "agents-unused"), "idle: 1 coder opus; cannot take Job#1 15m");
+
+  held.carrying.push("coder-free".to_owned());
+  at(&held, 17).await;
+  held.carrying.retain(|name| name != "coder-free");
+  at(&held, 18).await;
+  at(&held, 40).await;
+  assert_eq!(told(), 1, "the only free seat took work and freed again");
+  assert!(peers.lock().unwrap().withdrawn().is_empty(), "the told item still waits");
+
+  held.open.push(naming(2, "project-3", "coder-p-busy"));
+  at(&held, 41).await;
+  at(&held, 55).await;
+  assert_eq!(told(), 1);
+
+  at(&held, 56).await;
+  assert_eq!(told(), 2, "another place's seat newly kept from work");
   assert_eq!(
-    shared_reason(&held).as_deref(),
-    Some("every agent that could take it is busy: coder-busy")
+    order_of(&peers, "agents-unused"),
+    "idle: 2 coder opus; cannot take Job#1 38m, Job#2 15m"
   );
+
+  held.open = vec![Open {
+    role: Some("writer".to_owned()),
+    queue: "project-9".to_owned(),
+    ..open(3, Some("w1"))
+  }];
+  at(&held, 57).await;
+  assert_eq!(told(), 2);
+  assert_eq!(peers.lock().unwrap().withdrawn().len(), 1, "no told item waits");
+}
+
+#[tokio::test]
+async fn an_item_its_orderer_lets_wait_keeps_no_seat_from_work() {
+  use agency_jobs::watches::queue_idle::tell_unused;
+
+  use crate::support::peers::stand;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let let_wait = Open {
+    agent: Some("coder-b".to_owned()),
+    waiting_why: Some("waits for the next release".to_owned()),
+    ..for_coder(1)
+  };
+  let held = Standing {
+    roles: vec!["coder".to_owned()],
+    ..coders(vec![let_wait], &["coder-b"])
+  };
+
+  tell_unused(db, &vars, &held, 1_000_000_000).await.unwrap();
+  tell_unused(db, &vars, &held, 2_000_000_000).await.unwrap();
+
+  assert!(kinds(&peers).is_empty(), "{:?}", kinds(&peers));
 }
 
 // The held-off seat asks for nothing while another of the same place still may; the standing read afresh after a
