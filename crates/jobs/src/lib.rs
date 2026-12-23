@@ -29,6 +29,7 @@ pub mod pipeline_graph;
 pub mod pipeline_store;
 pub mod seats;
 pub mod sessions;
+pub mod stage_time;
 pub mod words;
 pub mod work_check_store;
 pub mod work_checks;

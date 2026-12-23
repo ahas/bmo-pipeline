@@ -10,11 +10,12 @@ use policy::job_notices::JOB_NOTICES;
 use policy::machine_room::MACHINE_ROOM;
 use policy::queue_idle::QUEUE_IDLE;
 use policy::resting::RESTING;
+use policy::stage_time::STAGE_TIME;
 
 use crate::control::work;
 use crate::places::item_sweep::{StoreCluster, Sweep};
 use crate::watches::{deploy_failures, deploy_flush, queue_idle, resting};
-use crate::{job_branches, job_leases, job_review, pipeline_store, queue, sessions};
+use crate::{job_branches, job_leases, job_review, pipeline_store, queue, sessions, stage_time};
 
 /// The jobs the process before left taken up as this one starts, before the routes stand.
 pub async fn take_up(ground: &Arc<Ground>, front: &Front) {
@@ -100,6 +101,11 @@ pub fn keep(ground: &Arc<Ground>, front: &Arc<Front>) {
 
     Ok(())
   });
+
+  // The time each running job works on its stage, counted and told where it grows long.
+  let stage_read = beat(STAGE_TIME.read_seconds);
+
+  on!("stage time", stage_read, stage_read, [ground], stage_time::pass(&ground).await);
 
   // Every deployment that ended without going live, told to the orderers of the items it carries.
   on!("deploy watch", at_once, deployments, [ground], {

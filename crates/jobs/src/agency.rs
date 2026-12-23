@@ -141,7 +141,7 @@ pub async fn supply_over(agency: &AgencyClient, names: &[&str], chosen: &Chosen)
 pub struct RunWaits(BTreeMap<String, RunWait>);
 
 impl RunWaits {
-  fn of(items: Vec<RunWait>) -> Self {
+  pub fn of(items: Vec<RunWait>) -> Self {
     Self(items.into_iter().map(|wait| (wait.run.clone(), wait)).collect())
   }
 

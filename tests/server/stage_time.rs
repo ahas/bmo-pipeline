@@ -1,0 +1,287 @@
+//! The time a job works on a stage (docs/agent-control.md, 「A stage that runs long is told while it runs」): each
+//! reading added to one part of the stage's account, the line read off the testbed's status, and the orderer told
+//! once at each threshold, the account kept across readings and forgotten with its job.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use agency_jobs::agency::RunWaits;
+use agency_jobs::stage_time::{ACCOUNTS_KEY, Account, Doing, Line, Part, count, doing, waits_in_line};
+use bmo_agency_client::RunWait;
+use serde_json::{Value, json};
+
+use crate::support::peers::{Peers, item, stand};
+use crate::support::rows;
+use crate::support::scratch::Scratch;
+
+const T0: i64 = 1_795_000_000_000;
+const STEP: i64 = 300_000;
+
+fn wait(run: &str, in_command: bool, parked: bool, held: &[&str], left: &[&str]) -> RunWait {
+  let shell =
+    |(at, command): (usize, &&str)| json!({ "task": format!("t{at}"), "command": command, "at": T0 });
+  let commands: Vec<Value> = held.iter().map(|command| json!({ "command": command, "at": T0 })).collect();
+
+  serde_json::from_value(json!({
+    "run": run,
+    "holding": null,
+    "parked": parked,
+    "inCommand": in_command,
+    "restingSince": null,
+    "answer": null,
+    "logs": {},
+    "rests": [],
+    "background": left.iter().enumerate().map(shell).collect::<Vec<_>>(),
+    "commandRun": (!held.is_empty()).then(|| json!({ "since": T0, "commands": commands })),
+  }))
+  .unwrap()
+}
+
+#[test]
+fn what_a_send_is_doing_is_read_off_what_it_stands_in() {
+  let read = |in_command, parked, held: &[&str], left: &[&str]| {
+    doing(Some(&wait("r", in_command, parked, held, left)))
+  };
+
+  assert_eq!(doing(None), Doing::Model);
+  assert_eq!(
+    read(false, false, &[], &["cargo test"]),
+    Doing::Model,
+    "a background check beside the model"
+  );
+  assert_eq!(read(true, false, &["bmo check --checkout ."], &[]), Doing::Check);
+  assert_eq!(read(true, false, &["bmo job close"], &[]), Doing::Merge);
+  assert_eq!(read(true, false, &["bmo job ask 'a or b'"], &[]), Doing::Uncounted);
+  assert_eq!(read(true, false, &["sleep 600"], &[]), Doing::Other);
+  assert_eq!(read(true, false, &["bmo wait run 4"], &["cargo test"]), Doing::Check);
+  assert_eq!(read(true, false, &["bmo wait run 4"], &[]), Doing::Other);
+  assert_eq!(read(false, true, &[], &["cargo test"]), Doing::Check);
+  assert_eq!(read(false, true, &[], &[]), Doing::Model, "a rest on a subagent");
+  assert_eq!(read(false, true, &[], &["bun run dev"]), Doing::Other);
+}
+
+#[test]
+fn a_stage_is_due_once_at_each_threshold_and_its_parts_sum_to_the_worked_time() {
+  let mut account = Account::default();
+  let standing: BTreeSet<(String, i64)> = [("cargo test".to_owned(), T0)].into();
+  let mut told = vec![];
+
+  for reading in 1..=40 {
+    let part = [Part::Model, Part::Checks, Part::Queue, Part::Other][reading % 4];
+
+    account.count(T0 + STEP * reading as i64, T0, Some(part), &standing);
+
+    if let Some(threshold) = account.due() {
+      account.told(threshold);
+      told.push((threshold, account.minutes().iter().sum::<u64>()));
+    }
+  }
+
+  assert_eq!(told, [(40, 40), (60, 60), (120, 120), (180, 180)]);
+  assert_eq!(account.minutes(), [50, 50, 50, 50]);
+}
+
+#[test]
+fn uncounted_and_unread_time_stays_out_and_the_longest_runs_are_kept() {
+  let mut account = Account::default();
+  let none = BTreeSet::new();
+  let ran = |minutes: i64| [(format!("run {minutes}"), T0)].into();
+
+  account.count(T0 + STEP, T0, None, &none);
+  account.count(T0 + STEP + 60_000, T0, Some(Part::Model), &none);
+  assert_eq!(account.minutes(), [1, 0, 0, 0], "a hold is not counted after it ends");
+
+  account.count(T0 + STEP * 20, T0, Some(Part::Model), &none);
+  assert_eq!(account.minutes(), [6, 0, 0, 0], "one reading counts at most the cap");
+
+  for minutes in 1..=5 {
+    account.count(T0 + minutes * 60_000, T0, None, &ran(minutes));
+  }
+
+  account.count(T0 + STEP * 40, T0, None, &none);
+
+  let notice = account.notice(7, 9, "2");
+
+  assert!(
+    notice.contains("longest runs: run 5 (5m), run 4 (4m), run 3 (3m); running now: none"),
+    "{notice}"
+  );
+}
+
+#[test]
+fn a_checkout_waits_in_line_only_where_all_it_has_there_waits() {
+  let checkouts = [PathBuf::from("/w/pipeline")];
+  let entry = |checkout: &str, held: Value| json!({ "checkout": checkout, "heldAt": held });
+  let status = |holders: Vec<Value>, placed: Vec<Value>, close: Vec<Value>| {
+    [json!({
+      "queues": { "items": [{ "holders": holders, "waiting": [], "placed": placed }] },
+      "closeLine": { "waiting": close },
+    })]
+  };
+  let waits = |status: [Value; 1]| waits_in_line(&status, &checkouts);
+  let other = entry("/w/pipeline-other", json!(1));
+
+  assert!(waits(status(
+    vec![other.clone()],
+    vec![entry("/w/pipeline/crates", Value::Null)],
+    vec![]
+  )));
+  assert!(waits(status(vec![], vec![], vec![entry("/w/pipeline", Value::Null)])));
+  assert!(!waits(status(
+    vec![entry("/w/pipeline", json!(1))],
+    vec![],
+    vec![entry("/w/pipeline", Value::Null)]
+  )));
+  assert!(!waits(status(vec![other], vec![], vec![])), "nothing of its own");
+}
+
+/// The testbed answering every checkout with `0`, and nothing where it holds none.
+struct Lines(Option<Value>);
+
+impl Line for Lines {
+  async fn status(&self, _: &Path) -> Option<Value> {
+    self.0.clone()
+  }
+}
+
+struct Stand {
+  scratch: Scratch,
+  peers: Peers,
+  vars: BTreeMap<String, String>,
+}
+
+impl Stand {
+  // Job 61 of item 71, its open run 100 of stage 2 named `job-61`.
+  async fn new() -> Self {
+    let scratch = Scratch::new().await;
+    let (peers, vars) = stand().await;
+
+    peers.lock().unwrap().items.insert(71, item(71, "leased", json!({ "scope": "-710" })));
+    rows::repository(scratch.db(), "w1", "/w/pipeline", &[]).await;
+    scratch
+      .run(
+        r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+             "changed_at")
+           VALUES (10, 71, 'harness', 'w1', 'running', 0, 0)"#,
+        vec![],
+      )
+      .await;
+    scratch
+      .run(
+        r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+             "state", "started_at", "prompt", "run_id", "run_name", "review_step")
+           VALUES (61, 71, 1, 'harness', 10, 'w1', 'running', 0, 'work', 100, 'job-61', 'work')"#,
+        vec![],
+      )
+      .await;
+
+    let stand = Self {
+      scratch,
+      peers,
+      vars,
+    };
+
+    stand.open(100, T0).await;
+    stand
+  }
+
+  async fn open(&self, run: i64, started: i64) {
+    self
+      .scratch
+      .run(
+        r#"INSERT INTO "runs" ("id", "agent", "work_unit", "depth", "started_at", "stage")
+           VALUES ($1, 'worker', 'job-61', 0, $2, 2)"#,
+        vec![run.into(), started.into()],
+      )
+      .await;
+  }
+
+  async fn change(&self, sql: &str) {
+    self.scratch.run(sql, vec![]).await;
+  }
+
+  // A reading of `waits` every five minutes from the reading `from` to the reading `to`.
+  async fn read(&self, from: i64, to: i64, waits: &[RunWait], lines: &Lines) {
+    let waits = RunWaits::of(waits.to_vec());
+
+    for reading in from..=to {
+      count(self.scratch.db(), &self.vars, &waits, lines, T0 + STEP * reading).await.unwrap();
+    }
+  }
+
+  fn told(&self) -> Vec<String> {
+    let told = self.peers.lock().unwrap().instructed();
+
+    told.iter().map(|notice| notice["said"]["order"].as_str().unwrap().to_owned()).collect()
+  }
+
+  async fn accounts(&self) -> Option<Value> {
+    let kept = agency_server::queue::settings::get(self.scratch.db(), &format!("{ACCOUNTS_KEY}61")).await;
+
+    kept.unwrap().map(|kept| serde_json::from_str(&kept).unwrap())
+  }
+}
+
+#[tokio::test]
+async fn a_long_stage_is_told_once_a_threshold_to_the_orderer_and_held_time_is_left_out() {
+  let stand = Stand::new().await;
+  let lines = Lines(None);
+  let checking = [wait("job-61", false, false, &[], &["cargo test"])];
+
+  stand.read(1, 8, &checking, &lines).await;
+  stand.read(9, 9, &checking, &lines).await;
+
+  let told = stand.told();
+
+  assert_eq!(told.len(), 1, "{told:?}");
+  assert_eq!(
+    told[0],
+    "job 61 of Job#71 has worked 40 minutes on stage 2: model 40m, checks 0m, waiting in line 0m, other commands \
+     0m; longest runs: none; running now: cargo test (40m). Read where the time went and mend the cause; nothing \
+     was stopped."
+  );
+
+  let notice = &stand.peers.lock().unwrap().instructed()[0].clone();
+
+  assert_eq!(
+    (&notice["kind"], &notice["events"], &notice["room"]),
+    (&json!("job-stage-long:71"), &json!(["job-stage-long:#71"]), &json!(-710))
+  );
+
+  stand.change(r#"UPDATE "jobs" SET "held_kind" = 'seat'"#).await;
+  stand.read(10, 20, &checking, &lines).await;
+  assert_eq!(stand.told().len(), 1, "held time is not worked");
+  assert_eq!(stand.accounts().await.unwrap()["2"]["model_ms"], json!(STEP * 9));
+}
+
+#[tokio::test]
+async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is_forgotten() {
+  let stand = Stand::new().await;
+  let lines = Lines(Some(json!({
+    "closeLine": { "waiting": [{ "checkout": "/w/pipeline", "heldAt": null }] },
+  })));
+  let working = [wait("job-61", false, false, &[], &[])];
+
+  stand.read(1, 2, &working, &lines).await;
+
+  // Between two sends, then the rework's run beside one no send of the job names.
+  stand.change(r#"UPDATE "runs" SET "finished_at" = 1"#).await;
+  stand.read(3, 5, &working, &lines).await;
+  stand.open(101, T0 + STEP * 5).await;
+  stand.open(102, T0).await;
+  stand.change(r#"UPDATE "jobs" SET "run_id" = 101"#).await;
+  stand.read(6, 6, &working, &lines).await;
+  assert_eq!(stand.accounts().await.unwrap()["2"]["model_ms"], json!(STEP * 3));
+
+  stand.change(r#"UPDATE "jobs" SET "review_step" = 'close'"#).await;
+  stand.read(7, 7, &[wait("job-61", true, false, &["bmo job close"], &[])], &lines).await;
+
+  let accounts = stand.accounts().await.unwrap();
+
+  assert_eq!(accounts["2:close"]["queue_ms"], json!(STEP), "a close waiting in its line: {accounts}");
+  assert_eq!(accounts["2"]["model_ms"], json!(STEP * 3));
+
+  stand.change(r#"UPDATE "jobs" SET "state" = 'ended'"#).await;
+  stand.read(8, 8, &working, &lines).await;
+  assert_eq!(stand.accounts().await, None);
+}

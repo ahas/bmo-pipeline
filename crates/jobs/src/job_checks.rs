@@ -219,9 +219,14 @@ pub fn is_check(run: &FinishedRun) -> bool {
     return false;
   }
 
-  let line = format!(" {} ", run.command.split_whitespace().collect::<Vec<_>>().join(" "));
+  run.counts.is_some() || holds_word(&run.command, &JOB_CHECKS.check_words)
+}
 
-  run.counts.is_some() || JOB_CHECKS.check_words.iter().any(|word| line.contains(&format!(" {word} ")))
+/// Whether a command line holds one of `words`, standing between spaces of the line.
+pub fn holds_word(command: &str, words: &[String]) -> bool {
+  let line = format!(" {} ", command.split_whitespace().collect::<Vec<_>>().join(" "));
+
+  words.iter().any(|word| line.contains(&format!(" {word} ")))
 }
 
 async fn git(path: &Path, args: &[&str]) -> Option<Vec<u8>> {
