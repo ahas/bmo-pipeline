@@ -1,5 +1,5 @@
 //! Deployments told at their end (docs/agent-control.md, 「A deployment's end is told」): a progress record read as its run's judgement; a failed run told once, to the orderer of each waiting
-//! item whose commit it holds, one instruction a room, and to the owner's private room where it carries none; a
+//! item whose commit it holds, one instruction an orderer, and to the owner's private room where it carries none; a
 //! first pass telling nothing of what had already ended; a run whose record a later run wrote over judged by its
 //! unit's journal once its unit has ended; a run that went live told to the rooms of the items it carries, those
 //! the follow-on already took back among them, woken for an item all of whose commits are live and riding with
@@ -215,6 +215,51 @@ async fn a_failed_deployment_is_told_once_to_each_room_of_the_items_it_carries()
   assert!(!said.contains("#75"), "an item waiting on another repository alone: {said}");
 }
 
+// Two accounts' items that name no room are told apart: each supervisor gets a notice of its own items alone.
+#[tokio::test]
+async fn items_of_two_supervisors_with_no_room_are_told_apart() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let (handed, head) = checkout(place.path());
+  let roots = [Root {
+    path: place.path().to_path_buf(),
+    checkout: place.path().to_path_buf(),
+    repository: "web".to_owned(),
+  }];
+  let units = StandIn::default();
+
+  for (id, supervisor) in [(76, "sv-a"), (77, "sv-b")] {
+    let extra = json!({
+      "labels": { "ordered-by": supervisor },
+      "closeRecord": [{ "repository": null, "phase": "waiting-batch", "commit": handed }],
+    });
+
+    peers.lock().unwrap().items.insert(id, item(id, "leased", extra));
+  }
+
+  watched(db, &vars, &NoBrain, &roots, &units).await.unwrap();
+  write(
+    place.path(),
+    &record("bmo-deploy-1", &head, json!({ "outcome": "failed", "why": "broke" })),
+  );
+  watched(db, &vars, &NoBrain, &roots, &units).await.unwrap();
+
+  let told: Vec<(Value, Value)> = told_as(&peers, "deploy-failed:")
+    .iter()
+    .map(|told| (told["agentName"].clone(), told["events"].clone()))
+    .collect();
+
+  assert_eq!(
+    told,
+    [
+      (json!("sv-a"), json!(["deploy-failed:#76"])),
+      (json!("sv-b"), json!(["deploy-failed:#77"])),
+    ]
+  );
+}
+
 // A run whose progress record still names the repository by its old name is told under the name the root's
 // declaration gives, and carries the items whose close entries stand under that old name.
 #[tokio::test]
@@ -414,17 +459,21 @@ async fn a_run_gone_live_carries_what_each_item_s_own_orderer_keeps_about_it_and
   watched(db, &vars, &brain, &roots, &units).await.unwrap();
 
   let live = told_as(&peers, "deploy-live:");
-  let said = order(&live[0]);
+  assert_eq!(live.len(), 2, "each ordering supervisor is told of its own: {live:#?}");
 
-  assert_eq!(live.len(), 1, "{live:#?}");
-  assert!(
-    said.contains("live: Job#71, Job#72;"),
-    "the items are named though their entries were taken back: {said}"
-  );
-  assert!(
-    said.contains("memory 11: Tell the owner") && said.contains("memory 12: Turn the flag on"),
-    "{said}"
-  );
+  for (told, item, memory) in [
+    (&live[0], 71, "memory 11: Tell the owner"),
+    (&live[1], 72, "memory 12: Turn the flag on"),
+  ] {
+    let said = order(told);
+
+    assert!(
+      said.contains(&format!("live: Job#{item};")),
+      "the item is named though its entry was taken back: {said}"
+    );
+    assert!(said.contains(memory), "{said}");
+  }
+
   assert_eq!(brain.read(), [("keeper".to_owned(), 71), ("warden".to_owned(), 72)]);
 }
 

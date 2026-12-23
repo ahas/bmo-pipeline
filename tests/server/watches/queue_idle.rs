@@ -986,8 +986,7 @@ fn coders(open: Vec<Open>, carrying: &[&str]) -> Standing {
 
 #[test]
 fn an_item_naming_a_model_no_agent_of_its_role_runs_has_no_candidate() {
-  use agency_jobs::watches::queue_idle::without_candidate;
-  use agency_server::role_agents::roads_held;
+  use agency_jobs::watches::queue_idle::{roads_of_queue, without_candidate};
 
   let named = Open {
     agent: Some("coder-a".to_owned()),
@@ -1007,8 +1006,12 @@ fn an_item_naming_a_model_no_agent_of_its_role_runs_has_no_candidate() {
     "no agent could take it"
   );
 
-  let roads = roads_held("coder", &held.agents);
+  held.agents.push(owned_by(OTHER, "todo", "coder-other"));
+  held.agents.push(owned_by(ACCOUNT, "project-3", "coder-project"));
 
+  let roads = roads_of_queue("coder", "todo", Some(ACCOUNT), &held.agents);
+
+  assert!(!roads.contains("coder-other") && !roads.contains("coder-project"), "{roads}");
   assert!(roads.contains("- coder-a: claude-code/opus\n"), "{roads}");
   assert!(roads.contains("- coder-c: claude-code/local, switched off"), "{roads}");
 }
@@ -1070,7 +1073,7 @@ async fn an_item_whose_model_no_agent_runs_is_told_once_and_let_go_once_an_agent
     item(
       96,
       "open",
-      json!({ "scope": "-9600", "labels": { "model": "rare-model", "role": "worker" } }),
+      json!({ "scope": "-9600", "labels": { "model": "rare-model", "role": "worker", "account": "1" } }),
     ),
   );
 

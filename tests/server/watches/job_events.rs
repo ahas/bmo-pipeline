@@ -435,6 +435,7 @@ async fn a_question_naming_the_account_that_answers_is_told_in_that_account_s_pr
   let (peers, vars) = stand().await;
 
   settings::set(db, CURSOR_KEY, "20").await.unwrap();
+  supervisor(db, "sv-4", &[("owner_account", 4i64.into())]).await;
 
   {
     let mut held = peers.lock().unwrap();
@@ -465,6 +466,7 @@ async fn a_question_naming_the_account_that_answers_is_told_in_that_account_s_pr
     json!(-400),
     "the private room of the account that answers, not the item's orderer"
   );
+  assert_eq!(told[0]["agentName"], "sv-4", "in the voice of that account's supervisor");
   assert_eq!(told[1]["room"], json!(-800), "an account keeping no private room: the item's orderer");
 
   // A receiver that cannot say the account's room holds the question for the next pass, never sends it elsewhere.

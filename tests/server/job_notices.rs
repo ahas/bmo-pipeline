@@ -147,6 +147,29 @@ async fn a_failed_job_in_another_room_is_told_in_the_owner_s_room_as_well_and_no
   );
 }
 
+#[tokio::test]
+async fn what_is_raised_about_a_job_goes_to_the_account_of_the_supervisor_that_ordered_it() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+
+  supervisor(scratch.db(), "other", &[("owner_account", 8i64.into())]).await;
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.private_rooms.insert(8, -800);
+    held
+      .items
+      .insert(63, item(63, "leased", json!({ "scope": "-600", "labels": { "ordered-by": "other" } })));
+  }
+
+  delivered_with(scratch.db(), &vars, &NoBrain, &member(63, Some("failed"), None)).await;
+
+  let told = peers.lock().unwrap().instructed();
+  let raised = told.iter().find(|body| body["kind"] == "job-failed:63").expect("raised");
+
+  assert_eq!((&raised["room"], &raised["agentName"]), (&json!(-800), &json!("other")));
+}
+
 #[test]
 fn a_failure_is_the_owner_s_only_for_failed_or_blocked_in_another_room() {
   let room = Orderer {
@@ -172,7 +195,7 @@ fn a_failure_is_the_owner_s_only_for_failed_or_blocked_in_another_room() {
 
 #[test]
 fn a_failed_job_is_an_instruction_in_the_owner_s_private_room_naming_the_item_and_its_outcome() {
-  let told = failed(&member(1, Some("failed"), None), None);
+  let told = failed(&member(1, Some("failed"), None), &Orderer::default());
 
   assert_eq!(
     (&told["kind"], &told["events"], &told["room"], &told["sort"]),
@@ -420,7 +443,13 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
   let scratch = Scratch::new().await;
   let (peers, vars) = stand().await;
 
-  peers.lock().unwrap().items.insert(70, item(70, "leased", json!({ "scope": "-700" })));
+  supervisor(scratch.db(), "other", &[("owner_account", 8i64.into())]).await;
+  peers.lock().unwrap().private_rooms.insert(8, -800);
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(70, item(70, "leased", json!({ "scope": "-700", "labels": { "ordered-by": "other" } })));
   reviewing(
     &scratch,
     70,
@@ -471,7 +500,11 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
     told[1]["said"]["order"],
     "Job#70 review of job 70 still waits 40m: its orderer's check is owed"
   );
-  assert_eq!(told[1]["room"], Value::Null, "the owner's private room");
+  assert_eq!(
+    (&told[1]["room"], &told[1]["agentName"]),
+    (&json!(-800), &json!("other")),
+    "the private room of the ordering supervisor's account"
+  );
   assert_eq!(
     scratch
       .count(
@@ -786,6 +819,14 @@ async fn a_wait_past_the_raise_span_is_told_to_the_owner_unless_its_room_is_the_
     waiting_kinds(&peers),
     ["job-waiting-long:93"],
     "neither the owner's own room nor a room bound to the item's scope is raised to the owner"
+  );
+
+  let raised = peers.lock().unwrap().instructed().remove(0);
+
+  assert_eq!(
+    (&raised["room"], &raised["agentName"]),
+    (&json!(-920), &json!("supervisor-a")),
+    "raised to the private room of the account owning the ordering supervisor, in its voice"
   );
   assert_eq!(
     long_waits(scratch.db(), &vars).await.unwrap(),

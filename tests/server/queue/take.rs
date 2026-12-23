@@ -1826,7 +1826,10 @@ async fn a_kept_answer_is_carried_out_on_the_take_s_own_next_look() {
   .unwrap();
   peers.set(
     46,
-    json!({ "id": 46, "title": "Mend", "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1" }),
+    json!({
+      "id": 46, "title": "Mend", "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1",
+      "scope": "-600", "labels": { "ordered-by": "sv", "account": "7" },
+    }),
   );
 
   let ask = stand_an_ask(&scratch, 46, "coder-a", 906).await;
@@ -1868,6 +1871,18 @@ async fn a_kept_answer_is_carried_out_on_the_take_s_own_next_look() {
     peers.summaries("could not be taken"),
     1,
     "the refusal is told once, when no block explains it"
+  );
+
+  let refusal = peers
+    .bodies("POST /instructions")
+    .into_iter()
+    .find(|body| body["summary"].as_str().is_some_and(|line| line.contains("could not be taken")))
+    .expect("told");
+
+  assert_eq!(
+    (&refusal["room"], &refusal["agentName"]),
+    (&json!(-600), &json!("sv")),
+    "told in the item's room to the supervisor that ordered it"
   );
 }
 

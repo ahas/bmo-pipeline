@@ -219,8 +219,7 @@ pub fn with_account(mut item: Value, account: Option<i64>) -> Value {
 
 /// What a filing or a launch whose model has no candidate is answered with (docs/repositories.md, 「An agent an
 /// item names」): where agents of the role run the model and none is one the launch of `account` may take, each of
-/// them with why; else that no agent of the role runs it. Answers the sentence and those agents' lines, empty for
-/// the second.
+/// them with why; else that no agent of the role runs it.
 pub async fn no_candidate(
   ground: &Ground,
   item: &str,
@@ -228,7 +227,7 @@ pub async fn no_candidate(
   model: &str,
   account: Option<i64>,
   place: &str,
-) -> Result<(String, String), Refused> {
+) -> Result<String, Refused> {
   let agents = agency_server::role_agents::listing(&ground.db, role).await?;
   let untaken = agency_server::role_agents::untaken(ground, role, model, account, place).await?;
   let wording = if untaken.is_empty() {
@@ -247,7 +246,7 @@ pub async fn no_candidate(
     ],
   );
 
-  Ok((sentence, untaken))
+  Ok(sentence)
 }
 
 /// One item filed for the supervisor named in the ask.

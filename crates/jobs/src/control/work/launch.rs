@@ -573,6 +573,28 @@ impl Seat {
   }
 }
 
+// The refusal of an item naming no agent where no free seat of `role` takes it: the answer lists every agent of
+// the role, the orderer's notice those the launch may take.
+async fn unnamed(
+  db: &sea_orm::DatabaseConnection,
+  called: &str,
+  role: &str,
+  place: &str,
+  account: Option<i64>,
+) -> Result<(String, &'static str, Option<String>), Refused> {
+  let said = |agents: &str| {
+    policy::fill_marks(
+      &policy::job_review::JOB_REVIEW.agent_unnamed,
+      &[("item", called), ("role", role), ("agents", agents)],
+    )
+  };
+  let listed = agency_server::role_agents::listing(db, role).await?;
+  let seats = agency_server::role_agents::of_role(db, role).await?;
+  let taken = crate::watches::queue_idle::roads_of_queue(role, place, account, &seats);
+
+  Ok((said(&listed), "agent-unnamed", Some(said(&taken))))
+}
+
 /// What the item `POST /jobs` is handed names its job's agent by (docs/repositories.md, 「An agent an item
 /// names」): the agent its `agent` label names, which stands over a `model` label; else the candidates of `role`
 /// for the model its `model` label names, of the launching supervisor's `account`. 422 `no-seat-in-place` for
@@ -612,7 +634,9 @@ async fn item_seat(
   )
   .await?;
 
-  let (sentence, code) = match seats {
+  // `told` is the orderer's notice where it may not say what the answer does: a notice names no seat the launch
+  // may not take.
+  let (sentence, code, told) = match seats {
     Ok(ItemSeats::Model { model, candidates }) if !candidates.is_empty() => {
       return Ok(Seat {
         candidates,
@@ -620,15 +644,17 @@ async fn item_seat(
       });
     }
     Ok(ItemSeats::Model { model, .. }) => {
-      let (sentence, untaken) =
+      let sentence =
         crate::control::item_filings::no_candidate(ground, &called, role, &model, account, place).await?;
 
       if !ground.testing() {
         let ground = ground.clone();
         let item = item.clone();
         let role = role.to_owned();
-        let roads = agency_server::role_agents::roads_held(
+        let roads = crate::watches::queue_idle::roads_of_queue(
           &role,
+          place,
+          account,
           &agency_server::role_agents::of_role(db, &role).await?,
         );
 
@@ -641,7 +667,6 @@ async fn item_seat(
             &role,
             &model,
             &roads,
-            &untaken,
           )
           .await
           {
@@ -667,6 +692,7 @@ async fn item_seat(
         agent.name
       ),
       "agent-names-no-road",
+      None,
     ),
     // A stage whose item names neither an agent nor a model runs on a free agent of its role.
     Ok(ItemSeats::Role { candidates }) if !candidates.is_empty() => {
@@ -682,36 +708,20 @@ async fn item_seat(
         &[("queue", place), ("role", role)],
       );
 
-      (format!("{called}: {why}"), "no-seat-in-place")
+      (format!("{called}: {why}"), "no-seat-in-place", None)
     }
-    Ok(ItemSeats::Role { .. }) => {
-      let agents = agency_server::role_agents::listing(db, role).await?;
-      let sentence = policy::fill_marks(
-        &policy::job_review::JOB_REVIEW.agent_unnamed,
-        &[("item", &called), ("role", role), ("agents", &agents)],
-      );
-
-      (sentence, "agent-unnamed")
-    }
+    Ok(ItemSeats::Role { .. }) => unnamed(db, &called, role, place, account).await?,
     Err(unseated) => match unseated.refusal(&called) {
-      Some((code, sentence)) => (sentence, code),
-      None => {
-        let agents = agency_server::role_agents::listing(db, role).await?;
-        let sentence = policy::fill_marks(
-          &policy::job_review::JOB_REVIEW.agent_unnamed,
-          &[("item", &called), ("role", role), ("agents", &agents)],
-        );
-
-        (sentence, "agent-unnamed")
-      }
+      Some((code, sentence)) => (sentence, code, None),
+      None => unnamed(db, &called, role, place, account).await?,
     },
   };
 
   if !ground.testing() {
     let ground = ground.clone();
     let item = item.clone();
+    let why = told.unwrap_or_else(|| sentence.clone());
     let told = label.unwrap_or(agency_server::repositories::AUTO).to_owned();
-    let why = sentence.clone();
 
     tokio::spawn(async move {
       if let Err(fault) = crate::watches::queue_idle::tell_agent_refused(

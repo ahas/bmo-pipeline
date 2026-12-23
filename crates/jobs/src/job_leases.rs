@@ -33,7 +33,7 @@ use agency_server::Refusal;
 use agency_server::deployed::local_checkouts;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
-use agency_server::queue::orderer::{JobService, Orderer};
+use agency_server::queue::orderer::JobService;
 use agency_server::queue::settings;
 use agency_server::repositories::{AGENT_LABEL, MODEL_LABEL, REPOSITORIES_LABEL, ROLE_LABEL};
 
@@ -597,19 +597,23 @@ impl Tells<'_> {
     let lease_mark = lease.to_string();
     let told = async {
       let owed = outbox::owed(self.db, &owed_key).await?.remove("");
-      let read = self.service.item(item).await?;
-
-      // An item whose notices are switched off is told no more of its close (docs/agent-control.md, 「An item's
-      // notices switched off」), as one whose commit waits for its deployment is not.
-      if read
-        .as_ref()
-        .is_some_and(|read| merged_awaiting_deploy(read) || crate::watches::queue_idle::notices_off(read))
-      {
+      // An item the service holds no longer has nobody to tell.
+      let Some(read) = self.service.item(item).await? else {
         if let Some(owed) = owed {
           outbox::let_go_as_read(self.db, self.vars, &owed_key, &owed).await?;
         }
 
-        if read.as_ref().is_some_and(merged_awaiting_deploy) {
+        return Ok(false);
+      };
+
+      // An item whose notices are switched off is told no more of its close (docs/agent-control.md, 「An item's
+      // notices switched off」), as one whose commit waits for its deployment is not.
+      if merged_awaiting_deploy(&read) || crate::watches::queue_idle::notices_off(&read) {
+        if let Some(owed) = owed {
+          outbox::let_go_as_read(self.db, self.vars, &owed_key, &owed).await?;
+        }
+
+        if merged_awaiting_deploy(&read) {
           self.set(&key, &now.to_string()).await;
         }
 
@@ -624,10 +628,7 @@ impl Tells<'_> {
         return Ok(false);
       }
 
-      let orderer = match &read {
-        Some(read) => self.service.orderer_of(read).await?,
-        None => Orderer::default(),
-      };
+      let orderer = self.service.orderer_of(&read).await?;
       let notice = Notice::instruction(job_notices::awaits_close(item, lease, &orderer), Keep::Kept);
 
       outbox::owe(self.db, self.vars, notice.marked(lease_mark)).await?;

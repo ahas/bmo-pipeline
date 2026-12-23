@@ -144,37 +144,13 @@ pub fn role_unknown(item: i64, label: &str, roles: &[String], orderer: &Orderer)
 }
 
 /// An open item no launch takes for its model (docs/repositories.md, 「An agent an item names」): its role, its
-/// model and the role's agents with their roads, and `untaken`, the agents of the role on that model that its
-/// launch may not take, a line each with why, empty where no agent of the role runs the model at all.
-pub fn no_candidate(
-  item: i64,
-  role: &str,
-  model: &str,
-  agents: &str,
-  untaken: &str,
-  orderer: &Orderer,
-) -> Value {
+/// model and the agents of the role its launch may take with their roads.
+pub fn no_candidate(item: i64, role: &str, model: &str, agents: &str, orderer: &Orderer) -> Value {
   let number = item.to_string();
-  let (wording, heading) = if untaken.is_empty() {
-    (
-      &JOB_NOTICES.no_candidate_order,
-      format!("Job#{item} names a model no {role} agent runs"),
-    )
-  } else {
-    (
-      &JOB_NOTICES.no_candidate_untaken_order,
-      format!("Job#{item} names a model whose {role} agents its launch may not take"),
-    )
-  };
+  let heading = format!("Job#{item} names a model no {role} agent runs");
   let order = fill_marks(
-    wording,
-    &[
-      ("item", &number),
-      ("model", model),
-      ("role", role),
-      ("agents", agents),
-      ("untaken", untaken),
-    ],
+    &JOB_NOTICES.no_candidate_order,
+    &[("item", &number), ("model", model), ("role", role), ("agents", agents)],
   );
 
   instruction("item-no-candidate", item, orderer, heading, order)
@@ -371,7 +347,7 @@ pub fn deploy_failed(
   Order {
     room: orderer.room,
     order: one_line(order),
-    agent: None,
+    agent: orderer.ordered_by.as_deref(),
     kind: format!("{event}:{}", failure.unit),
     summary: format!("The deployment of {} at {commit} did not go live", failure.repository),
     events,
@@ -389,7 +365,7 @@ pub enum Moved<'a> {
   Unchanged(&'a str),
 }
 
-/// A deployment that went live or laid nothing down (docs/agent-control.md, 「A deployment's end is told」), for the orderer of the waiting `items` it carries, none for the owner's private room: an order
+/// A deployment that went live or laid nothing down (docs/agent-control.md, 「A deployment's end is told」), for one `orderer` of the waiting `items` it carries: an order
 /// under the sort `job` of its own kind for the run's unit, an event for each item it carries, or one of its kind
 /// where it carries none. One that laid nothing down is told under the event of one that went live, its commit
 /// being served, in words of its own.
@@ -433,7 +409,7 @@ pub fn deploy_moved(
   Order {
     room: orderer.room,
     order: one_line(order),
-    agent: None,
+    agent: orderer.ordered_by.as_deref(),
     kind: format!("{event}:{unit}"),
     summary,
     events,
@@ -443,7 +419,7 @@ pub fn deploy_moved(
 }
 
 /// Commits waiting for `repository`'s batch deployment that are not going live (docs/agent-control.md, 「The deploy
-/// queue is flushed every hour」), for the orderer in `room` of the waiting `items`: an order under the sort `job` of
+/// queue is flushed every hour」), for the `orderer` of the waiting `items`: an order under the sort `job` of
 /// the kind `event` for the repository, an event for each item, its summary `summary`.
 pub fn deploy_stalled(
   event: &str,
@@ -451,12 +427,12 @@ pub fn deploy_stalled(
   summary: &str,
   order: &str,
   items: &[i64],
-  room: Option<i64>,
+  orderer: &Orderer,
 ) -> Value {
   Order {
-    room,
+    room: orderer.room,
     order: one_line(order.to_owned()),
-    agent: None,
+    agent: orderer.ordered_by.as_deref(),
     kind: format!("{event}:{repository}"),
     summary: summary.to_owned(),
     events: items.iter().map(|item| format!("{event}:#{item}")).collect(),
@@ -545,25 +521,16 @@ pub fn owner_hears_failure(member: &Value, orderer: &Orderer) -> bool {
     && matches!(member["outcome"].as_str(), Some("failed" | "blocked"))
 }
 
-/// A job that failed in a room other than the owner's, told in `owner_room`, the private room of the account it
-/// belongs to, or where the receiver places it where that is none.
-pub fn failed(member: &Value, owner_room: Option<i64>) -> Value {
+/// A job that failed in a room other than its owning account's private one, told to `raised`: that room, or where
+/// the receiver places it where that is none.
+pub fn failed(member: &Value, raised: &Orderer) -> Value {
   let item = member["itemId"].as_i64().unwrap_or_default();
   let order = fill_marks(
     &JOB_NOTICES.failed_order,
     &[("item", &item.to_string()), ("outcome", member["outcome"].as_str().unwrap_or_default())],
   );
 
-  instruction(
-    "job-failed",
-    item,
-    &Orderer {
-      room: owner_room,
-      ..Orderer::default()
-    },
-    format!("The job of Job#{item} failed"),
-    order,
-  )
+  instruction("job-failed", item, raised, format!("The job of Job#{item} failed"), order)
 }
 
 /// A job's wait owed to its item's orderer as it begins (「A job's wait is told as it begins」), the orderer read as
@@ -726,8 +693,8 @@ async fn stamped(
 /// moment each present wait began marked as its `heldFor` is first seen and cleared once it is cleared; each job
 /// still waiting is told to its orderer `wait_retell_seconds` after its wait began and again after the gap between
 /// the wait's beginning and its last telling, so the tellings fall at 15, 30, 60 and 120 minutes, then every
-/// `wait_retell_cap_seconds`; and each that has waited `wait_raise_seconds` is told once to the owner's private
-/// room, unless its orderer's room already is that room. Answers how many were told.
+/// `wait_retell_cap_seconds`; and each that has waited `wait_raise_seconds` is told once to the private room of the
+/// account owning the ordering supervisor, unless its orderer's room already is that room. Answers how many were told.
 pub async fn long_waits(
   db: &sea_orm::DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -804,10 +771,9 @@ pub async fn long_waits(
     }
 
     if raised.is_none() && since <= raise {
-      let owner_room =
-        outbox::Receiver::room_of(vars, crate::job_end::owning_account(db, &orderer).await).await;
+      let raised = crate::job_end::raised_to(db, vars, &orderer).await;
 
-      if orderer.room.is_some() && (orderer.scope_room || orderer.room == owner_room) {
+      if orderer.room.is_some() && (orderer.scope_room || orderer.room == raised.room) {
         stamped(db, "wait_raised_at", now, id).await?;
         continue;
       }
@@ -816,14 +782,14 @@ pub async fn long_waits(
       let notice = instruction(
         "job-waiting-long",
         item,
-        &Orderer::default(),
+        &raised,
         format!("The job of Job#{item} has waited long"),
         order,
       );
 
       outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
       stamped(db, "wait_raised_at", now, id).await?;
-      println!("job of item #{item}: its long wait raised to the owner");
+      println!("job of item #{item}: its long wait raised");
       told += 1;
     }
   }
@@ -987,7 +953,7 @@ async fn review_told_again(
   Ok(0)
 }
 
-// A long wait raised to the owner, once.
+// A long wait raised to the account of the ordering supervisor, once.
 async fn review_raised(
   waiting: &Waiting<'_>,
   member: &Value,
@@ -1004,7 +970,9 @@ async fn review_raised(
     ..
   } = waiting;
 
-  if agency_server::queue::orderer::orderer_of_job(vars, member).await.scope_room {
+  let orderer = agency_server::queue::orderer::orderer_of_job(vars, member).await;
+
+  if orderer.scope_room {
     stamped(db, "review_wait_raised_at", now, id).await?;
     return Ok(0);
   }
@@ -1013,7 +981,7 @@ async fn review_raised(
   let notice = instruction(
     "job-review-waiting-long",
     item,
-    &Orderer::default(),
+    &crate::job_end::raised_to(db, vars, &orderer).await,
     format!("The job of Job#{item} has stood under review long"),
     order,
   );
@@ -1021,7 +989,7 @@ async fn review_raised(
   outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
   stamped(db, "review_wait_raised_at", now, id).await?;
   crate::job_review_moves::moved(db, id, crate::job_review_moves::RAISED, "agency", stage, round).await;
-  println!("job of item #{item}: its long review raised to the owner");
+  println!("job of item #{item}: its long review raised");
 
   Ok(1)
 }
@@ -1029,7 +997,8 @@ async fn review_raised(
 /// Every job's review long waited told again, raised, and past its park span given up (docs/job-review.md,
 /// 「The checks」): the moment each present review wait began with no send running marked and cleared once the
 /// review moves, each job still so waiting `review_retell_seconds` after its wait was last told told to its
-/// orderer again, each that has waited `review_raise_seconds` told once to the owner's private room as well (not where the orderer's
+/// orderer again, each that has waited `review_raise_seconds` told once to the private room of the account owning the ordering
+/// supervisor as well (not where the orderer's
 /// room is bound to the item's scope), and
 /// each that has waited `review_park_seconds` gives its checkout up, its review parked so it holds no seat, and
 /// its orderer told `job-review-held` to hand the send it waits on. Answers how many were told.

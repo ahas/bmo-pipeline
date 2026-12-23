@@ -11,6 +11,27 @@ pub fn serves(agent: &RoleAgent, item: &Open) -> bool {
   agent.place.as_deref() == Some(item.queue.as_str())
 }
 
+/// The roads of the agents of `role` a launch for `account` may take in `queue`, a line each.
+pub fn roads_of_queue(role: &str, queue: &str, account: Option<i64>, agents: &[RoleAgent]) -> String {
+  let launcher = agency_server::role_agents::Launcher {
+    account,
+    run_place: None,
+  };
+  let seats: Vec<RoleAgent> = agents
+    .iter()
+    .filter(|agent| {
+      account.is_some() && agent.role == role && agent.counted_place() == queue && launcher.may_seat(agent)
+    })
+    .cloned()
+    .collect();
+
+  if seats.is_empty() {
+    return format!("(no {role} agent of its queue is one its launch may take)");
+  }
+
+  agency_server::role_agents::roads_held(role, &seats)
+}
+
 /// A job a free agent holds that rests: its number, the item it works, and which part of
 /// resting holds it, by the code `resting` gives it. The standing tells the oldest such job of a
 /// seat, which is the one its rest outlives the others of.
@@ -130,7 +151,7 @@ pub fn agent_refusal(standing: &Standing, item: &Open) -> Option<String> {
   match standing.agents.iter().find(|agent| agent.name == label) {
     None => Some(format!(
       "the agency registers no agent {label}. The agents it may name:\n{}",
-      agency_server::role_agents::roads_held(item.role(), &standing.agents)
+      roads_of_queue(item.role(), &item.queue, item.account, &standing.agents)
     )),
     Some(agent) if !agent.enabled => Some(format!("the agent {label} is switched off")),
     Some(_) => None,

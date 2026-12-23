@@ -257,7 +257,7 @@ async fn tell_room(
 
   if heard_apart && owner_room != orderer.room {
     // Keyed by the job, so the orderer's own `job-ended` and another failure of the item are never replaced by it.
-    let body = crate::job_notices::failed(member, owner_room);
+    let body = crate::job_notices::failed(member, &raised_to(db, vars, &orderer).await);
     let (body, _) = after_work::attached(brain, supervisor, &items, body).await;
     let failed = Notice::instruction(body, Keep::Once).keyed(format!("job-failed:{}@owner", id_of(member)));
 
@@ -361,6 +361,22 @@ pub async fn unowed_ends(
   }
 
   Ok(owed)
+}
+
+/// Whom what is raised beside the orderer's copy is told: the private room of the account the ordering supervisor
+/// is filed under, in that supervisor's voice.
+pub async fn raised_to(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  orderer: &agency_server::queue::orderer::Orderer,
+) -> agency_server::queue::orderer::Orderer {
+  let room = agency_server::outbox::Receiver::room_of(vars, owning_account(db, orderer).await).await;
+
+  agency_server::queue::orderer::Orderer {
+    room,
+    ordered_by: orderer.ordered_by.clone(),
+    ..Default::default()
+  }
 }
 
 /// The account a job's notices belong to: that of the supervisor that ordered its item, none where no supervisor

@@ -1,7 +1,7 @@
 use super::belongs::Belongs;
 use super::readiness::{
-  Why, agent_refusal, kept_from_work, not_let_wait, notices_off, role_unknown, unlaunchable, why_waiting,
-  without_candidate,
+  Why, agent_refusal, kept_from_work, not_let_wait, notices_off, roads_of_queue, role_unknown,
+  unlaunchable, why_waiting, without_candidate,
 };
 use super::standing::{Open, Standing, for_accounts, open_of};
 use super::{
@@ -602,9 +602,9 @@ pub async fn tell_stuck(
 
   for item in lacking {
     let (role, model) = (item.role(), item.asked_model().unwrap_or_default());
-    let agents = agency_server::role_agents::roads_held(role, &standing.agents);
+    let agents = roads_of_queue(role, &item.queue, item.account, &standing.agents);
 
-    tell_no_candidate(db, vars, item.id, &item.as_item(), role, model, &agents, "").await?;
+    tell_no_candidate(db, vars, item.id, &item.as_item(), role, model, &agents).await?;
   }
 
   Ok(())
@@ -612,8 +612,8 @@ pub async fn tell_stuck(
 
 /// An item no launch takes for its model told to its orderer, once for that role and model (docs/agent-control.md,
 /// 「An item's change is told to its orderer」): the role and the model told are kept by the item, so the same pair
-/// is not told again and another one is. `item` carries its title and what its orderer is found by; `untaken` the
-/// agents of the role on the model its launch may not take, a line each with why, empty where none runs it.
+/// is not told again and another one is. `item` carries its title and what its orderer is found by; `agents` the
+/// roads of the agents of the role its launch may take.
 /// Answers whether it was told now.
 #[allow(clippy::too_many_arguments)]
 pub async fn tell_no_candidate(
@@ -624,7 +624,6 @@ pub async fn tell_no_candidate(
   role: &str,
   model: &str,
   agents: &str,
-  untaken: &str,
 ) -> Result<bool, String> {
   if Receiver::of(vars).is_none() {
     return Ok(false);
@@ -644,7 +643,7 @@ pub async fn tell_no_candidate(
 
   let orderer = orderer(JobService::of(vars).as_ref(), &item).await?;
 
-  let notice = job_notices::no_candidate(id, role, model, agents, untaken, &orderer);
+  let notice = job_notices::no_candidate(id, role, model, agents, &orderer);
 
   outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
   settings::set(db, &key, &pair).await.map_err(fault)?;

@@ -231,32 +231,43 @@ async fn carried(
   Ok(carried)
 }
 
-/// `items` grouped by the room of each one's orderer, the job service's item read from each by `of`.
-pub(crate) async fn by_room<T>(
+/// Whom one notice of several items is for: the room, and the supervisor that ordered them.
+pub(crate) type Heard = (Option<i64>, Option<String>);
+
+/// `items` grouped by the room and the ordering supervisor of each one's orderer, the job service's item read from
+/// each by `of`; one whose orderer is not read keeps the supervisor it names and no room.
+pub(crate) async fn by_orderer<T>(
   service: &JobService,
   items: Vec<T>,
   of: impl Fn(&T) -> &Value,
-) -> BTreeMap<Option<i64>, Vec<T>> {
-  let mut rooms: BTreeMap<Option<i64>, Vec<T>> = BTreeMap::new();
+) -> BTreeMap<Heard, Vec<T>> {
+  let mut heard: BTreeMap<Heard, Vec<T>> = BTreeMap::new();
 
   for item in items {
-    let room = service.orderer_of(of(&item)).await.map(|orderer| orderer.room).unwrap_or_default();
+    let to = match service.orderer_of(of(&item)).await {
+      Ok(orderer) => (orderer.room, orderer.ordered_by),
+      Err(why) => {
+        eprintln!("deploy watch: an item's orderer was not read: {why}");
 
-    rooms.entry(room).or_default().push(item);
+        (None, ordered_by_of(of(&item)))
+      }
+    };
+
+    heard.entry(to).or_default().push(item);
   }
 
-  rooms
+  heard
 }
 
-/// The items a run of `repository` at `commit` carries, by the room of each one's orderer; none where the job
-/// service is not named or does not answer.
-async fn carried_by_room(
+/// The items a run of `repository` at `commit` carries, by each one's orderer; none where the job service is not
+/// named or does not answer.
+async fn carried_by_orderer(
   service: Option<&JobService>,
   repository: &str,
   checkout: &Path,
   commit: &str,
   unit: &str,
-) -> BTreeMap<Option<i64>, Vec<Value>> {
+) -> BTreeMap<Heard, Vec<Value>> {
   let Some(service) = service else { return BTreeMap::new() };
   let items = carried(service, repository, checkout, commit).await.unwrap_or_else(|why| {
     eprintln!("deploy watch: the items {unit} carries were not read: {why}");
@@ -264,7 +275,7 @@ async fn carried_by_room(
     vec![]
   });
 
-  by_room(service, items, |item| item).await
+  by_orderer(service, items, |item| item).await
 }
 
 /// The items a run that went live carried: those whose entry for the commit still waits, and those remembered
@@ -301,35 +312,36 @@ fn waits_elsewhere(item: &Value, repository: &str) -> bool {
   })
 }
 
-/// `notice` keyed by its room as well where `several` rooms are told.
-pub(crate) fn keyed_by_room(notice: Notice, several: bool, room: Option<i64>) -> Notice {
+/// `notice` keyed by whom it is for as well where `several` are told.
+pub(crate) fn keyed_by_orderer(notice: Notice, several: bool, (room, supervisor): &Heard) -> Notice {
   if !several {
     return notice;
   }
 
-  let key = format!("{}@{}", notice.key, room.map_or_else(|| "owner".to_owned(), |room| room.to_string()));
+  let room = room.map_or_else(|| "owner".to_owned(), |room| room.to_string());
+  let named = supervisor.as_deref().map(|name| format!("@{name}")).unwrap_or_default();
+  let key = format!("{}@{room}{named}", notice.key);
 
   notice.keyed(key)
 }
 
-/// One instruction a room owed, each built by `body` for its room's items, keyed by its room where there are
-/// several. Where a `brain` is given, each carries what every item's own orderer keeps about it.
-async fn owe_by_room(
+/// One instruction owed to each orderer, each built by `body` for its items, keyed by whom it is for where there
+/// are several. Where a `brain` is given, each carries what every item's own orderer keeps about it.
+async fn owe_by_orderer(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
-  rooms: BTreeMap<Option<i64>, Vec<Value>>,
+  heard: BTreeMap<Heard, Vec<Value>>,
   brain: Option<&dyn Brain>,
   rides: impl Fn(&[Value]) -> bool,
   body: impl Fn(&[Value], &Orderer) -> Value,
 ) -> Result<(), String> {
-  let several = rooms.len() > 1;
+  let several = heard.len() > 1;
 
-  for (room, items) in rooms {
-    // One room told of a run that carries several orderers' items names no supervisor to speak it.
+  for (to, items) in heard {
     let orderer = Orderer {
-      room,
+      room: to.0,
       requester: None,
-      ordered_by: None,
+      ordered_by: to.1.clone(),
       scope_room: false,
     };
     let mut body = body(&items, &orderer);
@@ -345,7 +357,7 @@ async fn owe_by_room(
 
     let notice = Notice::instruction(body, Keep::Once);
     let notice = if rides(&items) { notice.riding() } else { notice };
-    let notice = keyed_by_room(notice, several, room);
+    let notice = keyed_by_orderer(notice, several, &to);
 
     outbox::owe(db, vars, notice).await?;
   }
@@ -353,7 +365,7 @@ async fn owe_by_room(
   Ok(())
 }
 
-/// A failed run owed to the orderers of the items it carries, one instruction a room, the owner's private room
+/// A failed run owed to the orderers of the items it carries, one instruction an orderer, the owner's private room
 /// where it carries none or the job service does not answer.
 async fn tell(
   db: &DatabaseConnection,
@@ -362,18 +374,23 @@ async fn tell(
   failure: &Failure,
 ) -> Result<(), String> {
   let service = JobService::of(vars);
-  let mut rooms =
-    carried_by_room(service.as_ref(), &failure.repository, &root.checkout, &failure.commit, &failure.unit)
-      .await;
+  let mut heard = carried_by_orderer(
+    service.as_ref(),
+    &failure.repository,
+    &root.checkout,
+    &failure.commit,
+    &failure.unit,
+  )
+  .await;
 
-  if rooms.is_empty() {
-    rooms.insert(None, vec![]);
+  if heard.is_empty() {
+    heard.insert((None, None), vec![]);
   }
 
-  owe_by_room(
+  owe_by_orderer(
     db,
     vars,
-    rooms,
+    heard,
     None,
     |_| false,
     |items, orderer| job_notices::deploy_failed(failure, items, orderer),
@@ -388,10 +405,10 @@ async fn tell(
   Ok(())
 }
 
-/// A run's end live owed to the orderers of the items it carries, one instruction a room, the owner's private room
+/// A run's end live owed to the orderers of the items it carries, one instruction an orderer, the owner's private room
 /// where it carries none or the job service does not answer. The repository is told as the root's declaration
 /// names it, whatever name the record wrote. A run ended live whose record names the live commit as
-/// `containedIn` is told as having laid nothing down. A run whose record names no commit tells nothing. A room
+/// `containedIn` is told as having laid nothing down. A run whose record names no commit tells nothing. An orderer
 /// is woken where one of its items has no commit left waiting in another repository, or where the items could not
 /// be read; else the line rides with the next round.
 async fn tell_live(
@@ -412,10 +429,10 @@ async fn tell_live(
   let repository = root.repository.clone();
   let service = JobService::of(vars);
   let mut read = true;
-  let mut rooms = match service.as_ref() {
+  let mut heard = match service.as_ref() {
     None => BTreeMap::new(),
     Some(service) => match carried_live(service, &repository, &root.checkout, &commit, remembered).await {
-      Ok(items) => by_room(service, items, |item| item).await,
+      Ok(items) => by_orderer(service, items, |item| item).await,
       Err(why) => {
         eprintln!("deploy watch: the items {unit} carried were not read: {why}");
         read = false;
@@ -425,8 +442,8 @@ async fn tell_live(
     },
   };
 
-  if rooms.is_empty() {
-    rooms.insert(None, vec![]);
+  if heard.is_empty() {
+    heard.insert((None, None), vec![]);
   }
 
   let contained_in = text(&record["containedIn"]);
@@ -436,7 +453,7 @@ async fn tell_live(
   };
   let rides = |items: &[Value]| read && items.iter().all(|item| waits_elsewhere(item, &repository));
 
-  owe_by_room(db, vars, rooms, Some(brain), rides, |items, orderer| {
+  owe_by_orderer(db, vars, heard, Some(brain), rides, |items, orderer| {
     job_notices::deploy_moved(&repository, &commit, unit, moved, items, orderer)
   })
   .await?;

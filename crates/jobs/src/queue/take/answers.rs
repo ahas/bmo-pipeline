@@ -508,7 +508,7 @@ async fn refused(
 ) -> Result<bool, String> {
   carried(db, ask.id, outcome::REFUSED, Some(said), now).await.map_err(|why| why.detail)?;
 
-  if let Ok(orderer) = service.orderer_of(&json!({ "id": ask.item })).await {
+  if let Ok((_, orderer)) = service.orderer_of_id(ask.item).await {
     let notice = Notice::instruction(
       agency_server::outbox::tagged(json!({
         "room": orderer.room,

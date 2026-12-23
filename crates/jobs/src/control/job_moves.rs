@@ -384,7 +384,7 @@ async fn judged(
     }
     Ok(ItemSeats::Model { model, candidates }) => {
       if candidates.is_empty() {
-        let (sentence, _) = crate::control::item_filings::no_candidate(
+        let sentence = crate::control::item_filings::no_candidate(
           ground,
           &called,
           role,

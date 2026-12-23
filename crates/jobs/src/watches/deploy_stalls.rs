@@ -2,8 +2,8 @@
 //! flush (docs/agent-control.md, 「The deploy queue is flushed every hour」): a repository no deployment of this
 //! machine puts live, told at once for each set of its waiting commits, and a commit still waiting
 //! `deploy_stale_minutes` after the first flush read it waiting, told then and again each further
-//! `deploy_stale_minutes` it waits, raised to the owner's private room from its second telling on, unless its
-//! orderer's room is bound to the item's scope.
+//! `deploy_stale_minutes` it waits, raised from its second telling on to the private room of the account owning its
+//! ordering supervisor, unless its orderer's room is bound to the item's scope.
 
 use std::collections::BTreeMap;
 
@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::job_notices;
-use crate::watches::deploy_failures::{by_room, keyed_by_room};
+use crate::watches::deploy_failures::{by_orderer, keyed_by_orderer};
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
-use agency_server::queue::orderer::JobService;
+use agency_server::queue::orderer::{JobService, Orderer, ordered_by_of};
 use agency_server::queue::settings;
 
 /// The settings row what the flush has read of the waiting commits stands in.
@@ -90,8 +90,8 @@ struct Telling<'a> {
   summary: String,
 }
 
-/// One notice `telling` owed to the orderer of each of `waits`, one instruction a room, its order built by `order`
-/// from the room's waits listed; the owner's private room for an item whose orderer is not read.
+/// One notice `telling` owed to the orderer of each of `waits`, one instruction an orderer, its order built by
+/// `order` from that orderer's waits listed; the owner's private room for an item whose orderer is not read.
 async fn owe(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -100,11 +100,17 @@ async fn owe(
   waits: &[&Wait],
   order: impl Fn(&str) -> String,
 ) -> Result<(), String> {
-  let rooms = by_room(service, waits.to_vec(), |wait| &wait.item).await;
-  let several = rooms.len() > 1;
+  let heard = by_orderer(service, waits.to_vec(), |wait| &wait.item).await;
+  let several = heard.len() > 1;
 
-  for (room, waits) in rooms {
-    let notice = keyed_by_room(stalled_notice(telling, &waits, &order, room), several, room);
+  for (to, waits) in heard {
+    let orderer = Orderer {
+      room: to.0,
+      requester: None,
+      ordered_by: to.1.clone(),
+      scope_room: false,
+    };
+    let notice = keyed_by_orderer(stalled_notice(telling, &waits, &order, &orderer), several, &to);
 
     outbox::owe(db, vars, notice).await?;
   }
@@ -112,12 +118,12 @@ async fn owe(
   Ok(())
 }
 
-// The notice of the waiting commits as `telling` names them, told once, for the orderer in `room`.
+// The notice of the waiting commits as `telling` names them, told once, for `orderer`.
 fn stalled_notice(
   telling: &Telling<'_>,
   waits: &[&Wait],
   order: impl Fn(&str) -> String,
-  room: Option<i64>,
+  orderer: &Orderer,
 ) -> Notice {
   let ids: Vec<i64> = waits.iter().map(|wait| wait.id()).collect();
   let body = job_notices::deploy_stalled(
@@ -126,14 +132,15 @@ fn stalled_notice(
     &telling.summary,
     &order(&listed(waits)),
     &ids,
-    room,
+    orderer,
   );
 
   Notice::instruction(body, Keep::Once)
 }
 
-/// Commits told as waiting too long before, raised to the owner's private room as well, under a key of their own
-/// beside the orderers' copies; one whose orderer's room is bound to its item's scope is raised to no one.
+/// Commits told as waiting too long before, raised as well to the private room of the account owning each ordering
+/// supervisor, under a key of their own beside the orderers' copies; one whose orderer's room is bound to its
+/// item's scope is raised to no one.
 async fn raise(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -142,22 +149,32 @@ async fn raise(
   waits: &[&Wait],
   order: impl Fn(&str) -> String,
 ) -> Result<(), String> {
-  let mut unbound: Vec<&Wait> = vec![];
+  let mut unbound: BTreeMap<Option<String>, Vec<&Wait>> = BTreeMap::new();
 
   for wait in waits {
-    if !service.orderer_of(&wait.item).await.is_ok_and(|orderer| orderer.scope_room) {
-      unbound.push(wait);
-    }
+    let supervisor = match service.orderer_of(&wait.item).await {
+      Ok(orderer) if orderer.scope_room => continue,
+      Ok(orderer) => orderer.ordered_by,
+      Err(_) => ordered_by_of(&wait.item),
+    };
+
+    unbound.entry(supervisor).or_default().push(wait);
   }
 
-  if unbound.is_empty() {
-    return Ok(());
+  for (supervisor, waits) in unbound {
+    let named = supervisor.as_deref().map(|name| format!(":{name}")).unwrap_or_default();
+    let orderer = Orderer {
+      ordered_by: supervisor,
+      ..Orderer::default()
+    };
+    let raised = crate::job_end::raised_to(db, vars, &orderer).await;
+    let notice = stalled_notice(telling, &waits, &order, &raised);
+    let key = format!("{}@raised{named}", notice.key);
+
+    outbox::owe(db, vars, notice.keyed(key)).await?;
   }
 
-  let notice = stalled_notice(telling, &unbound, &order, None);
-  let key = format!("{}@raised", notice.key);
-
-  outbox::owe(db, vars, notice.keyed(key)).await
+  Ok(())
 }
 
 /// The waiting commits of one flush at `now` read against what the flush kept: each commit timed from the first

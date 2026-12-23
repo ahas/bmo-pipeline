@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::support::git::{at, git, web_checkout};
 use crate::support::peers::{item, stand};
+use crate::support::rows::supervisor;
 use crate::support::scratch::Scratch;
 
 const T0: i64 = 1_700_000_000_000;
@@ -930,4 +931,53 @@ async fn a_stale_commit_s_raised_line_leaves_out_an_item_whose_room_is_bound_to_
   assert_eq!(of(json!(-940)).len(), 2, "{told:#?}");
   assert_eq!(raised.len(), 1, "{told:#?}");
   assert_eq!(raised[0]["events"], json!(["deploy-stale:#81"]));
+}
+
+#[tokio::test]
+async fn a_raised_line_goes_to_each_ordering_supervisor_s_account_with_its_own_items() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let service = JobService::of(&vars).expect("the job service");
+  let mut waits = vec![];
+
+  for (id, name, account) in [(86, "sv-a", 4i64), (87, "sv-b", 8)] {
+    supervisor(db, name, &[("owner_account", account.into())]).await;
+    peers.lock().unwrap().private_rooms.insert(account, -100 * account);
+
+    let mut item = waiting(id, "web", "c0ffee");
+
+    item["labels"] = json!({ "ordered-by": name });
+    waits.push(Wait {
+      item,
+      commit: "c0ffee".to_owned(),
+    });
+  }
+
+  let waits: BTreeMap<String, Vec<Wait>> = [("web".to_owned(), waits)].into();
+  let stalls: BTreeMap<String, Stall> = [(
+    "web".to_owned(),
+    Stall {
+      why: "nothing has put it live".to_owned(),
+      undeployable: false,
+    },
+  )]
+  .into();
+  let stale = JOB_NOTICES.deploy_stale_minutes * MINUTE;
+
+  for at in [T0, T0 + stale, T0 + 2 * stale] {
+    deploy_stalls::told(db, &vars, &service, &waits, &stalls, at).await.unwrap();
+  }
+
+  let told = told_of(&peers, "deploy-stale:web");
+
+  for (room, name, item) in [(-400, "sv-a", 86), (-800, "sv-b", 87)] {
+    let raised: Vec<(&Value, &Value)> = told
+      .iter()
+      .filter(|told| told["room"] == room)
+      .map(|told| (&told["agentName"], &told["events"]))
+      .collect();
+
+    assert_eq!(raised, [(&json!(name), &json!([format!("deploy-stale:#{item}")]))]);
+  }
 }
