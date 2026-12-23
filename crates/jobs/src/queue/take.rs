@@ -389,7 +389,7 @@ async fn seat_asks(
     return None;
   }
 
-  let Some(was) = top_item(standing, agent, &standing.open, held) else { return None };
+  let was = top_item(standing, agent, &standing.open, held)?;
 
   // The item is read again at the moment its ask is put. An answer carried out since this look read the
   // queue — by the event of its reply, or by this look's own reading of it — lands on the item in between, and
