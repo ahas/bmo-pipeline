@@ -107,13 +107,15 @@ pub async fn write_again(db: &impl ConnectionTrait, wait: &StageWait) -> Result<
   write(db, &next).await
 }
 
-/// The held code of the job's stage record changed to `held`, only where the record still reads as it was read
-/// here: one forgotten or rewritten meanwhile is left as it stands.
+/// The held code of the job's stage record changed to `held`, and its question `closed` taken off where it still
+/// names it, only where the record still reads as it was read here: one forgotten or rewritten meanwhile is left as
+/// it stands.
 pub async fn note_held(
   db: &DatabaseConnection,
   job: i64,
   key: &str,
   held: Option<&str>,
+  closed: Option<i64>,
 ) -> Result<bool, String> {
   let name = record_key(job, key);
   let Some(text) = settings::get(db, &name).await.map_err(|why| why.detail)? else {
@@ -122,6 +124,7 @@ pub async fn note_held(
   let Ok(mut wait) = serde_json::from_str::<StageWait>(&text) else { return Ok(false) };
 
   wait.held = held.map(str::to_owned);
+  wait.question = wait.question.filter(|question| Some(*question) != closed);
 
   let next = serde_json::to_string(&wait).map_err(|why| why.to_string())?;
   let written = store::run(

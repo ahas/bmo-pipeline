@@ -4234,6 +4234,42 @@ async fn a_look_notes_why_a_stage_waits_and_tells_its_job_as_changed_once() {
 
   stage_waits::forget(db, 71, "implementation").await.unwrap();
 
-  assert!(!stage_waits::note_held(db, 71, "implementation", Some("agents_busy")).await.unwrap());
+  assert!(
+    !stage_waits::note_held(db, 71, "implementation", Some("agents_busy"), None)
+      .await
+      .unwrap()
+  );
   assert!(stage_waits::read(db, 71, "implementation").await.unwrap().is_none());
+}
+
+// A stage left naming a question no ask is open under no longer waits on the supervisor's answer.
+#[tokio::test]
+async fn a_look_takes_a_closed_question_off_a_stage() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let front = crate::support::grounds::front_on(db, house.path());
+  let mut changed = front.ground().events.subscribe_wire(Some(vec!["job.changed".to_owned()]));
+  let mut told = move || std::iter::from_fn(|| changed.ready()).count();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+
+  let mut wait = a_stage_wait(71, 41, "implementation");
+  wait.question = Some(900);
+  stage_waits::write(db, &wait).await.unwrap();
+
+  let mut working = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  working.carrying = vec!["coder-a".to_owned()];
+
+  take::pass(db, &vars, &front, &working, now_ms()).await.expect("the take looked");
+
+  let kept = stage_waits::read(db, 71, "implementation").await.unwrap().unwrap();
+
+  assert_eq!((kept.question, kept.held.as_deref()), (None, Some("agents_busy")));
+  assert_eq!(told(), 1);
+  take::pass(db, &vars, &front, &working, now_ms()).await.expect("the take looked");
+  assert_eq!(told(), 0);
 }
