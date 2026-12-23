@@ -2,19 +2,6 @@
 
 use super::*;
 
-fn ask_of(number: i64, agent: &str, state: &str) -> Ask {
-  Ask {
-    id: number,
-    item: number,
-    agent: agent.to_owned(),
-    place: GLOBAL_PLACE.to_owned(),
-    question: number * 10,
-    state: state.to_owned(),
-    why: (state == "refused").then(|| "the machine's room holds the launch".to_owned()),
-    ..Ask::default()
-  }
-}
-
 // The top item the seat's place serves, in the queue's order, over what nothing holds.
 #[test]
 fn a_free_seat_asks_for_the_top_item_of_its_place_in_the_queue_s_order() {

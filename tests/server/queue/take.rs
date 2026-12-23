@@ -623,3 +623,39 @@ async fn minute_pass(
   )
   .await
 }
+
+/// What stands on `number` now: the state of the ask the take has open or kept for it, or `none` where it holds
+/// nothing — an ask taken back is no longer standing, and what it held is free to be asked about.
+async fn ask_state(db: &DatabaseConnection, number: i64) -> String {
+  take::standing_asks(db)
+    .await
+    .expect("the asks")
+    .into_iter()
+    .find(|ask| ask.item == number)
+    .map_or("none".to_owned(), |ask| ask.state)
+}
+
+fn ask_of(number: i64, agent: &str, state: &str) -> Ask {
+  Ask {
+    id: number,
+    item: number,
+    agent: agent.to_owned(),
+    place: GLOBAL_PLACE.to_owned(),
+    question: number * 10,
+    state: state.to_owned(),
+    why: (state == "refused").then(|| "the machine's room holds the launch".to_owned()),
+    ..Ask::default()
+  }
+}
+
+/// One ask standing kept for its block to pass, as the take would have left it.
+async fn stand_kept(scratch: &Scratch, number: i64, agent: &str, question: i64, changed: i64) {
+  scratch
+    .run(
+      r#"INSERT INTO "queue_asks" ("item_id", "agent", "place", "question_id", "state", "decision",
+                                   "asked_at", "told_at", "answered_at", "item_changed")
+         VALUES ($1, $2, 'todo', $3, 'pending', 'start', 0, 0, 1, $4)"#,
+      vec![number.into(), agent.into(), question.into(), changed.into()],
+    )
+    .await;
+}

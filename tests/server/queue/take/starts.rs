@@ -373,29 +373,6 @@ async fn a_global_seat_s_ask_over_a_project_s_item_is_taken_back_and_launches_no
   assert_eq!(ask_state(db, 45).await, "none", "a look takes the standing ask back");
 }
 
-/// What stands on `number` now: the state of the ask the take has open or kept for it, or `none` where it holds
-/// nothing — an ask taken back is no longer standing, and what it held is free to be asked about.
-async fn ask_state(db: &DatabaseConnection, number: i64) -> String {
-  take::standing_asks(db)
-    .await
-    .expect("the asks")
-    .into_iter()
-    .find(|ask| ask.item == number)
-    .map_or("none".to_owned(), |ask| ask.state)
-}
-
-/// One ask standing kept for its block to pass, as the take would have left it.
-async fn stand_kept(scratch: &Scratch, number: i64, agent: &str, question: i64, changed: i64) {
-  scratch
-    .run(
-      r#"INSERT INTO "queue_asks" ("item_id", "agent", "place", "question_id", "state", "decision",
-                                   "asked_at", "told_at", "answered_at", "item_changed")
-         VALUES ($1, $2, 'todo', $3, 'pending', 'start', 0, 0, 1, $4)"#,
-      vec![number.into(), agent.into(), question.into(), changed.into()],
-    )
-    .await;
-}
-
 // The checkout is lent, the run is refused: the answer is kept, the lease given back and the checkout the launch
 // took up lent no longer, so its slot stands free for the next launch.
 #[tokio::test]
