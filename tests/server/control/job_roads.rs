@@ -639,6 +639,7 @@ async fn a_round_of_sends_ended_on_background_work_reports_its_last_send_alone()
       .map(|(text, opened)| SpannedAnswer {
         text: (*text).into(),
         opened: *opened,
+        ended_at: None,
       })
       .collect(),
     ..Reply::default()

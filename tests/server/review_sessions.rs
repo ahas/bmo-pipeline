@@ -72,6 +72,7 @@ fn answered(text: &str, session: &str) -> Reply {
     answers: vec![SpannedAnswer {
       text: text.into(),
       opened: Opened::Handed,
+      ended_at: None,
     }],
     compacted: false,
   }
