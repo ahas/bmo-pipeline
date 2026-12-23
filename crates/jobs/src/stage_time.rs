@@ -227,10 +227,10 @@ pub fn doing(wait: Option<&RunWait>) -> Doing {
     standing.clone_from(&background);
   }
 
-  // A wait stands for the background commands it waits for, and for itself where there is none.
+  // A wait stands for the background commands it waits for, and is no check where there is none.
   let awaited: Vec<&str> = background.iter().copied().filter(|command| !is_wait(command)).collect();
 
-  if !awaited.is_empty() && standing.iter().any(|command| is_wait(command)) {
+  if standing.iter().any(|command| is_wait(command)) {
     standing.retain(|command| !is_wait(command));
     standing.extend(awaited);
   }
@@ -358,7 +358,7 @@ struct Job {
 }
 
 // Each live job of an item with its open runs, the stages they work and what each is doing. A run no name is
-// known for is left out.
+// known for, or of no stage, is left out.
 async fn open_jobs(db: &DatabaseConnection, waits: &RunWaits) -> Result<BTreeMap<i64, Job>, String> {
   let rows = store::all(
     db,
@@ -387,7 +387,9 @@ async fn open_jobs(db: &DatabaseConnection, waits: &RunWaits) -> Result<BTreeMap
         .and_then(|node| node.run)
     };
     let Some(name) = name else { continue };
-    let stage = row.try_get::<Option<i64>>("", "stage").map_err(read)?.unwrap_or(1);
+    let Some(stage) = row.try_get::<Option<i64>>("", "stage").map_err(read)? else {
+      continue;
+    };
     let key = match row.try_get::<Option<String>>("", "review_step").map_err(read)? {
       Some(step) if step != "work" => format!("{stage}:{step}"),
       _ => stage.to_string(),
