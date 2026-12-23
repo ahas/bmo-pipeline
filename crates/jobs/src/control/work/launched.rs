@@ -187,6 +187,8 @@ pub async fn launched<S: Sessions + Send + Sync>(
     branch: None,
   };
 
+  begin_browser_mark(ground, id).await?;
+
   carry_job(
     ground,
     &Carried {
@@ -199,6 +201,22 @@ pub async fn launched<S: Sessions + Send + Sync>(
     &mut carrier,
   )
   .await
+}
+
+// The send's browser mark written anew, naming the part it carries out, with nothing run yet (docs/job-review.md,
+// 「Parts」).
+async fn begin_browser_mark(ground: &Ground, id: i64) -> Result<(), String> {
+  let standing = crate::job_review::standing(&ground.db, id).await.map_err(|why| why.error)?;
+  let part = standing
+    .stage
+    .and_then(|stage| crate::job_review::part_handed(&standing, stage))
+    .map(|(part, parts, _)| (part as u32, parts as u32));
+
+  if let Err(why) = agency_server::queue::job_browser::begin(&ground.db, id, part).await {
+    eprintln!("job {id}: the browser mark of its send was not written: {}", why.detail);
+  }
+
+  Ok(())
 }
 
 // The tool node the job stands at, none where it stands at no stage or at a node that runs a send.

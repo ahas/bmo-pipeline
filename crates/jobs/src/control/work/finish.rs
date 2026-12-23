@@ -51,6 +51,8 @@ pub(super) async fn finish<S: Sessions + 'static>(
     .unwrap_or_default();
 
   crate::job_checks::ended(&ground.db, ground.vars(), id, item).await;
+  // The send's browser mark goes with it; the next send writes its own.
+  let _ = agency_server::queue::job_browser::forget(&ground.db, id).await;
 
   if ended_outside(ground, id).await {
     return None;

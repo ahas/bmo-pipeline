@@ -1,6 +1,7 @@
 //! Plans worked in parts.
 
 use super::*;
+use agency_server::queue::job_browser::{self, BrowserMark};
 
 // An investigation that names parts runs on to the first part's implementation, its report kept as the finding
 // every part is handed, and the division written onto the record (docs/job-review.md, 「Parts」).
@@ -199,6 +200,80 @@ async fn a_restart_before_a_part_s_send_went_out_sends_it_on_the_session_the_job
   let carried = sessions.sends();
 
   assert_eq!(carried[0].1.as_deref(), Some("left-1"), "{carried:?}");
+}
+
+// The mark of the job's send once `count` sends went out, the last of them still standing.
+async fn mark_of_send(scratch: &Scratch, sessions: &StandIn, job: i64, count: usize) -> Option<BrowserMark> {
+  crate::server::control::job_branches::sent(sessions, count).await;
+
+  job_browser::read(scratch.db(), job).await.unwrap()
+}
+
+// Every send writes the job's browser mark anew, naming the part it carries out, and its end lets the mark go. A
+// send of the work a verification sent back is no part's, so the screen is its to look at (docs/job-review.md,
+// 「Parts」).
+#[tokio::test(flavor = "multi_thread")]
+async fn each_send_marks_its_part_for_the_browser_guard_and_its_end_lets_the_mark_go() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) =
+    crate::server::control::node_stages::ground_with_seats(&scratch, home.path()).await;
+
+  parted_at(&scratch, "worker-bm1", 170, 170, 2).await;
+  parted_at(&scratch, "worker-bm2", 171, 171, 3).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_nodes" = $1 WHERE "id" = 171"#,
+      vec![dev_nodes(("done", 1, 0), ("running", 2, 0), ("failed", 1, 1)).to_string().into()],
+    )
+    .await;
+
+  for job in [170, 171] {
+    seated(&scratch, job).await;
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "owed_words" = 'Carry the step out.', "role" = 'coder', "item_agent" = NULL,
+             "review_session" = NULL, "stage_seats" = '{"place":"todo","account":null,"stages":{}}'
+           WHERE "id" = $1"#,
+        vec![job.into()],
+      )
+      .await;
+  }
+
+  let sessions = StandIn::holding();
+
+  assert_eq!(work::resume_launches(&ground, Some(sessions.clone())).await, 2);
+
+  crate::server::control::job_branches::sent(&sessions, 2).await;
+
+  let middle = job_browser::read(scratch.db(), 170).await.unwrap().expect("a mark for the first part");
+
+  assert_eq!((middle.part, middle.middle()), (Some((1, 2)), true));
+
+  let sent_back = job_browser::read(scratch.db(), 171).await.unwrap().expect("a mark for the rework");
+
+  assert_eq!(sent_back.part, None);
+
+  job_browser::count(scratch.db(), 170, &["bun test".to_owned()]).await.unwrap();
+  said_done_part(&ground, 170, 1).await;
+  sessions.release("job-170", "Part one is done.");
+
+  let last = mark_of_send(&scratch, &sessions, 170, 3).await.expect("a mark for the last part");
+
+  assert_eq!(last, BrowserMark { part: Some((2, 2)), runs: BTreeMap::new() });
+
+  // A send that ends without the word hands no stage on, so no later send writes the mark again.
+  sessions.release("job-171", "The rework is not finished.");
+
+  for _ in 0..600 {
+    if job_browser::read(scratch.db(), 171).await.unwrap().is_none() {
+      return;
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
+
+  panic!("the mark of an ended send stayed");
 }
 
 // What the investigation named for the parts stands on the job and goes on to a job resumed at a later stage.

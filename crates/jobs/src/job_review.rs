@@ -28,6 +28,7 @@ pub use heads::{checkout_names, held_checkouts};
 pub(crate) use heads::{head_labels, main_holds, read_head, work_heads_key};
 pub(crate) use moves::closed_or_ended;
 pub use opening::opened;
+pub(crate) use plan::part_handed;
 pub use plan::{first_stage_role, plans_now, stage_key};
 pub(crate) use questions::put_blocked;
 pub use questions::{answered_blocked, blocked_due, question_due, ruled};
