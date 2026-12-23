@@ -78,7 +78,7 @@ async fn a_rested_command_that_ended_is_handed_over_with_what_its_log_counted_at
   let script = format!("exec 3>{}; printf 'running the suite\\n' >&3; sleep 1000", log.display());
   let program = with_tasks(dir.path(), &[("bbrowser", &script)]);
   let began = agency_server::now_ms();
-  let calls = [rested("bbrowser", "bmo-testbed bun test tests/browser/todo.test.ts", began)];
+  let calls = [rested("bbrowser", "bmo-testbed bun test tests/browser/todo.test.ts", Some(began))];
   let mut resting = resting(i64::MAX / 4, i64::MAX / 4);
   let mut now = began;
 
@@ -179,7 +179,7 @@ async fn a_check_sent_to_the_background_and_failing_each_time_marks_the_job() {
     let sent = began + round * 3 * MINUTE;
     let id = format!("send{round}");
     let task = format!("bround{round}");
-    let calls = [rested(&task, command, sent)];
+    let calls = [rested(&task, command, Some(sent))];
     let mut records = vec![used(&id, command, sent)];
 
     watch.look("job-44", &records, 0, program.pid, sent + 100, &mut NoQuestion).await;
