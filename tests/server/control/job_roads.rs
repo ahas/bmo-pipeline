@@ -2997,7 +2997,7 @@ impl Carrier for Resting<'_> {
 // A road that names no login stays open past a limit naming one: the job goes out on the next login, and waits once
 // every login rests rather than going out again at once.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_job_on_a_road_naming_no_login_goes_on_the_next_and_waits_where_every_login_its_limits_name_rests() {
+async fn a_job_on_a_road_naming_no_login_goes_to_the_next_and_waits_where_every_login_rests() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   crate::support::grounds::standalone(&home.path().join("data"));
