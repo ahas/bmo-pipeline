@@ -4,6 +4,7 @@ use super::hold::called_off;
 use super::resume::{LET_GO, go_again, keeps_a_session, let_go};
 use super::roads::roads_kept;
 use super::row::{job, noted_line};
+use crate::job_review::said_at;
 use crate::sessions::{self, JobSessions};
 use agency_server::herdr_backend::send_spent;
 use agency_server::now_ms;
@@ -35,7 +36,7 @@ pub async fn job_send_ended(ground: &Ground, id: i64, end: agent_session::SendEn
     return;
   }
 
-  let ended = ended_of(ground, ledger, end).await;
+  let ended = ended_of(ground, (id, None), ledger, end).await;
   let carried = Carrying::of(id);
   let handed = finish(ground, None::<Arc<JobSessions>>, id, Ok(Some(ended))).await;
 
@@ -55,6 +56,7 @@ pub async fn job_send_ended(ground: &Ground, id: i64, end: agent_session::SendEn
 /// agency's gateway restarts.
 pub(crate) async fn branch_send_taken_up(
   ground: &Ground,
+  (id, node): (i64, &str),
   ledger: i64,
   end: agent_session::SendEnd,
 ) -> Result<Option<Ended>, String> {
@@ -71,7 +73,7 @@ pub(crate) async fn branch_send_taken_up(
     return Err(LET_GO.to_owned());
   }
 
-  Ok(Some(ended_of(ground, ledger, end).await))
+  Ok(Some(ended_of(ground, (id, Some(node)), ledger, end).await))
 }
 
 // A job's send picked up across agency's restart that the model refused for the size of its session ends no job:
@@ -191,11 +193,30 @@ const TEXT_TOOL_CALL_REPORT: &str = "The send stopped on a tool call written as 
   call did not run, so the job left no report. Check that the tool it called is offered to the run, then \
   run the job again.";
 
-/// The words a job's send ended on (docs/job-review.md, 「The words」): the answer of the last send its round spanned,
-/// so the words of a send that ended on the job's own background work and was woken by its notice are no part of
-/// the report; the whole answer where the send's road reads no such sends.
-pub(super) fn ended_on(end: &agent_session::SendEnd) -> Option<String> {
-  end.answers.last().map(|last| last.text.clone()).or_else(|| end.answer.clone())
+/// The words a job's send ended on (docs/job-review.md, 「The words」): the answers from the first that ended once
+/// the step was said done at `said_at`, else the last alone, so a wait ahead of the report is no part of it; where
+/// that answer is to words handed in, the ones before it too, so those words do not push the report out. The whole
+/// answer where the send's road reads no answer of each send.
+fn ended_on(end: &agent_session::SendEnd, said_at: Option<i64>) -> Option<String> {
+  let answers = &end.answers;
+  let Some(last) = answers.len().checked_sub(1) else {
+    return end.answer.clone();
+  };
+  let mut from = said_at
+    .and_then(|said| answers.iter().position(|answer| answer.ended_at.is_some_and(|at| at >= said)))
+    .unwrap_or(last);
+
+  while from > 0 && answers[from].opened == agent_session::Opened::Handed {
+    from -= 1;
+  }
+
+  let said: Vec<&str> = answers[from..]
+    .iter()
+    .map(|answer| answer.text.as_str())
+    .filter(|text| !text.trim().is_empty())
+    .collect();
+
+  Some(said.join("\n\n"))
 }
 
 /// What a job's end takes from its send's end: the outcome — none where the send answered — and the report
@@ -203,23 +224,26 @@ pub(super) fn ended_on(end: &agent_session::SendEnd) -> Option<String> {
 /// never happened, so the job ends failed with a line saying so rather than an empty outcome holding the
 /// call's text (docs/api.md, 「A job ends by itself as its send ends」).
 pub(super) fn ended_by(
-  outcome: agent_session::Outcome,
-  answer: Option<String>,
-  reason: Option<String>,
+  end: &agent_session::SendEnd,
+  said_at: Option<i64>,
 ) -> (Option<String>, Option<String>) {
-  if matches!(outcome, agent_session::Outcome::Answered)
-    && answer.as_deref().is_some_and(agency_server::door::written_call::text_tool_call)
+  // The call written as text is looked for in the last answer alone, where the send stopped.
+  let last = end.answers.last().map(|last| last.text.as_str()).or(end.answer.as_deref());
+
+  if matches!(end.outcome, agent_session::Outcome::Answered)
+    && last.is_some_and(agency_server::door::written_call::text_tool_call)
   {
     return (Some("failed".to_owned()), Some(TEXT_TOOL_CALL_REPORT.to_owned()));
   }
 
-  let outcome = match outcome {
+  let answer = ended_on(end, said_at);
+  let outcome = match end.outcome {
     agent_session::Outcome::Answered => None,
     other => Some(format!("{other:?}").to_lowercase()),
   };
   let report = match outcome {
     None => answer,
-    Some(_) => answer.or(reason),
+    Some(_) => answer.or_else(|| end.reason.clone()),
   };
 
   (outcome, report)
@@ -244,10 +268,15 @@ pub(super) async fn noted_cause(ground: &Ground, id: i64, end: &agent_session::S
 }
 
 // What a job's send's end makes of the job, its run closed with it.
-async fn ended_of(ground: &Ground, ledger: i64, end: agent_session::SendEnd) -> Ended {
+async fn ended_of(
+  ground: &Ground,
+  (id, node): (i64, Option<&str>),
+  ledger: i64,
+  end: agent_session::SendEnd,
+) -> Ended {
   let spent = send_spent(&end);
   let context = end.reply.as_ref().and_then(|reply| reply.context_tokens);
-  let (outcome, report) = ended_by(end.outcome, ended_on(&end), end.reason);
+  let (outcome, report) = ended_by(&end, said_at(&ground.db, id, node).await);
 
   closed(ground, ledger, outcome.as_deref().unwrap_or("answered"), context, spent).await;
 

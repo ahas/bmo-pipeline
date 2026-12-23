@@ -1,7 +1,7 @@
 use super::WORK;
 use super::checks::named_checks;
 use super::heads::{held_checkouts, ran_on_labels};
-use super::plan::{plan_of_job, worked};
+use super::plan::{plan_of_job, stage_key, worked};
 use super::record::{entry, parts_entry};
 use super::said::Said;
 use super::sends::carried_out;
@@ -62,6 +62,7 @@ pub(super) async fn runs_on(
   id: i64,
   standing: &Standing,
   said: &Said,
+  report: &str,
   carries: bool,
 ) -> Ran {
   let Some(stage) = standing.stage else {
@@ -128,6 +129,12 @@ pub(super) async fn runs_on(
 
   found.extend(open_work(ground, id, standing).await);
 
+  if stage_key(&pipeline, stage, standing.stages.len()) == Some("investigation")
+    && holds_no_steps(report, &standing.parts)
+  {
+    found.push(JOB_REVIEW.run_on_no_plan.clone());
+  }
+
   let mut nodes = standing.nodes_in(count);
   let went = nodes.as_mut().map(|nodes| pipeline_graph::next(&pipeline, nodes, count, outcome));
   let next = match went {
@@ -179,6 +186,14 @@ pub(super) async fn runs_on(
     },
     _ => Ran::Short(found),
   }
+}
+
+// Whether an investigation's report holds no body of its steps: it is empty, or is no longer than the titles of
+// the parts it named put together.
+fn holds_no_steps(report: &str, parts: &[String]) -> bool {
+  let length = report.trim().chars().count();
+
+  length == 0 || !parts.is_empty() && length <= parts.iter().map(|part| part.chars().count()).sum()
 }
 
 // What the job's checkouts hold that the step does not: files no commit took, in every checkout the job holds,
@@ -356,11 +371,11 @@ pub(super) async fn ran_out(
   // The next stage opens a new session on the job's prompt, its content and its step, never on the session of the
   // stage that ran on: an implementation is given the investigation's report and its part's step, and a
   // verification the report of the implementation it checks and the change's diff. A part directly after another
-  // goes on in that part's session, on its head and step alone (docs/job-review.md, 「The sends the review asks
+  // goes on in that part's session, on its head, content and step (docs/job-review.md, 「The sends the review asks
   // for」, 「Parts」).
   let continues = continuing(&moved, next, stages.len());
   let sent = match continues {
-    Some(_) => continued_words(ground, &moved, next).await,
+    Some(_) => continued_words(ground, &moved, next, content).await,
     None => stage_words(ground, &moved, next, content).await,
   };
   // The word that runs the stage on is the latest word of that stage's checks owed once the change is live;

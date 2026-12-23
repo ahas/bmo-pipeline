@@ -10,7 +10,7 @@ use super::roads::{
   same_road, standing_road, standing_written, summed, with_roads,
 };
 use super::row::{noted_line, role_of_job};
-use super::send_end::{Ended, ended_by, ended_on, noted_cause};
+use super::send_end::{Ended, ended_by, noted_cause};
 use crate::agency::RunStops;
 use agency_server::herdr_backend::send_spent;
 use agency_server::now_ms;
@@ -497,7 +497,8 @@ pub async fn carry_job<C: Carrier>(
     spent = summed(spent, send_spent(&end));
     noted_cause(ground, job.id, &end).await;
 
-    let (outcome, report) = ended_by(end.outcome, ended_on(&end), end.reason.clone());
+    let branch = job.branch.map(|branch| branch.node.as_str());
+    let (outcome, report) = ended_by(&end, crate::job_review::said_at(&ground.db, job.id, branch).await);
 
     // The road answered a real send: only now is a road that had moved or closed back (docs/provider-order.md,
     // 「The facts told」).

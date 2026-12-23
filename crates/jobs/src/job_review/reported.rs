@@ -30,6 +30,18 @@ pub async fn reported(
   spent: Option<Spent>,
   carries: bool,
 ) -> Option<Handover> {
+  reported_saying(ground, id, (words, words), spent, carries).await
+}
+
+/// The same for a report `words` that holds more than the worker's own answer `own`, such as the words said into
+/// its send: the answer alone says whether an investigation left a plan.
+pub(crate) async fn reported_saying(
+  ground: &Ground,
+  id: i64,
+  (words, own): (&str, &str),
+  spent: Option<Spent>,
+  carries: bool,
+) -> Option<Handover> {
   let db = &ground.db;
   let Ok(mut standing) = standing(db, id).await else {
     return None;
@@ -50,7 +62,7 @@ pub async fn reported(
     standing.check = Some(JOB_REVIEW.check.name.clone());
     standing.words = Some(told_with(words, &standing.found));
   } else if !asked {
-    match run_on_or_owed(ground, id, &mut standing, &said, carries, words, spent).await {
+    match run_on_or_owed(ground, id, &mut standing, &said, carries, (words, own), spent).await {
       ControlFlow::Break(handed) => return handed,
       ControlFlow::Continue(at_node) => review = at_node,
     }
@@ -175,7 +187,7 @@ async fn run_on_or_owed(
   standing: &mut Standing,
   said: &Said,
   carries: bool,
-  words: &str,
+  (words, own): (&str, &str),
   spent: Option<Spent>,
 ) -> ControlFlow<Option<Handover>, Option<Standing>> {
   // A stage whose work is not examined runs on where its send ended whole over work that stands where the step
@@ -184,7 +196,7 @@ async fn run_on_or_owed(
   // (docs/job-review.md, 「A stage that is not examined runs on」).
   let mut review = None;
 
-  match runs_on(ground, id, standing, said, carries).await {
+  match runs_on(ground, id, standing, said, own, carries).await {
     // An examined report is told with the files its checkouts hold outside any commit, which its pass would
     // send back (docs/job-review.md, 「The close's send」).
     Ran::Examined => {

@@ -19,6 +19,8 @@ const REVIEW_B: &str = "review_b";
 const REVIEW_C: &str = "review_c";
 const JOIN: &str = "join";
 const PART_REVIEW: &str = "part_review";
+const SCOUT_REVIEW: &str = "investigation_review";
+const PREPARE: &str = "prepare";
 const FORMAT: &str = "format";
 const TOOL: &str = "tool";
 
@@ -1178,4 +1180,39 @@ fn the_work_goes_back_as_often_as_the_review_aside_behind_the_node_allows() {
 
   assert_eq!(agency_jobs::pipeline_graph::of(Some(&unknown)).name, dev().name);
   assert_eq!(agency_jobs::pipeline_graph::of(None).name, dev().name);
+}
+
+// The plan with a review between the investigation and the implementation.
+pub(super) fn investigation_reviewed() -> Pipeline {
+  let mut pipeline = dev().clone();
+  let mut review = node(VERIFIER, SCOUT_REVIEW);
+
+  review.kind = NodeKind::Review;
+  review.agent = String::new();
+  review.instruction = "Review the investigation.".to_owned();
+  pipeline.name = "Reviewed investigation test".to_owned();
+  pipeline.node.insert(1, review);
+  pipeline.edge.retain(|edge| edge.from != SCOUT);
+  pipeline.edge.extend([
+    always(SCOUT, SCOUT_REVIEW),
+    edge(SCOUT_REVIEW, CODER, Condition::Pass, None),
+    edge(SCOUT_REVIEW, SCOUT, Condition::Fail, Some(2)),
+  ]);
+
+  pipeline
+}
+
+// The plan with a work node between the investigation and the implementation.
+pub(super) fn investigation_prepared() -> Pipeline {
+  let mut pipeline = dev().clone();
+  let mut prepare = node(CODER, PREPARE);
+
+  prepare.repeat = None;
+  prepare.instruction = "Prepare the work.".to_owned();
+  pipeline.name = "Prepared test".to_owned();
+  pipeline.node.insert(1, prepare);
+  pipeline.edge.retain(|edge| edge.from != SCOUT);
+  pipeline.edge.extend([always(SCOUT, PREPARE), always(PREPARE, CODER)]);
+
+  pipeline
 }

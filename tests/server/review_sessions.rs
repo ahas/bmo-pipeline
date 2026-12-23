@@ -800,3 +800,111 @@ async fn a_gone_named_session_on_a_claude_code_road_opens_the_fresh_one_on_the_w
   assert!(!composed.command.args.iter().any(|arg| arg == "s-gone"), "{:?}", composed.command.args);
   assert_eq!(composed.prompt, carried, "the fresh session opens on what the old one held");
 }
+
+// A job's report is what it said done on: an answer after it, to words handed in or to a background notice, does not
+// push it out, and a wait ahead of it is no part of it (docs/job-review.md, 「The words」).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_after_a_job_s_report_does_not_push_the_report_out() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  // Each answer with what opened its send and when it ended, in milliseconds from the word that the work is done.
+  let cases: [(bool, &[(&str, Opened, i64)], &str); 2] = [
+    (
+      true,
+      &[
+        ("Waiting for the tests.", Opened::Handed, -60_000),
+        ("The report.", Opened::Program, 60_000),
+        ("The check ended.", Opened::Program, 120_000),
+      ],
+      "The report.\n\nThe check ended.",
+    ),
+    (
+      false,
+      &[("The report.", Opened::Handed, 0), ("Noted.", Opened::Handed, 1)],
+      "The report.\n\nNoted.",
+    ),
+  ];
+
+  standing_on_registered(&scratch, home.path(), 46, 460).await;
+
+  for (said, answers, report) in cases {
+    scratch
+      .run(r#"UPDATE "jobs" SET "state" = 'running', "report" = NULL WHERE "id" = 46"#, vec![])
+      .await;
+
+    if said {
+      agency_jobs::job_review::say_done(&ground, 46, None, Vec::new(), Vec::new(), Vec::new(), None, None)
+        .await
+        .expect("the word that the work is done is kept");
+    }
+
+    let word_at = now_ms();
+    let mut reply = answered(answers[answers.len() - 1].0, "s-1");
+
+    reply.answers = answers
+      .iter()
+      .map(|&(text, opened, from)| SpannedAnswer {
+        text: text.into(),
+        opened,
+        ended_at: Some(word_at + from),
+      })
+      .collect();
+
+    let end = apart_ended("job-46", &taken(), &job_apart_high(), &reply);
+
+    agency_jobs::control::work::job_send_ended(&ground, 46, end).await;
+
+    let kept = store::one(scratch.db(), r#"SELECT "report" FROM "jobs" WHERE "id" = 46"#, vec![])
+      .await
+      .unwrap()
+      .and_then(|row| row.try_get::<Option<String>>("", "report").ok().flatten());
+
+    assert_eq!(kept.as_deref(), Some(report));
+  }
+}
+
+// Words said into an investigation stand in its report but are no plan of its own: an empty answer with them is not
+// handed on as one.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_said_into_an_investigation_are_not_taken_for_its_plan() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+
+  standing_on_registered(&scratch, home.path(), 47, 470).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'work', "review_stages" = $1,
+           "review_stage" = 1 WHERE "id" = 47"#,
+      vec![json!(running_plan()).to_string().into()],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "agent_log" ("agent", "run", "at", "kind", "name", "text", "job_id")
+         VALUES ('helper', 'job-47', 1, 'prompt', 'word', 'rebase onto main before you close', 47)"#,
+      vec![],
+    )
+    .await;
+  agency_jobs::job_review::say_done(&ground, 47, None, Vec::new(), Vec::new(), Vec::new(), None, None)
+    .await
+    .expect("the word that the work is done is kept");
+
+  let end = apart_ended("job-47", &taken(), &job_apart_high(), &answered("", "s-1"));
+
+  agency_jobs::control::work::job_send_ended(&ground, 47, end).await;
+
+  let told = store::one(scratch.db(), r#"SELECT "review_words" FROM "jobs" WHERE "id" = 47"#, vec![])
+    .await
+    .unwrap()
+    .and_then(|row| row.try_get::<Option<String>>("", "review_words").ok().flatten())
+    .unwrap_or_default();
+
+  assert!(told.contains("rebase onto main before you close"), "{told}");
+  assert!(told.contains(&policy::job_review::JOB_REVIEW.run_on_no_plan), "{told}");
+}

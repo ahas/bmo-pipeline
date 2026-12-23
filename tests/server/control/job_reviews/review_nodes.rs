@@ -266,3 +266,45 @@ async fn a_question_at_a_review_node_is_carried_and_a_tool_stage_takes_none() {
     assert_eq!((status, refused["code"].as_str()), (409, Some("tool-node")), "{action}: {refused}");
   }
 }
+
+// The investigation's report passed at its review is the plan the implementation behind it is handed
+// (docs/job-review.md, 「Stages」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_at_the_investigation_s_review_hands_the_implementation_its_report() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let pipeline = crate::server::pipeline_graph::investigation_reviewed();
+  let nodes = agency_jobs::pipeline_graph::Progress::from_stage(&pipeline, Some(1), 4).unwrap();
+
+  agency_jobs::pipeline_graph::install(pipeline).unwrap();
+  peers.lock().unwrap().items.insert(181, item(181, "leased", json!({ "roomId": -5 })));
+  running_at(
+    &scratch,
+    "worker-rv11",
+    81,
+    181,
+    &["Investigate", "Review it", "Implement", "Verify"],
+    1,
+  )
+  .await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_nodes" = $1 WHERE "id" = 81"#,
+      vec![serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+  said_done(&ground, 81, &[]).await;
+  agency_jobs::job_review::reported(&ground, 81, "Step one: mend the guard.", None, true).await;
+
+  let (status, member) = review(port, "plan-pass-agent", 81, "pass", None).await;
+
+  assert_eq!((status, &member["review"]["stage"]), (200, &json!(3)), "{member}");
+
+  let kept = owed_send(&scratch, 81).await[1].as_str().unwrap_or_default().to_owned();
+
+  assert!(kept.contains("Step one: mend the guard."), "{kept}");
+
+  until_state(port, 81, "stopped").await;
+}

@@ -34,9 +34,10 @@ pub(crate) use questions::put_blocked;
 pub use questions::{answered_blocked, blocked_due, question_due, ruled};
 pub(crate) use record::entry_at;
 pub use reported::reported;
+pub(crate) use reported::reported_saying;
 pub(crate) use run_on::open_files;
 pub use run_on::{Handover, carried_on};
-pub(crate) use said::{Said, heard_said};
+pub(crate) use said::{Said, heard_said, said_at};
 pub use said::{forget_said, said_done_key, say_done};
 pub(crate) use sends::carried_on_new;
 pub use sends::{keep_resumption, resumed_send, session_left, session_picked_up};
@@ -48,7 +49,9 @@ pub(crate) use verify::{
   told_with,
 };
 pub use words::{carried, head_of_job};
-pub(crate) use words::{handover_content, last_report, stage_words, surrounding, token_values};
+pub(crate) use words::{
+  follows_investigation, handover_content, last_report, stage_words, surrounding, token_values,
+};
 
 /// The kinds of send a review runs: the work of a stage or a rework, a question, the close, and the final report.
 const WORK: &str = "work";

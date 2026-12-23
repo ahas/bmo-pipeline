@@ -303,16 +303,12 @@ pub(super) async fn passed(
       standing.waits = None;
       let report = standing.words.clone().unwrap_or_default();
       let continues = continuing(&standing, next, plan.len()).is_some();
+      let content = job_branches::content_on(&ground, id, &mut standing, stage, next, plan.len(), &report)
+        .await
+        .map_err(Refused::failed)?;
       let words = match continues {
-        true => continued_words(&ground, &standing, next).await,
-        false => {
-          let content =
-            job_branches::content_on(&ground, id, &mut standing, stage, next, plan.len(), &report)
-              .await
-              .map_err(Refused::failed)?;
-
-          stage_words(&ground, &standing, next, &content).await
-        }
+        true => continued_words(&ground, &standing, next, &content).await,
+        false => stage_words(&ground, &standing, next, &content).await,
       };
 
       carried_stage(ground.clone(), sessions, id, &standing, words, continues).await?;

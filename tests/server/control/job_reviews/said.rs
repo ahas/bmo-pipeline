@@ -340,9 +340,15 @@ async fn the_first_part_s_word_runs_no_check_and_the_last_part_s_is_refused_wher
 
   agency_jobs::job_review::opened(&ground, 74).await.expect("the review opened");
   said_done_in(&ground, 74, &[], &["Mend the guard", "Mend its test"]).await;
-  agency_jobs::job_review::reported(&ground, 74, "The work divides in two.", None, true)
-    .await
-    .expect("part one is handed over");
+  agency_jobs::job_review::reported(
+    &ground,
+    74,
+    "The work divides in two. The guard is cut first and then its test is mended.",
+    None,
+    true,
+  )
+  .await
+  .expect("part one is handed over");
 
   work_check(&scratch, "red", "exit 1", "Mend it.").await;
 

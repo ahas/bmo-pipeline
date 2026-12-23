@@ -16,9 +16,15 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
   running_at(&scratch, "worker-pt1", 90, 130, &fixed_plan(), 1).await;
   said_done_in(&ground, 90, &[], &["Mend the guard", "Mend its test"]).await;
 
-  let handed = agency_jobs::job_review::reported(&ground, 90, "The work divides in two.", None, true)
-    .await
-    .expect("the investigation ran on to the first part");
+  let handed = agency_jobs::job_review::reported(
+    &ground,
+    90,
+    "The work divides in two. The guard is cut first and then its test is mended.",
+    None,
+    true,
+  )
+  .await
+  .expect("the investigation ran on to the first part");
 
   assert!(handed.words.contains("stage 2 of 4"), "{}", handed.words);
   assert!(handed.words.contains("part 1 of 2"), "{}", handed.words);
@@ -57,7 +63,7 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
 
   assert_eq!(
     row.try_get::<Option<String>>("", "f").unwrap().as_deref(),
-    Some("The work divides in two."),
+    Some("The work divides in two. The guard is cut first and then its test is mended."),
     "the investigation's report is kept as the finding"
   );
   assert_eq!(
@@ -102,7 +108,7 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
   assert!(handed.words.contains("stage 3 of 4"), "{}", handed.words);
   assert!(handed.words.contains("Mend its test"), "{}", handed.words);
   assert!(!handed.words.contains("The job prompt line"), "{}", handed.words);
-  assert!(!handed.words.contains("The finding is the guard."), "{}", handed.words);
+  assert!(handed.words.contains("The finding is the guard."), "{}", handed.words);
   assert!(!handed.words.contains("Part one is done."), "{}", handed.words);
   assert!(
     handed.words.contains("this send is part 2 of them: Mend its test")
@@ -122,9 +128,15 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
     .await;
   said_done_in(&ground, 142, &[], &["Mend the guard", "Mend its test"]).await;
 
-  let handed = agency_jobs::job_review::reported(&ground, 142, "The work divides in two.", None, true)
-    .await
-    .expect("the investigation ran on");
+  let handed = agency_jobs::job_review::reported(
+    &ground,
+    142,
+    "The work divides in two. The guard is cut first and then its test is mended.",
+    None,
+    true,
+  )
+  .await
+  .expect("the investigation ran on");
 
   assert!((handed.fresh, handed.session.is_none()) == (true, true));
   assert_eq!(kept_session(&scratch, 142).await, None);
@@ -160,7 +172,7 @@ async fn a_part_the_orderer_passes_on_keeps_its_session() {
   let kept = owed_send(&scratch, 144).await[1].as_str().unwrap_or_default().to_owned();
 
   assert!(kept.contains("Mend its test"), "{kept}");
-  assert!(!kept.contains("The finding is the guard."), "{kept}");
+  assert!(kept.contains("The finding is the guard."), "{kept}");
   assert!(!kept.contains("The job prompt line"), "{kept}");
   assert!(kept_session(&scratch, 144).await.is_some());
 
@@ -376,9 +388,15 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
 
   said_done_in(&ground, 99, &[], &["Mend the guard", "Mend its test"]).await;
 
-  let handed = agency_jobs::job_review::reported(&ground, 99, "The work divides in two.", None, true)
-    .await
-    .unwrap();
+  let handed = agency_jobs::job_review::reported(
+    &ground,
+    99,
+    "The work divides in two. The guard is cut first and then its test is mended.",
+    None,
+    true,
+  )
+  .await
+  .unwrap();
 
   assert!(handed.words.contains("stage 2 of 4"), "{}", handed.words);
   assert!(handed.words.contains("part 1 of 2"), "{}", handed.words);
@@ -981,4 +999,31 @@ async fn the_route_keeps_the_parts_only_from_an_investigation_and_refuses_what_i
   .await;
 
   assert_eq!((said, answered["code"].as_str()), (409, Some("not-investigation")), "{answered}");
+}
+
+// A send that opens without its session holds the plan once, whether or not its own words already carry it, for an
+// implementation and for a verification alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_cannot_continue_its_session_holds_the_plan_once() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = ground(&scratch, home.path());
+
+  parted_at(&scratch, "worker-ps9", 149, 149, 3).await;
+
+  for stage in [3, 4] {
+    scratch
+      .run(r#"UPDATE "jobs" SET "review_stage" = $1 WHERE "id" = 149"#, vec![stage.into()])
+      .await;
+
+    let member = json!({ "id": 149, "itemId": 149, "review": { "stage": stage } });
+
+    for words in ["Mend it.", "The finding is the guard.\n\nMend it."] {
+      let carried = agency_jobs::job_review::carried(&ground, &member, "# The job prompt line", words)
+        .await
+        .unwrap();
+
+      assert_eq!(carried.matches("The finding is the guard.").count(), 1, "stage {stage}: {carried}");
+    }
+  }
 }

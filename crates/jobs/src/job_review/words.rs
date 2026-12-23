@@ -5,12 +5,13 @@ use super::said::forget_said;
 use super::standing::{Standing, standing};
 use super::verify::verification_content;
 use crate::pipeline_graph::{self};
+use agency_server::job_facts::CLOSE;
 use agency_server::job_listener::Resumed;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
 use agency_server::run_ledger::Spent;
 use policy::fill_marks;
-use policy::job_review::{Examiner, JOB_REVIEW};
+use policy::job_review::{Examiner, JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -124,15 +125,21 @@ async fn item_goal(vars: &BTreeMap<String, String>, item: i64) -> Option<String>
   (!goal.is_empty()).then(|| goal.to_owned())
 }
 
+// The plan a send is given: the report the investigation left, or, in a pipeline that has an investigation and
+// holds none, the word that it is missing. Nothing in a pipeline with no investigation.
+fn plan_body(standing: &Standing) -> Option<String> {
+  match standing.finding.as_deref().filter(|plan| !plan.trim().is_empty()) {
+    Some(plan) => Some(plan.to_owned()),
+    None => standing.pipeline().find("investigation").map(|_| JOB_REVIEW.plan_missing.clone()),
+  }
+}
+
 // The plan the investigation left, told to the verification with the report before it, so the verifier checks the
 // work against the plan itself and not only against what the coder's report says of it (docs/job-review.md, 「The
-// sends the review asks for」). Nothing where the investigation left no report.
+// sends the review asks for」).
 pub(super) fn plan_told(standing: &Standing) -> String {
-  standing
-    .finding
-    .as_deref()
-    .filter(|plan| !plan.trim().is_empty())
-    .map(|plan| fill_marks(&JOB_REVIEW.plan_told, &[("plan", plan)]))
+  plan_body(standing)
+    .map(|plan| fill_marks(&JOB_REVIEW.plan_told, &[("plan", &plan)]))
     .unwrap_or_default()
 }
 
@@ -157,7 +164,7 @@ pub(super) async fn opening(
   if stage > 1 && standing.stages.len() > 1 {
     let content = match stage_key(&pipeline, stage, standing.stages.len()) {
       Some("implementation") => {
-        fill_marks(&JOB_REVIEW.stage_report, &[("report", standing.finding.as_deref().unwrap_or_default())])
+        fill_marks(&JOB_REVIEW.stage_report, &[("report", &plan_body(standing).unwrap_or_default())])
       }
       key => {
         let from = standing.resumed_from.unwrap_or(id);
@@ -332,11 +339,16 @@ async fn stage_said(ground: &Ground, standing: &Standing, stage: i64, content: &
   under(head, body)
 }
 
-/// The words of a part that goes on in the session of the part directly before it: the head, the step and what the
-/// step is asked to say, with neither the job's prompt nor the investigation's report, which that session holds
-/// already (docs/job-review.md, 「Parts」).
-pub(crate) async fn continued_words(ground: &Ground, standing: &Standing, stage: i64) -> String {
-  stage_said(ground, standing, stage, "").await
+/// The words of a part that goes on in the session of the part directly before it: the head, the content, the step
+/// and what the step is asked to say, with no prompt of the job, which that session holds already. The content
+/// carries the plan again, since the session may have been compacted (docs/job-review.md, 「Parts」).
+pub(crate) async fn continued_words(
+  ground: &Ground,
+  standing: &Standing,
+  stage: i64,
+  content: &str,
+) -> String {
+  stage_said(ground, standing, stage, content).await
 }
 
 /// The session the part at `stage` of a plan of `count` stages goes on in: the session the job's last send left,
@@ -349,10 +361,21 @@ pub(crate) fn continuing(standing: &Standing, stage: i64, count: usize) -> Optio
   }
 }
 
+/// Whether stage `next` of a plan of `count` stages follows the investigation with no send between, a review node
+/// running none.
+pub(crate) fn follows_investigation(pipeline: &Pipeline, next: i64, count: usize) -> bool {
+  (1..next)
+    .rev()
+    .filter_map(|stage| pipeline_graph::node_at(pipeline, stage, count))
+    .find(|node| node.kind != NodeKind::Review)
+    .is_some_and(|node| node.key == "investigation")
+}
+
 // What a stage handed over is given of the work before it: an implementation the investigation's report, and a
 // verification the report of the implementation it checks together with the change so far
 // (docs/job-review.md, 「The sends the review asks for」). Where the stage before the one handed over is the
-// investigation, its report is kept as the finding, since every part's implementation is handed it.
+// investigation, with at most its review between, its report is kept as the finding, since every part's
+// implementation is handed it, whatever stage comes next.
 pub(crate) async fn handover_content(
   ground: &Ground,
   id: i64,
@@ -363,15 +386,13 @@ pub(crate) async fn handover_content(
 ) -> Result<String, String> {
   let pipeline = standing.pipeline();
 
+  if follows_investigation(&pipeline, next, count) {
+    standing.finding = Some(report.to_owned());
+  }
+
   Ok(match stage_key(&pipeline, next, count) {
     Some("implementation") => {
-      if stage_key(&pipeline, next - 1, count) == Some("investigation") {
-        standing.finding = Some(report.to_owned());
-      }
-
-      let finding = standing.finding.clone().unwrap_or_default();
-
-      fill_marks(&JOB_REVIEW.stage_report, &[("report", &finding)])
+      fill_marks(&JOB_REVIEW.stage_report, &[("report", &plan_body(standing).unwrap_or_default())])
     }
     Some("verification") => verification_content(ground, id, id, standing, next, report).await?,
     _ => fill_marks(&JOB_REVIEW.stage_report, &[("report", report)]),
@@ -381,9 +402,9 @@ pub(crate) async fn handover_content(
 /// The prompt a send of the review goes out with where the job's session cannot be continued: the job's own
 /// prompt, the stage's review so far read from the job service, and the send's words. Entries of the stages before
 /// are left out, so a stage is given nothing of the work before it but what its own send carries
-/// (docs/job-review.md, 「The sends the review asks for」). An implementation is given the investigation's report
-/// too, since the words of a send that continues a session do not repeat it. An error where the job's row cannot be
-/// read.
+/// (docs/job-review.md, 「The sends the review asks for」). An implementation and a verification are given the plan
+/// too, where the send's words do not hold it; the close's send, which works no step of it, is given none. An error
+/// where the job's row cannot be read.
 pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str) -> Result<String, String> {
   let id = member["id"].as_i64().unwrap_or_default();
   let item = member["itemId"].as_i64().unwrap_or_default();
@@ -414,12 +435,14 @@ pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str)
   };
 
   let standing = standing(&ground.db, id).await.map_err(|why| why.error)?;
-  let implementing = standing.stage.is_some_and(|stage| {
-    stage_key(&standing.pipeline(), stage, standing.stages.len()) == Some("implementation")
-  });
-  let plan = match (implementing, standing.finding.as_deref().filter(|finding| !finding.trim().is_empty()))
-  {
-    (true, Some(finding)) => fill_marks(&JOB_REVIEW.stage_report, &[("report", finding)]),
+  let key = standing
+    .stage
+    .filter(|_| standing.step.as_deref() != Some(CLOSE))
+    .and_then(|stage| stage_key(&standing.pipeline(), stage, standing.stages.len()).map(str::to_owned));
+  let missing_from_words = plan_body(&standing).filter(|plan| !words.contains(plan.trim()));
+  let plan = match (key.as_deref(), missing_from_words) {
+    (Some("implementation"), Some(plan)) => fill_marks(&JOB_REVIEW.stage_report, &[("report", &plan)]),
+    (Some("verification"), Some(plan)) => fill_marks(&JOB_REVIEW.plan_told, &[("plan", &plan)]),
     _ => String::new(),
   };
 

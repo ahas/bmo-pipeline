@@ -106,7 +106,7 @@ pub(crate) async fn fork(
   let from = standing.stage.unwrap_or_default();
 
   // The join's next stage is handed the finding as every stage after the investigation is.
-  if job_review::stage_key(&pipeline, from, standing.stages.len()) == Some("investigation") {
+  if job_review::follows_investigation(&pipeline, from + 1, standing.stages.len()) {
     standing.finding = Some(report.to_owned());
   }
 
@@ -1111,7 +1111,8 @@ async fn taken_up<S: Sessions + 'static>(ground: &Arc<Ground>, sessions: Arc<S>,
           }
         }
       };
-      let send = work::branch_send_taken_up(&ground, ledger.unwrap_or_default(), end).await;
+      let send =
+        work::branch_send_taken_up(&ground, (mark.0, &mark.1), ledger.unwrap_or_default(), end).await;
 
       send_taken(ground, sessions, mark, send).await;
     });

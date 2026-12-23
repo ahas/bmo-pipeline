@@ -586,3 +586,70 @@ async fn a_stage_that_ran_on_keeps_what_its_send_cost() {
   assert_eq!(kept["tokens"], json!(150), "the send's tokens stand: {kept}");
   assert_eq!(kept["cost"], json!(4000), "and so does what it cost: {kept}");
 }
+
+// An investigation whose report is no longer than the titles of the parts it named holds no body of its steps, so it
+// goes to the supervisor and not to an implementation.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_investigation_no_longer_than_its_parts_titles_is_not_run_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let titles: Vec<String> = (1..=5)
+    .map(|part| format!("Part {part} mends the guard, its test and its document"))
+    .collect();
+  let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+
+  peers.lock().unwrap().items.insert(182, item(182, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-np", 82, 182, &fixed_plan(), 1).await;
+  said_done_in(&ground, 82, &[], &titles).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 82, &"x".repeat(200), None, true).await;
+
+  assert!(handed.is_none(), "nothing is handed on");
+
+  let member = read(port, 82).await;
+
+  assert_eq!(
+    (&member["state"], &member["review"]["stage"]),
+    (&json!("reviewing"), &json!(1)),
+    "{member}"
+  );
+  assert!(
+    last_entry(&peers, 182).contains(&policy::job_review::JOB_REVIEW.run_on_no_plan),
+    "{}",
+    last_entry(&peers, 182)
+  );
+}
+
+// The investigation's report is kept as the plan though a send of another node comes before the implementation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_is_kept_over_a_node_between_the_investigation_and_the_implementation() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let pipeline = crate::server::pipeline_graph::investigation_prepared();
+  let nodes = agency_jobs::pipeline_graph::Progress::from_stage(&pipeline, Some(1), 4).unwrap();
+
+  agency_jobs::pipeline_graph::install(pipeline).unwrap();
+  peers.lock().unwrap().items.insert(185, item(185, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pr", 85, 185, &["Investigate", "Prepare", "Implement", "Verify"], 1).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_nodes" = $1 WHERE "id" = 85"#,
+      vec![serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+  said_done(&ground, 85, &[]).await;
+  agency_jobs::job_review::reported(&ground, 85, "Step one: mend the guard.", None, true)
+    .await
+    .expect("the investigation ran on");
+
+  let kept =
+    store::one(scratch.db(), r#"SELECT "review_finding" AS "f" FROM "jobs" WHERE "id" = 85"#, vec![])
+      .await
+      .unwrap()
+      .and_then(|row| row.try_get::<Option<String>>("", "f").ok().flatten());
+
+  assert_eq!(kept.as_deref(), Some("Step one: mend the guard."));
+}

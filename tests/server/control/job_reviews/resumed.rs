@@ -329,3 +329,21 @@ async fn a_resumed_implementation_is_handed_the_answer_to_its_blocked_question()
 
   assert!(opening.contains(&answered), "{opening}");
 }
+
+// An implementation resumed with no plan to hand it is told the plan is missing, never handed an empty one.
+#[tokio::test]
+async fn a_resumed_implementation_with_no_plan_is_told_it_is_missing() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 83, 84, 183, 2).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_finding" = NULL WHERE "id" = 83"#, vec![])
+    .await;
+
+  let opening = agency_jobs::job_review::opened(&ground, 84).await.expect("the review opens");
+
+  assert!(opening.contains(&policy::job_review::JOB_REVIEW.plan_missing), "{opening}");
+}

@@ -48,6 +48,22 @@ struct SaidDone {
   live_checks: Vec<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   blocked: Option<String>,
+  /// When the send first said it, in epoch milliseconds: the report is the answer that ended from then on.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  said_at: Option<i64>,
+}
+
+/// When the send under way said its step done, the word left standing for the send's end to take; none where it
+/// said nothing or the word cannot be read.
+pub(crate) async fn said_at(db: &DatabaseConnection, id: i64, node: Option<&str>) -> Option<i64> {
+  match agency_server::queue::settings::get(db, &said_done_key(id, node)).await {
+    Ok(kept) => serde_json::from_str::<SaidDone>(&kept?).ok()?.said_at,
+    Err(why) => {
+      eprintln!("job {id}: when its work was said done was not read: {}", why.detail);
+
+      None
+    }
+  }
 }
 
 /// What a send's end made of the word that its work is done (docs/job-review.md, 「The worker's word that the work
@@ -194,6 +210,7 @@ pub async fn say_done(
     heads: heads.clone(),
     live_checks,
     blocked,
+    said_at: said_at(&ground.db, id, node).await.or_else(|| Some(agency_server::now_ms())),
   };
   let kept = serde_json::to_string(&said).map_err(Refused::failed)?;
 
