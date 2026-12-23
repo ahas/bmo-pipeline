@@ -130,7 +130,7 @@ pub async fn pass(
   };
 
   // Whether the look ran is noted where it can be read back: a look that has stood stopped is told to the owner
-  // beside the items the take could not work, and let go by the next look that runs.
+  // in a notice of its own, and let go by the next look that runs.
   let looked = crate::queue::take::pass(db, vars, front, &standing, now).await;
 
   front.take_stall().noted(&looked, now);

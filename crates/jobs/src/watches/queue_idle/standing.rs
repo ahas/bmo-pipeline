@@ -128,7 +128,7 @@ pub struct Standing {
   /// (docs/agent-control.md, 「A take that cannot work an item says so」).
   pub failed: BTreeMap<i64, String>,
   /// What the last look that could not run whole at all said, once it has stood stopped long enough to be told:
-  /// the one sentence the owner is told beside the items the take could not work. None where the look has run
+  /// the one sentence the platform owner is told. None where the look has run
   /// (docs/agent-control.md, 「A take that cannot work an item says so」).
   pub stalled: Option<String>,
   /// Why a launch stands held for the machine's room, each reason with its figure; empty where the machine has
@@ -427,7 +427,7 @@ pub async fn held(
     .collect();
   Ok(Standing {
     failed: BTreeMap::new(),
-    // Both of what the take could not work are read into the standing by the pass that runs the look: the items'
+    // What the take could not work is read into the standing by the pass that runs the look: the items'
     // sentences from the rows that keep them, and this look's own from the process that ran it.
     stalled: None,
     open,

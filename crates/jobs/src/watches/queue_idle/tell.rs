@@ -6,7 +6,8 @@ use super::readiness::{
 use super::standing::{Open, Standing, for_accounts, open_of};
 use super::{
   AGENT_TOLD_PREFIX, NO_CANDIDATE_TOLD_PREFIX, PAUSED_TOLD_PREFIX, ROLE_TOLD_PREFIX, ROOM_TOLD_PREFIX,
-  TAKE_FAILED_OWED, TAKE_STOPPED_OWED, UNLAUNCHABLE_TOLD_PREFIX, UNUSED_OWED, UNUSED_SEEN_PREFIX, UNUSED_TOLD_PREFIX, room_of,
+  TAKE_FAILED_OWED, TAKE_STOPPED_OWED, UNLAUNCHABLE_TOLD_PREFIX, UNUSED_OWED, UNUSED_SEEN_PREFIX,
+  UNUSED_TOLD_PREFIX, room_of,
 };
 use crate::job_notices;
 use agency_server::Refusal;
@@ -146,7 +147,9 @@ async fn told_pairs(db: &DatabaseConnection, standing: &Standing) -> Result<BTre
   for pair in settings::named(db, UNUSED_TOLD_PREFIX).await.map_err(fault)? {
     let mut parts = pair.split(':');
     let item = parts.next().and_then(|item| item.parse::<i64>().ok());
-    let still = item.zip(parts.next()).is_some_and(|(item, to)| waiting.contains(&(item, to.to_owned())));
+    let still = item
+      .zip(parts.next())
+      .is_some_and(|(item, to)| waiting.contains(&(item, to.to_owned())));
 
     if still {
       told.insert(pair);
@@ -310,7 +313,9 @@ pub async fn tell_take_failures(
   accounts: &AccountService,
   standing: &Standing,
 ) -> Result<(), String> {
-  let (Some(receiver), Some(service)) = (Receiver::of(vars), JobService::of(vars)) else { return Ok(()) };
+  let (Some(receiver), Some(service)) = (Receiver::of(vars), JobService::of(vars)) else {
+    return Ok(());
+  };
   let mut failed: BTreeMap<Belongs, Vec<(Open, &String)>> = BTreeMap::new();
 
   for (&id, why) in &standing.failed {
@@ -351,7 +356,10 @@ pub async fn tell_take_failures(
         continue;
       }
       Err(why) => {
-        eprintln!("queue: whom to tell of the items {} could not have worked was not read: {why}", to.key());
+        eprintln!(
+          "queue: whom to tell of {}'s items the take could not work was not read: {why}",
+          to.key()
+        );
 
         continue;
       }

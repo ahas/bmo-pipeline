@@ -1476,7 +1476,9 @@ async fn each_receiver_is_told_of_its_own_seats_kept_from_work() {
     &Orderer::default(),
   );
 
-  agency_server::outbox::owe(db, &vars, Notice::instruction(legacy, Keep::Kept)).await.unwrap();
+  agency_server::outbox::owe(db, &vars, Notice::instruction(legacy, Keep::Kept))
+    .await
+    .unwrap();
   settings::set(db, "queue_agent_unused_told:1:coder:opus", "1").await.unwrap();
 
   let held = Standing {
@@ -1520,6 +1522,17 @@ async fn each_receiver_is_told_of_its_own_seats_kept_from_work() {
 
   peers.lock().unwrap().failing.clear();
   at(DUE).await;
+
+  let speakers: Vec<Value> = peers
+    .lock()
+    .unwrap()
+    .instructed()
+    .iter()
+    .skip(1)
+    .map(|body| body["agentName"].clone())
+    .collect();
+
+  assert_eq!(speakers, ["sv-a", "voice-3", "sv-b"]);
 
   assert_eq!(told(&peers)[2], ("agents-unused:account-8".to_owned(), json!(-800)));
 

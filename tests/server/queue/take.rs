@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use agency_jobs::queue::take;
 use agency_jobs::queue::take::{Ask, START, WAIT};
 use agency_jobs::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL};
+use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::GLOBAL_PLACE;
-use agency_server::queue::orderer::JobService;
+use agency_server::queue::orderer::{JobService, Orderer};
 use agency_server::role_agents::RoleAgent;
 use agency_server::run_pickup::{InFlight, keep};
 use agency_server::watches::machine::{LaunchHeld, tell_launch_held};
@@ -2531,6 +2532,7 @@ async fn receiving(db: &DatabaseConnection) {
 #[tokio::test]
 async fn each_receiver_is_told_of_the_items_of_its_own_the_take_could_not_work() {
   use agency_jobs::watches::queue_idle;
+  use agency_jobs::watches::queue_idle::{TAKE_FAILED_OWED, TAKE_STOPPED_OWED};
 
   let peers = Peers::default();
   let vars = stand(&peers).await;
@@ -2543,19 +2545,49 @@ async fn each_receiver_is_told_of_the_items_of_its_own_the_take_could_not_work()
     json!({ "id": 95, "state": "in_progress", "queueName": "project-3", "labels": { "account": "7" } }),
   );
 
+  // A stopped look's notice and one kept under the one key of every item, beside which the items are told.
+  let stopped = Standing {
+    stalled: Some("the job service answers nothing".to_owned()),
+    ..Standing::default()
+  };
+  let legacy = agency_server::watches::availability::owner_instruction(
+    TAKE_FAILED_OWED,
+    TAKE_FAILED_OWED,
+    "items the queue could not work".to_owned(),
+    "every item".to_owned(),
+    &Orderer::default(),
+  );
+
+  queue_idle::tell_stopped_look(db, &vars, &stopped).await.expect("told");
+  outbox::owe(db, &vars, Notice::instruction(legacy, Keep::Kept)).await.expect("owed");
+
   let mut read = standing(vec![item(96, GLOBAL_PLACE)], vec![]);
 
   read.failed = BTreeMap::from([(95, "first".to_owned()), (96, "second".to_owned())]);
   queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &read).await.expect("told");
 
-  let said: Vec<(Value, Value, Value)> = peers
-    .told("queue-take-failed")
+  assert_eq!(
+    outbox::owed(db, TAKE_FAILED_OWED).await.expect("read").into_keys().collect::<Vec<_>>(),
+    [":account-7", ":look", ":project-3"],
+    "the one key of every item is let go and the stopped look's stands"
+  );
+
+  let said: Vec<[Value; 4]> = peers
+    .told("queue-take-failed:")
     .iter()
-    .map(|body| (body["kind"].clone(), body["room"].clone(), body["said"]["order"].clone()))
+    .filter(|body| body["kind"] != TAKE_STOPPED_OWED)
+    .map(|body| {
+      ["kind", "room", "agentName"]
+        .map(|key| body[key].clone())
+        .into_iter()
+        .chain([body["said"]["order"].clone()])
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+    })
     .collect();
   let order = |item: i64, why: &str| {
-    let listed =
-      fill_marks(&QUEUE_IDLE.take_failed_item, &[("item", &item.to_string()), ("why", why)]);
+    let listed = fill_marks(&QUEUE_IDLE.take_failed_item, &[("item", &item.to_string()), ("why", why)]);
 
     json!(fill_marks(&QUEUE_IDLE.take_failed_order, &[("items", &listed)]))
   };
@@ -2563,8 +2595,8 @@ async fn each_receiver_is_told_of_the_items_of_its_own_the_take_could_not_work()
   assert_eq!(
     said,
     [
-      (json!("queue-take-failed:account-7"), json!(-700), order(96, "second")),
-      (json!("queue-take-failed:project-3"), json!(-300), order(95, "first")),
+      [json!("queue-take-failed:account-7"), json!(-700), json!("sv"), order(96, "second")],
+      [json!("queue-take-failed:project-3"), json!(-300), json!("voice-3"), order(95, "first")],
     ]
   );
 }
@@ -2629,7 +2661,9 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "one instruction for the stuck take");
 
-  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &read).await.expect("told again");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &read)
+    .await
+    .expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "the same failure stands, so nothing new is told");
 
@@ -2637,7 +2671,9 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
 
   both.failed = BTreeMap::from([(81, said.clone()), (82, "its ask would not be put".to_owned())]);
 
-  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &both).await.expect("told again");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &both)
+    .await
+    .expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 2, "the set of items changed, so it is told again");
 
@@ -2654,7 +2690,9 @@ async fn an_item_the_take_cannot_work_says_so_and_holds_nothing_else_up() {
 
   let clear = standing(vec![], vec![]);
 
-  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &clear).await.expect("let go");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &clear)
+    .await
+    .expect("let go");
 }
 
 // A failure is let go only by the road that failed having been worked: a look with no seat free to ask with, and a
@@ -2717,7 +2755,9 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
   let mut again = busy.clone();
 
   again.failed = failed.clone();
-  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &again).await.expect("told again");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &again)
+    .await
+    .expect("told again");
 
   assert_eq!(peers.told(TAKE_FAILED).len(), 1, "the same failure standing tells nobody afresh");
 
@@ -2730,7 +2770,9 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
 
   let clear = standing(vec![item(90, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
 
-  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &clear).await.expect("let go");
+  queue_idle::tell_take_failures(db, &vars, &accounts(&vars), &clear)
+    .await
+    .expect("let go");
 
   assert!(
     peers.saw("DELETE /instructions/"),
@@ -2740,8 +2782,8 @@ async fn a_failure_stands_until_the_road_that_failed_it_is_worked() {
 }
 
 // A look that cannot read the queue at all is told too (docs/agent-control.md, 「A take that cannot work an item
-// says so」): the whole look's failure stands beside the items the take could not work in the one instruction, told
-// only once it has stood stopped for `take_stall_seconds` (so one restart of the job service tells nobody), told
+// says so」): the whole look's failure is told to the platform owner in an instruction of its own, only once it has
+// stood stopped for `take_stall_seconds` (so one restart of the job service tells nobody), told
 // again where its cause changed, and let go by the first look that runs. It is kept by the process that looked,
 // since the store is often the thing such a look could not reach.
 #[tokio::test]
@@ -2768,7 +2810,7 @@ async fn a_look_that_cannot_run_is_told_once_it_has_stood_and_let_go_when_it_run
   assert!(stalled.said().contains("500"), "{}", stalled.said());
   assert!(peers.told(TAKE_FAILED).is_empty(), "a stop this young tells nobody");
 
-  // Once it has stood, the owner is told the sentence in the same instruction as the items.
+  // Once it has stood, the platform owner is told the sentence.
   let said = front.take_stall().told(past_span).expect("the stop has stood its span");
   let read = Standing {
     stalled: Some(said.clone()),
