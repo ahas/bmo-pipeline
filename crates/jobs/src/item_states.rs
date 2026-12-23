@@ -93,6 +93,8 @@ pub struct Job {
   pub held: bool,
   /// What that hold names, where the row names a kind: the wait's kind, the one thing it names, and from when.
   pub kind: Option<job_waits::Held>,
+  /// The oldest of the job's stage waits, read where it is held for a seat.
+  pub stage_wait: Option<StageWait>,
   /// The run its send goes out under, and the agent whose place runs its background work.
   pub run: Option<String>,
   pub agent: Option<String>,
@@ -118,6 +120,7 @@ impl Job {
       agent: self.agent.clone(),
       place: self.place.clone(),
       held: self.kind.clone(),
+      stage: self.stage_wait.clone(),
       parked: self.parked,
       question: self.question,
       check: self.check.clone(),
@@ -128,16 +131,18 @@ impl Job {
     }
   }
 
-  /// Where the wait on its hold leaves its place: a seat or the checkout it works in is `waiting-seat`, its
-  /// engine or the supply it runs on is `waiting-model`, and a work order its own launch is still reading is its
-  /// start. Once its send is out a work order is a wait no place names, so the place stays its job's own work and
+  /// Where the wait on its hold leaves its place: a seat, the checkout it works in or the machine's room for one is
+  /// `waiting-seat`, its engine or the supply it runs on is `waiting-model`, and a work order its own launch is still
+  /// reading is its start. Once its send is out a work order is a wait no place names, so the place stays its job's own work and
   /// `jobWaiting` says what it stands on. A hold naming no kind, and a kind that tells no place of its own, leave
   /// the reading of the job's own state to say it.
   fn held_place(&self) -> Option<&'static str> {
     let named = self.kind.as_ref()?.kind.as_str();
 
     match named {
-      agency_server::job_hold::SEAT | agency_server::job_hold::CHECKOUT => Some(WAITING_SEAT),
+      agency_server::job_hold::SEAT | agency_server::job_hold::CHECKOUT | agency_server::job_hold::ROOM => {
+        Some(WAITING_SEAT)
+      }
       agency_server::job_hold::ROAD | agency_server::job_hold::SUPPLY | agency_server::job_hold::CARD => {
         Some(WAITING_MODEL)
       }
@@ -276,6 +281,22 @@ fn carried_parts(parts: &[take::Part], comes: Vec<Option<bool>>) -> Vec<Value> {
       row
     })
     .collect()
+}
+
+/// Each job held for a seat given the oldest of its stage waits, whatever it says, as the reading of what a job
+/// waits on wants it.
+async fn give_stages(db: &DatabaseConnection, jobs: &mut BTreeMap<i64, Job>) {
+  let seated = |job: &Job| job.kind.as_ref().is_some_and(|held| held.kind == agency_server::job_hold::SEAT);
+
+  if !jobs.values().any(seated) {
+    return;
+  }
+
+  let mut stages = job_waits::stages_of_jobs(db).await;
+
+  for job in jobs.values_mut() {
+    job.stage_wait = stages.remove(&job.id);
+  }
 }
 
 /// The wait of the stage each job of the page stands in, by its item, for the jobs holding for a seat: the ones
@@ -635,7 +656,10 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     .map(|(id, item)| (id, closes::canonical_item(&item, &checkouts)))
     .collect();
   let jobs_read = under_way.is_some();
-  let jobs = under_way.unwrap_or_default();
+  let mut jobs = under_way.unwrap_or_default();
+
+  give_stages(&ground.db, &mut jobs).await;
+
   let stage_waits = stage_waits_of(&ground.db, &jobs).await;
   let named = named_items(service.as_ref(), &held, &stage_waits).await;
   let marks = crate::job_checks::Marks::read(&ground.db).await;
@@ -870,8 +894,10 @@ async fn under_ways(db: &DatabaseConnection, items: &[i64]) -> Option<BTreeMap<i
                   kind,
                   of: row.try_get("", "held_of").ok().flatten(),
                   since: row.try_get("", "wait_since").ok().flatten(),
+                  why: row.try_get("", "held_for").ok().flatten(),
                 }
               }),
+              stage_wait: None,
               run: row.try_get("", "run_name").ok().flatten(),
               agent: row.try_get("", "item_agent").ok().flatten(),
               place: row.try_get("", "place").ok().flatten(),

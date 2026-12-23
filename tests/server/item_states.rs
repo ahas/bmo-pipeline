@@ -49,6 +49,7 @@ fn job(id: i64, state: &str, stages: i64, stage: Option<i64>) -> Job {
     waits: None,
     held: false,
     kind: None,
+    stage_wait: None,
     run: Some(format!("job-{id}")),
     agent: Some("worker-01".to_owned()),
     place: None,
@@ -79,6 +80,7 @@ fn held_for(id: i64, state: &str, kind: &str, named: Option<&str>, since: i64) -
       kind: kind.to_owned(),
       of: named.map(str::to_owned),
       since: Some(since),
+      why: None,
     }),
     ..job(id, state, 0, None)
   }

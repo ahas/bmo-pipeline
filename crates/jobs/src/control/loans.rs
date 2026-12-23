@@ -12,6 +12,7 @@ use store::{all, one, run};
 use crate::control::refused;
 use crate::control::work::{called_off, hold, hold_job, noted_line};
 use crate::events::Watch;
+use crate::queue::take::CODE_ROOM;
 use agency_server::control::Refused;
 use agency_server::job_hold::Hold;
 use agency_server::places::Ground;
@@ -235,8 +236,8 @@ impl Borrower {
           }));
         }
         Ok(crate::control::support_growth::Growth::Not) => {}
-        Err(why) if why.code.as_deref() == Some("machine-room-held") => {
-          return Ok(Lending::Busy("machine-room-held", why.error));
+        Err(why) if why.code.as_deref() == Some(CODE_ROOM) => {
+          return Ok(Lending::Busy(CODE_ROOM, why.error));
         }
         Err(why) => return Err(why),
       }
@@ -447,7 +448,7 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
     .map_err(|why| why.error)?
     .ok_or_else(|| format!("job {id} is gone"))?;
   let mut moved = loan_watch(ground).await;
-  let mut told = false;
+  let mut told = None;
   let mut wanted = wanted;
   let taken = loop {
     release_ended(&ground.db).await.map_err(|why| why.detail)?;
@@ -461,8 +462,8 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
     for (at, repository) in wanted.iter().enumerate() {
       match borrower.lend(ground, &known, repository).await {
         Ok(Lending::Lent(lent)) => taken.push(lent),
-        Ok(Lending::Busy(..)) => {
-          busy = Some(at);
+        Ok(Lending::Busy(code, why)) => {
+          busy = Some((at, code, why));
           break;
         }
         // The job's own repository named in its own list is simply its own checkout.
@@ -475,7 +476,7 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
       }
     }
 
-    let Some(at) = busy else {
+    let Some((at, code, why)) = busy else {
       break taken;
     };
 
@@ -485,19 +486,23 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
 
     wanted.insert(0, waits_on.clone());
 
-    if !told {
-      told = true;
+    // Written again only as what holds the loan changes, so a figure that moves does not restart the wait.
+    if told != Some(code) {
+      told = Some(code);
 
-      let why = format!("{waits_on} checkout");
+      let (hold, line) = if code == CODE_ROOM {
+        let line = format!("Waiting for the machine's room: {why}");
 
-      hold_job(
-        ground,
-        id,
-        Some(Hold::naming(agency_server::job_hold::CHECKOUT, waits_on.clone(), why)),
-        false,
-      )
-      .await;
-      noted_line(ground, id, &format!("Waiting for a free checkout of {waits_on}")).await;
+        (Hold::bare(agency_server::job_hold::ROOM, why), line)
+      } else {
+        let hold =
+          Hold::naming(agency_server::job_hold::CHECKOUT, waits_on.clone(), format!("{waits_on} checkout"));
+
+        (hold, format!("Waiting for a free checkout of {waits_on}"))
+      };
+
+      hold_job(ground, id, Some(hold), false).await;
+      noted_line(ground, id, &line).await;
     }
 
     if called_off(ground, id).await {
@@ -507,7 +512,7 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
     next_look(&mut moved).await;
   };
 
-  if told {
+  if told.is_some() {
     hold_job(ground, id, None, false).await;
   }
 

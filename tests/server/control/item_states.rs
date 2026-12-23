@@ -4,6 +4,7 @@
 
 use agency_jobs::control::item_states::named;
 use agency_jobs::item_states;
+use agency_jobs::job_waits;
 use agency_jobs::queue::stage_waits::{self, StageWait};
 use agency_server::now_ms;
 use serde_json::{Value, json};
@@ -45,6 +46,13 @@ fn held_item(id: i64, state: &str, closes: &[(&str, &str)]) -> Value {
     state,
     json!({ "closeRecord": record, "assigneeName": "bmo-agency", "changedAt": now_ms() }),
   )
+}
+
+/// What the job's own read answers as `jobWaiting`.
+async fn job_s_own_wait(scratch: &Scratch, job: i64) -> Value {
+  let marks = job_waits::marks(scratch.db(), &[job]).await.unwrap();
+
+  job_waits::read(&marks[&job]).expect("the job waits").carried()
 }
 
 /// The job of an item under way, running a plan of `stages` and standing at `stage`.
@@ -330,6 +338,7 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
       asked: Some("coder-01".to_owned()),
       refused_at: None,
       busy: None,
+      held: None,
     },
   )
   .await
@@ -364,6 +373,21 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
     vec![vec![5], vec![6, 7]],
     "the items the stage wait names are read in one further call"
   );
+  assert_eq!(answer["items"][0]["jobWaiting"], job_s_own_wait(&scratch, 30).await);
+  assert_eq!(answer["items"][0]["jobWaiting"]["reason"], "seat-wait");
+
+  // Asked about again: the question tells the wait, and the item's own `wait` says nothing of it.
+  let mut asked = stage_waits::read(scratch.db(), 30, "stage-1").await.unwrap().unwrap();
+
+  asked.question = Some(12);
+  asked.why = None;
+  stage_waits::write(scratch.db(), &asked).await.unwrap();
+
+  let answer = item_states::read(&ground, &[5]).await;
+
+  assert_eq!(answer["items"][0]["jobWaiting"], job_s_own_wait(&scratch, 30).await);
+  assert_eq!(answer["items"][0]["jobWaiting"]["question"], 12);
+  assert_eq!(answer["items"][0]["wait"], Value::Null);
 }
 
 // A wait that names no thing says only what stands of it — a reason with no condition, or the words of a label

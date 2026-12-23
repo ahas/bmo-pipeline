@@ -4,10 +4,10 @@
 //! read of where an item stands gives, so a job's read, an item's place and the screen that shows them cannot say
 //! different things about what one job stands on.
 //!
-//! The answer is never a sentence. A hold's `heldFor` stays what it always was, the line the job's log and its
-//! orderer's notice carry, and the kind and the facts are written beside it by the reader that opened the hold,
-//! each naming its own wait. Each kind's value stands under the key that names the thing it names, as an item's
-//! wait parts do, and nothing beside it: a seat names the agent or the role behind it, a checkout names the
+//! The answer carries no sentence but `said`: the supervisor's reason for a `wait`, or the refusal a `room` wait
+//! was held by. A hold's `heldFor` stays what it always was, the line the job's log and its orderer's notice carry,
+//! and the kind and the facts are written beside it by the reader that opened the hold, each naming its own wait.
+//! Each kind's value stands under the key that names the thing it names, as an item's wait parts do, and nothing beside it: a seat names the agent or the role behind it, a checkout names the
 //! repository, a card names its service. The resting mark is read of agency's watches, so a wait held of a place
 //! standing on a node, or of a mark no watch of agency's names, is told as holding no facts rather than as holding
 //! no wait.
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use store::all;
 
 use crate::agency;
+use crate::queue::stage_waits::{self, StageWait};
 use agency_server::job_hold::ANSWER;
 use agency_server::job_hold::BACKGROUND_WORK;
 use agency_server::job_hold::CARD;
@@ -27,6 +28,7 @@ use agency_server::job_hold::CHECKOUT;
 use agency_server::job_hold::COMMAND;
 use agency_server::job_hold::KINDS;
 use agency_server::job_hold::REVIEW;
+use agency_server::job_hold::ROOM;
 use agency_server::job_hold::SEAT;
 
 /// What a hold on a row says, read back off it.
@@ -35,6 +37,8 @@ pub struct Held {
   pub kind: String,
   pub of: Option<String>,
   pub since: Option<i64>,
+  /// The sentence the hold was written with.
+  pub why: Option<String>,
 }
 
 /// One thing a job's send or its round stands on, as the record of the program that made it says: what was run,
@@ -85,8 +89,11 @@ pub struct Waiting {
   pub checkout: Option<String>,
   /// The card service a `card` wait waits on.
   pub service: Option<String>,
-  /// The question an `answer` wait waits on.
+  /// The question an `answer` wait waits on, or a `seat` wait whose stage ask is open.
   pub question: Option<i64>,
+  /// The code telling why a `seat` wait still stands, and the words that go with a `seat` or `room` wait.
+  pub reason: Option<String>,
+  pub said: Option<String>,
   /// Whether the job gave its checkout up while that question or that review waits.
   pub parked: Option<bool>,
   /// The check a `review` wait stands at: the report is before its orderer for it.
@@ -113,6 +120,8 @@ impl Waiting {
       "checkout": self.checkout,
       "service": self.service,
       "question": self.question,
+      "reason": self.reason,
+      "said": self.said,
       "parked": self.parked,
       "check": self.check,
       "orderer": self.orderer,
@@ -131,6 +140,8 @@ pub struct Job {
   /// The queue whose seats the job's stages take, as its stage seats keep it.
   pub place: Option<String>,
   pub held: Option<Held>,
+  /// The oldest of the job's stage waits, read where it is held for a seat.
+  pub stage: Option<StageWait>,
   /// Whether the job gave its checkout up while the owner's question waits, and that question.
   pub parked: bool,
   pub question: Option<i64>,
@@ -200,9 +211,16 @@ fn held_wait(job: &Job, held: &Held) -> Option<Waiting> {
     SEAT => {
       waiting.place = job.place.clone().filter(|_| named != job.agent);
       waiting.seat = named;
+
+      if let Some(stage) = &job.stage {
+        waiting.reason = stage.reason().map(str::to_owned);
+        waiting.question = stage.question;
+        waiting.said = stage.why.clone().filter(|_| stage.question.is_none());
+      }
     }
     CHECKOUT => waiting.checkout = named,
     CARD => waiting.service = named,
+    ROOM => waiting.said = held.why.clone(),
     _ => {}
   }
 
@@ -331,7 +349,7 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
 
   let rows = match all(
     db,
-    r#"SELECT "id", "state", "run_name", "item_agent", "stage_seats"::jsonb ->> 'place' AS "place", "held_kind", "held_of", "wait_since",
+    r#"SELECT "id", "state", "run_name", "item_agent", "stage_seats"::jsonb ->> 'place' AS "place", "held_for", "held_kind", "held_of", "wait_since",
               "review_parked", "review_question", "review_check", "review_waits", "review_step", "review_since",
               COALESCE(NULLIF("ordered_by", ''), "holder_name") AS "orderer"
        FROM "jobs" WHERE "id" IN (SELECT jsonb_array_elements($1::jsonb)::bigint)"#,
@@ -347,6 +365,10 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
   };
 
   let run_waits = agency::waits_told().await;
+  let seated = rows
+    .iter()
+    .any(|row| row.try_get::<String>("", "held_kind").is_ok_and(|kind| kind == SEAT));
+  let mut stages = if seated { stages_of_jobs(db).await } else { BTreeMap::new() };
 
   Some(
     rows
@@ -357,13 +379,17 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
           kind,
           of: row.try_get("", "held_of").ok().flatten(),
           since: row.try_get("", "wait_since").ok().flatten(),
+          why: row.try_get("", "held_for").ok().flatten(),
         });
 
         let run: Option<String> = row.try_get("", "run_name").ok().flatten();
 
+        let id = row.try_get::<i64>("", "id").ok()?;
+
         Some((
-          row.try_get::<i64>("", "id").ok()?,
+          id,
           Job {
+            stage: stages.remove(&id),
             state: row.try_get("", "state").ok()?,
             run_wait: run.as_deref().and_then(|run| run_waits.run(run)).cloned(),
             agent: row.try_get("", "item_agent").ok().flatten(),
@@ -381,6 +407,15 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
       })
       .collect(),
   )
+}
+
+/// The oldest stage wait of each job; none where they were not read, which leaves a `seat` wait saying no reason.
+pub(crate) async fn stages_of_jobs(db: &DatabaseConnection) -> BTreeMap<i64, StageWait> {
+  stage_waits::oldest_of_jobs(db).await.unwrap_or_else(|why| {
+    eprintln!("the stage waits were not read: {why}");
+
+    BTreeMap::new()
+  })
 }
 
 /// What each of `members` waits on, filled in as `jobWaiting` beside the `heldFor` sentence it has always

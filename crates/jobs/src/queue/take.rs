@@ -41,6 +41,7 @@ mod failures;
 mod held_text;
 mod launch;
 mod matching;
+mod stage_reasons;
 
 pub use answers::answered;
 pub use ask::{Ask, by_question, holding, open, standing_asks};
@@ -48,7 +49,7 @@ pub use asks::retold_now;
 pub use ends::{Named, parts_come};
 pub use failures::{answer_failed, failures};
 pub use held_text::{Part, Wait, choices, kept, parts_of, waits_of, waits_said};
-pub use matching::{held_by, job_item, may_ask, serves_stage, top_item};
+pub use matching::{held_by, job_item, may_ask, serves_stage, stage_held, top_item};
 
 use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, serves};
@@ -104,6 +105,10 @@ pub const CODE_KEPT: &str = "start-kept";
 /// A look at the take could not work this item at all, so the queue says nothing else about it until a look can
 /// (docs/agent-control.md, 「A take that cannot work an item says so」). A screen has fixed words for this code.
 pub const CODE_FAILED: &str = "take-failed";
+/// A seat is ready for the item or the stage, and no look has given it one yet.
+pub const CODE_COULD_START: &str = "could_start";
+/// Every seat ready for a stage holds another ask open.
+pub const CODE_AGENTS_ASKING: &str = "agents_asking";
 /// The settings key prefix each failed item's record is kept under, by its number: the road of the take that
 /// failed it, the sentence said of it, and the moment it was kept.
 pub const FAILED_PREFIX: &str = "queue_take_failed:";
@@ -330,6 +335,7 @@ async fn seat_asks(
   held: &mut BTreeMap<i64, Ask>,
   still_kept: &BTreeSet<String>,
   failed: &mut BTreeMap<i64, Failure>,
+  unasked: &mut BTreeSet<(i64, String)>,
 ) {
   let &Looking {
     db,
@@ -370,6 +376,7 @@ async fn seat_asks(
           agent.name, wait.key, wait.item
         );
         failed.insert(wait.item, Failure::of(Step::Ask, format!("its stage ask would not be put: {why}")));
+        unasked.insert((wait.job, wait.key.clone()));
       }
     }
 
@@ -466,6 +473,7 @@ pub async fn pass(
     }
   }
 
+  let began = waits;
   let asks = standing_asks(db).await.map_err(|why| why.detail)?;
   // Read after the asks, so a stage answered just before this look shows as a promise.
   let promised = crate::control::work::promised_seats(front.ground()).await?;
@@ -496,7 +504,7 @@ pub async fn pass(
     // stage a seat, and a wait a seat can no longer take is taken back.
     let seat = seats.get(ask.agent.as_str()).copied();
 
-    if let Some(wait) = waits.iter().find(|wait| wait.question == Some(ask.question)).cloned() {
+    if let Some(wait) = began.iter().find(|wait| wait.question == Some(ask.question)).cloned() {
       stage_ask_tended(&looking, ask, &wait, seat, &mut failed).await;
 
       continue;
@@ -540,6 +548,8 @@ pub async fn pass(
   let still_kept: BTreeSet<String> =
     stood.into_iter().filter(|ask| ask.state == PENDING).map(|ask| ask.agent).collect();
 
+  let mut unasked: BTreeSet<(i64, String)> = BTreeSet::new();
+
   if Receiver::of(vars).is_some() {
     for agent in standing.agents.iter().filter(|agent| seat_ready(standing, agent)) {
       // A seat with an ask standing as the look began asks again only where that ask is its kept answer still.
@@ -552,9 +562,22 @@ pub async fn pass(
         continue;
       }
 
-      seat_asks(&looking, agent, &mut waits, &mut open_questions, &mut held, &still_kept, &mut failed)
-        .await;
+      seat_asks(
+        &looking,
+        agent,
+        &mut waits,
+        &mut open_questions,
+        &mut held,
+        &still_kept,
+        &mut failed,
+        &mut unasked,
+      )
+      .await;
     }
+  }
+
+  if let Err(why) = stage_reasons::noted(&looking, &began, &unasked).await {
+    eprintln!("queue: why the stages wait was not noted: {why}");
   }
 
   // What this look could not work is kept, so the minute pass reads it back onto each item's row. What stands from

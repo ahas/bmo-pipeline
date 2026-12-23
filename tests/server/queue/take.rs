@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use agency_jobs::queue::stage_waits;
 use agency_jobs::queue::take;
 use agency_jobs::queue::take::{Ask, START, WAIT};
 use agency_jobs::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL};
@@ -3140,6 +3141,7 @@ fn a_stage_wait(job: i64, item: i64, key: &str) -> agency_jobs::queue::stage_wai
     asked: None,
     refused_at: None,
     busy: None,
+    held: None,
   }
 }
 
@@ -4131,4 +4133,107 @@ async fn a_start_answer_moves_a_stage_waiting_for_a_busy_agent() {
   assert_eq!(seats, 1, "the stage's seat is the one that asked");
   assert!(agency_server::queue::stops::job_move_reason(db, 73).await.unwrap().is_some());
   assert!(agency_jobs::queue::stage_waits::read(db, 73, "implementation").await.unwrap().is_none());
+}
+
+// Each line of what holds a stage that has no question and no `wait` answer (docs/api.md, 「assignments and
+// jobs」), and a free seat never read as the seats being busy.
+#[test]
+fn a_stage_says_the_first_thing_that_holds_it() {
+  let coder = |name: &str| seat(name, Some(GLOBAL_PLACE));
+  let wait = a_stage_wait(71, 41, "implementation");
+  let held = |read: &Standing, wait: &_, asks: &[Ask], promised: &[&str], unasked: bool| {
+    let promised = promised.iter().map(|name| (*name).to_owned()).collect();
+
+    take::stage_held(read, wait, asks, &promised, unasked, 1_000_000_000)
+  };
+  let one = standing(vec![], vec![coder("coder-a")]);
+  let two = standing(vec![], vec![coder("coder-a"), coder("coder-b")]);
+  let other_item = [ask_of(30, "coder-a", "open")];
+
+  let mut refused = wait.clone();
+  refused.refused_at = Some(1_000_000_000);
+  assert_eq!(held(&one, &refused, &[], &[], false), "launch-refused");
+  assert_eq!(held(&one, &wait, &[], &[], true), "take-failed");
+  assert_eq!(held(&one, &wait, &[ask_of(41, "coder-b", "open")], &[], false), "supervisor-answer");
+  assert_eq!(held(&standing(vec![], vec![]), &wait, &[], &[], false), "no-seat-of-place");
+  assert_eq!(held(&one, &wait, &[], &[], false), "could_start");
+  assert_eq!(held(&two, &wait, &other_item, &[], false), "could_start");
+  assert_eq!(held(&one, &wait, &other_item, &[], false), "agents_asking");
+  assert_eq!(held(&one, &wait, &[], &["coder-a"], false), "agents_busy");
+  assert_eq!(held(&two, &wait, &[], &["coder-a"], false), "could_start");
+
+  // An engine at its limit makes its seat unusable too, and the limit is what is said.
+  let mut full = one.clone();
+  full.limited = ["coder-a".to_owned()].into();
+  full.unusable = [("coder-a".to_owned(), "all of its runs".to_owned())].into();
+  assert_eq!(held(&full, &wait, &[], &[], false), "server-concurrency");
+
+  let mut peaking = one.clone();
+  peaking.peak = [("coder-a".to_owned(), 1)].into();
+  assert_eq!(held(&peaking, &wait, &[], &[], false), "agents_peak_resting");
+
+  let mut resting = one.clone();
+  resting.agents[0].rest = true;
+  assert_eq!(held(&resting, &wait, &[], &[], false), "agents_resting");
+
+  let mut unusable = one.clone();
+  unusable.unusable = [("coder-a".to_owned(), "its road is blocked".to_owned())].into();
+  assert_eq!(held(&unusable, &wait, &[], &[], false), "agents_unusable");
+
+  let mut working = one.clone();
+  working.carrying = vec!["coder-a".to_owned()];
+  assert_eq!(held(&working, &wait, &[], &[], false), "agents_busy");
+}
+
+// A look writes why each stage still waits and tells the job as changed only where that differs: once as the
+// question is put, not by a look that changes nothing. A record kept before the reason was held is written too, and
+// one forgotten is not brought back.
+#[tokio::test]
+async fn a_look_notes_why_a_stage_waits_and_tells_its_job_as_changed_once() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let front = crate::support::grounds::front_on(db, house.path());
+  let mut changed = front.ground().events.subscribe_wire(Some(vec!["job.changed".to_owned()]));
+  let mut told = move || std::iter::from_fn(|| changed.ready()).count();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+
+  let mut legacy = serde_json::to_value(a_stage_wait(71, 41, "implementation")).unwrap();
+  legacy.as_object_mut().unwrap().remove("held");
+  scratch
+    .run(
+      r#"INSERT INTO "settings" ("key", "value") VALUES ('stage_seat_wait:71:implementation', $1)"#,
+      vec![legacy.to_string().into()],
+    )
+    .await;
+
+  let mut busy = seat("coder-a", Some(GLOBAL_PLACE));
+  busy.rest = true;
+  let resting = standing(vec![], vec![busy]);
+
+  take::pass(db, &vars, &front, &resting, now_ms()).await.expect("the take looked");
+
+  let kept = stage_waits::read(db, 71, "implementation").await.unwrap().unwrap();
+
+  assert_eq!(kept.held.as_deref(), Some("agents_resting"));
+  assert_eq!(told(), 1);
+  take::pass(db, &vars, &front, &resting, now_ms()).await.expect("the take looked");
+  assert_eq!(told(), 0);
+
+  let free = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &front, &free, now_ms()).await.expect("the take looked");
+  assert_eq!(told(), 1, "the question put is told once");
+  take::pass(db, &vars, &front, &free, now_ms()).await.expect("the take looked");
+  assert_eq!(told(), 0);
+
+  stage_waits::forget(db, 71, "implementation").await.unwrap();
+
+  assert!(!stage_waits::note_held(db, 71, "implementation", Some("agents_busy")).await.unwrap());
+  assert!(stage_waits::read(db, 71, "implementation").await.unwrap().is_none());
 }

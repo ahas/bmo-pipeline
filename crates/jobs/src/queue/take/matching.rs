@@ -1,12 +1,16 @@
 use super::ask::Ask;
 use super::held_text::waits_said;
-use super::{CODE_ANSWER, CODE_CHECKOUT, CODE_KEPT, CODE_LAUNCH, CODE_ROOM, CODE_WAIT, PENDING};
+use super::{
+  CODE_AGENTS_ASKING, CODE_ANSWER, CODE_CHECKOUT, CODE_COULD_START, CODE_FAILED, CODE_KEPT, CODE_LAUNCH,
+  CODE_LIMIT, CODE_NO_SEAT, CODE_ROOM, CODE_WAIT, PENDING,
+};
 use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, open_of, serves};
 use agency_server::role_agents::RoleAgent;
+use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether a seat may ask about an item: the machine has room for a launch, the seat may ask at all, and the
 /// account whose open item it would be offered for has it (docs/agent-control.md, 「A launch waits for room」).
@@ -130,6 +134,77 @@ pub fn serves_stage(agent: &RoleAgent, wait: &StageWait) -> bool {
     }
     .may_seat(agent)
     && agent.stands_on(wait.node.as_deref())
+}
+
+/// What holds a stage wait that has no question and no `wait` answer, the first that holds of the list in
+/// docs/api.md, 「assignments and jobs」. `asks` are the asks standing, `promised` the seats promised to live jobs
+/// and `unasked` whether this look could not put the stage's ask.
+pub fn stage_held(
+  standing: &Standing,
+  wait: &StageWait,
+  asks: &[Ask],
+  promised: &BTreeSet<String>,
+  unasked: bool,
+  now: i64,
+) -> &'static str {
+  let again = QUEUE_IDLE.ask_again_seconds.saturating_mul(1000);
+  let open = || asks.iter().filter(|ask| ask.state == "open");
+
+  if wait.refused_at.is_some_and(|refused| now - refused < again) {
+    return CODE_LAUNCH;
+  }
+
+  if unasked {
+    return CODE_FAILED;
+  }
+
+  if open().any(|ask| ask.item == wait.item) {
+    return CODE_ANSWER;
+  }
+
+  let able: Vec<&RoleAgent> = standing
+    .agents
+    .iter()
+    .filter(|agent| agent.enabled && serves_stage(agent, wait))
+    .collect();
+
+  if able.is_empty() {
+    return CODE_NO_SEAT;
+  }
+
+  let ready: Vec<&RoleAgent> = able
+    .iter()
+    .copied()
+    .filter(|agent| seat_ready(standing, agent) && !promised.contains(&agent.name))
+    .collect();
+
+  if ready.iter().any(|agent| !open().any(|ask| ask.agent == agent.name)) {
+    return CODE_COULD_START;
+  }
+
+  if !ready.is_empty() {
+    return CODE_AGENTS_ASKING;
+  }
+
+  if able.iter().all(|agent| standing.limited.contains(&agent.name)) {
+    return CODE_LIMIT;
+  }
+
+  if able.iter().all(|agent| !agent.rest && standing.peak.contains_key(&agent.name)) {
+    return "agents_peak_resting";
+  }
+
+  if able.iter().all(|agent| standing.rests(agent)) {
+    return "agents_resting";
+  }
+
+  let unusable = able.iter().any(|agent| {
+    !standing.carrying.contains(&agent.name)
+      && !standing.rests(agent)
+      && (standing.unusable.contains_key(&agent.name) || agent.provider.is_none() || agent.model.is_none())
+  });
+
+  if unusable { "agents_unusable" } else { "agents_busy" }
 }
 
 /// The stage wait at its job and key changed as `change` does, where it still stands.

@@ -8,11 +8,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use agency_jobs::control::loans::{Borrower, Lending, lend_job, wire_job};
 use agency_jobs::control::work::{launched, publish};
 use agency_server::now_ms;
+use agency_server::peers::Asking;
+use agency_server::peers::node::{NodeRow, NodeService, Standing};
 use agency_server::places::loan_branch::standing_branch;
 use agency_server::queue::holds::release_ended;
 use agency_server::queue::workers::workers;
@@ -585,4 +588,96 @@ async fn a_machine_at_its_count_of_jobs_still_makes_a_checkout_for_a_loan() {
     .expect("the send's end");
 
   assert_eq!(lent_to(&scratch, 23).await, vec!["ui-w2".to_owned()], "the loan made its checkout");
+}
+
+// A node service whose reading of this machine says it has no memory left while `short` is set.
+struct Machine {
+  short: Arc<AtomicBool>,
+}
+
+impl NodeService for Machine {
+  fn link_up<'a>(&'a self, _node: &'a str) -> Asking<'a, bool> {
+    Box::pin(async { Ok(false) })
+  }
+
+  fn node_rows(&self) -> Asking<'_, Vec<NodeRow>> {
+    Box::pin(async { Ok(vec![]) })
+  }
+
+  fn ssh_login<'a>(&'a self, _node: &'a str) -> Asking<'a, Option<Vec<String>>> {
+    Box::pin(async { Ok(None) })
+  }
+
+  fn machine_standing(&self) -> Asking<'_, Standing> {
+    let available = if self.short.load(Ordering::Relaxed) { 0.0 } else { 1000.0 };
+    let standing = json!({
+      "reading": {
+        "at": 0, "load1": 0.0, "threads": 8, "memTotalGb": 1000.0, "memAvailableGb": available,
+        "swapTotalGb": 0.0, "swapFreeGb": 0.0, "diskFreeGb": null, "memory": null, "cpu": null,
+      },
+      "alerts": [], "browsers": 0, "scopes": [], "largest": [],
+    });
+
+    Box::pin(async { Ok(serde_json::from_value(standing).unwrap()) })
+  }
+}
+
+// A loan the machine has no room for waits as `room`, saying the refusal, and is made once there is room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loan_the_machine_has_no_room_for_waits_as_room() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (_peers, vars) = crate::support::peers::stand().await;
+  let mut ground = seeded_with(scratch.db(), home.path(), &vars).await;
+  let short = Arc::new(AtomicBool::new(true));
+  ground.peers.node = Arc::new(Machine { short: short.clone() });
+  let ground = Arc::new(ground);
+  let ui = home.path().join("ui");
+
+  repository_of_one_commit(&home.path().join("helper"));
+  repository_of_one_commit(&ui);
+  repository(scratch.db(), "helper", &at(&home.path().join("helper")), &[]).await;
+  repository(scratch.db(), "ui", &at(&ui), &[]).await;
+  job(&scratch, 23, 230, "starting", Some("ui")).await;
+
+  let lending = {
+    let ground = ground.clone();
+
+    tokio::spawn(async move { lend_job(&ground, 23).await })
+  };
+  let mut waits = None;
+
+  for _ in 0..400 {
+    waits = held_for(&scratch, 23).await;
+
+    if waits.is_some() {
+      break;
+    }
+
+    tokio::time::sleep(Duration::from_millis(25)).await;
+  }
+
+  let kind: String = store::one(scratch.db(), r#"SELECT "held_kind" FROM "jobs" WHERE "id" = 23"#, vec![])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get("", "held_kind")
+    .unwrap();
+
+  assert_eq!(kind, agency_server::job_hold::ROOM);
+  assert!(waits.as_deref().is_some_and(|why| why.contains("short")), "{waits:?}");
+
+  short.store(false, Ordering::Relaxed);
+  publish(&ground, "job.ended", json!({ "id": 30 }));
+
+  let lent = tokio::time::timeout(Duration::from_secs(30), lending)
+    .await
+    .expect("the loan is made once there is room")
+    .unwrap()
+    .unwrap()
+    .expect("lent");
+
+  assert_eq!(lent.len(), 1);
+  assert_eq!(held_for(&scratch, 23).await, None);
 }

@@ -11,6 +11,7 @@ use agency_jobs::agency::RunWaits;
 use agency_jobs::control::work::hold_job;
 use agency_jobs::job_waits;
 use agency_jobs::job_waits::{Held, Job};
+use agency_jobs::queue::stage_waits::StageWait;
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::job_hold::Hold;
@@ -284,6 +285,7 @@ fn each_hold_names_its_own_wait_and_the_one_thing_it_names() {
       kind: kind.to_owned(),
       of: named.map(str::to_owned),
       since: Some(since),
+      why: None,
     };
     let waiting = job_waits::read(&job("running", "job-waits-held", Some(held))).expect("a hold is a wait");
 
@@ -313,6 +315,7 @@ fn each_hold_names_its_own_wait_and_the_one_thing_it_names() {
       kind: agency_server::job_hold::SEAT.to_owned(),
       of: Some(named.to_owned()),
       since: Some(since),
+      why: None,
     };
     let waiting = job_waits::read(&Job {
       place: Some("project-3".to_owned()),
@@ -330,6 +333,7 @@ fn a_hold_naming_no_kind_that_is_known_tells_no_wait() {
     kind: "something-new".to_owned(),
     of: None,
     since: Some(400),
+    why: None,
   };
 
   assert_eq!(job_waits::read(&job("running", "job-waits-unknown", Some(held))).map(|w| w.kind), None);
@@ -546,4 +550,57 @@ async fn a_live_job_off_the_model_never_answers_its_wait_or_its_moment_as_null()
 
   agency_server::run_waits::released(rested);
   agency_server::run_waits::released(stood);
+}
+
+// A seat wait says the first of the open ask, the `wait` answer and what the take found; a job in a busy agent's
+// line that no look has read says nothing, and a room wait says the refusal.
+#[test]
+fn a_seat_or_room_wait_says_why_it_stands() {
+  let held = |kind: &str| Held {
+    kind: kind.to_owned(),
+    of: Some("coder".to_owned()),
+    since: Some(400),
+    why: Some("No checkout of web is held while the machine is short: memory".to_owned()),
+  };
+  let told = |stage: Option<StageWait>| {
+    let waiting = job_waits::read(&Job {
+      stage,
+      ..job("running", "job-waits-why", Some(held(agency_server::job_hold::SEAT)))
+    })
+    .expect("a hold is a wait");
+
+    (waiting.reason, waiting.said, waiting.question)
+  };
+  let read = StageWait {
+    held: Some("agents_busy".to_owned()),
+    ..StageWait::default()
+  };
+  let answered = StageWait {
+    why: Some("after the release".to_owned()),
+    ..read.clone()
+  };
+  let asked = StageWait {
+    question: Some(12),
+    ..answered.clone()
+  };
+  let code = |code: &str| Some(code.to_owned());
+
+  assert_eq!(told(Some(asked)), (code("supervisor-answer"), None, Some(12)));
+  assert_eq!(told(Some(answered)), (code("seat-wait"), code("after the release"), None));
+  assert_eq!(told(Some(read)), (code("agents_busy"), None, None));
+  assert_eq!(told(Some(StageWait::default())), (code("could_start"), None, None));
+
+  let busy = StageWait {
+    busy: Some("worker-01".to_owned()),
+    ..StageWait::default()
+  };
+
+  assert_eq!(told(Some(busy)), (None, None, None));
+  assert_eq!(told(None), (None, None, None));
+
+  let room = job_waits::read(&job("starting", "job-waits-room", Some(held(agency_server::job_hold::ROOM))))
+    .expect("a hold is a wait");
+
+  assert_eq!((room.kind, room.reason, room.checkout), (agency_server::job_hold::ROOM, None, None));
+  assert_eq!(room.said, held(agency_server::job_hold::ROOM).why);
 }

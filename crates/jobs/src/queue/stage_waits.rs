@@ -2,8 +2,11 @@
 //! for one by its role or model alone, and stands with this record written until the supervisor names the agent
 //! (docs/job-review.md, 「Stages」). One record stands a stage, kept as a settings row under its job and stage key.
 
-use sea_orm::ConnectionTrait;
+use std::collections::BTreeMap;
 
+use sea_orm::{ConnectionTrait, DatabaseConnection};
+
+use crate::queue::take::{CODE_ANSWER, CODE_COULD_START, CODE_WAIT};
 use agency_server::queue::settings;
 
 /// The settings key prefix each stage wait is kept under, `<job>:<key>` after it: the job's number and the stage
@@ -46,6 +49,30 @@ pub struct StageWait {
   /// The agent another job holds, where the stage names it and still waits in its line.
   #[serde(default)]
   pub busy: Option<String>,
+  /// The code the take's last look found this stage held by, none while its question or its `wait` answer says it
+  /// itself and before any look read it.
+  #[serde(default)]
+  pub held: Option<String>,
+}
+
+impl StageWait {
+  /// The code that tells why the stage still waits: its open ask, else its `wait` answer, else what the take last
+  /// found; none for a job waiting in a busy agent's line that no look has read (docs/api.md, 「assignments and
+  /// jobs」).
+  pub fn reason(&self) -> Option<&str> {
+    if self.question.is_some() {
+      return Some(CODE_ANSWER);
+    }
+
+    if self.why.is_some() {
+      return Some(CODE_WAIT);
+    }
+
+    match &self.held {
+      Some(code) => Some(code),
+      None => self.busy.is_none().then_some(CODE_COULD_START),
+    }
+  }
 }
 
 fn record_key(job: i64, key: &str) -> String {
@@ -74,9 +101,31 @@ pub async fn write_again(db: &impl ConnectionTrait, wait: &StageWait) -> Result<
     next.waiting_for = before.waiting_for;
     next.asked = before.asked;
     next.refused_at = before.refused_at;
+    next.held = before.held;
   }
 
   write(db, &next).await
+}
+
+/// The held code of the job's stage record changed to `held`, only where the record still reads as it was read
+/// here: one forgotten or rewritten meanwhile is left as it stands.
+pub async fn note_held(db: &DatabaseConnection, job: i64, key: &str, held: Option<&str>) -> Result<bool, String> {
+  let name = record_key(job, key);
+  let Some(text) = settings::get(db, &name).await.map_err(|why| why.detail)? else { return Ok(false) };
+  let Ok(mut wait) = serde_json::from_str::<StageWait>(&text) else { return Ok(false) };
+
+  wait.held = held.map(str::to_owned);
+
+  let next = serde_json::to_string(&wait).map_err(|why| why.to_string())?;
+  let written = store::run(
+    db,
+    r#"UPDATE "settings" SET "value" = $1 WHERE "key" = $2 AND "value" = $3"#,
+    vec![next.into(), name.into(), text.into()],
+  )
+  .await
+  .map_err(|why| why.to_string())?;
+
+  Ok(written > 0)
 }
 
 /// The record of the job's stage gone, where there was one.
@@ -123,4 +172,15 @@ pub async fn every(db: &impl ConnectionTrait) -> Result<Vec<StageWait>, String> 
   waits.sort_by(|a, b| (a.since, a.job, &a.key).cmp(&(b.since, b.job, &b.key)));
 
   Ok(waits)
+}
+
+/// The oldest stage wait of each job, by the job's number.
+pub async fn oldest_of_jobs(db: &impl ConnectionTrait) -> Result<BTreeMap<i64, StageWait>, String> {
+  let mut oldest = BTreeMap::new();
+
+  for wait in every(db).await? {
+    oldest.entry(wait.job).or_insert(wait);
+  }
+
+  Ok(oldest)
 }
