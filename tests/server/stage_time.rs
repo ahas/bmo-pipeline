@@ -55,8 +55,8 @@ fn what_a_send_is_doing_is_read_off_what_it_stands_in() {
   assert_eq!(read(true, false, &["sleep 600"], &[]), Doing::Other);
   assert_eq!(read(true, false, &["bmo wait run 4"], &["cargo test"]), Doing::Check);
   assert_eq!(read(true, false, &["bmo wait run 4"], &[]), Doing::Other);
-  assert_eq!(read(true, false, &["bmo-testbed wait run 4"], &[]), Doing::Other);
-  assert_eq!(read(false, true, &[], &["bmo-testbed wait run 4"]), Doing::Other);
+  assert_eq!(read(true, false, &["bmo-testbed wait run 4"], &[]), Doing::Check);
+  assert_eq!(read(false, true, &[], &["bmo-testbed wait run 4"]), Doing::Check);
   assert_eq!(read(false, true, &[], &["cargo test"]), Doing::Check);
   assert_eq!(read(false, true, &[], &[]), Doing::Model, "a rest on a subagent");
   assert_eq!(read(false, true, &[], &["bun run dev"]), Doing::Other);

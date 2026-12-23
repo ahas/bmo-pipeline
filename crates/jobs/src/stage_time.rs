@@ -227,10 +227,10 @@ pub fn doing(wait: Option<&RunWait>) -> Doing {
     standing.clone_from(&background);
   }
 
-  // A wait stands for the background commands it waits for, and is no check where there is none.
+  // A wait stands for the background commands it waits for, and for itself where there is none.
   let awaited: Vec<&str> = background.iter().copied().filter(|command| !is_wait(command)).collect();
 
-  if standing.iter().any(|command| is_wait(command)) {
+  if !awaited.is_empty() && standing.iter().any(|command| is_wait(command)) {
     standing.retain(|command| !is_wait(command));
     standing.extend(awaited);
   }
