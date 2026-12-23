@@ -1,7 +1,7 @@
 //! The ordered take (docs/agent-control.md, 「A free seat asks for the top item of its place」): a free seat of a
 //! place asks its supervisor for the top item of that place it could take, in the queue's own order, in one notice
-//! that stands while the ask is open and is taken back when the item moves; no seat asks while the machine holds
-//! launches, and an answer `start` already given for the machine's room or a checkout still at work is kept and
+//! that stands while the ask is open and is taken back when the item moves; no seat asks about an item while the
+//! machine holds launches, and an answer `start` already given for the machine's room or a checkout still at work is kept and
 //! carried out by itself once the block has passed; the answer `start` reads the item itself and takes its lease,
 //! its checkout and its run, and a launch that never started leaves neither a lease nor a hold behind; the answer
 //! `wait` leaves the item where it stands in the order, with its reason and what it waits for, and it is asked
@@ -1887,8 +1887,8 @@ async fn a_kept_answer_is_carried_out_on_the_take_s_own_next_look() {
   );
 }
 
-// No seat asks while the machine holds launches — the same reading a launch is refused by — so no answer is spent
-// on a launch that could not start (docs/agent-control.md, 「A launch waits for room」).
+// No seat asks about an item while the machine holds launches — the same reading a launch is refused by — so no
+// answer is spent on a launch that could not start (docs/agent-control.md, 「A launch waits for room」).
 #[tokio::test]
 async fn no_seat_asks_while_the_machine_holds_launches() {
   let peers = Peers::default();

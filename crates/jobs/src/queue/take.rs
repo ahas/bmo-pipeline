@@ -94,7 +94,7 @@ pub const CODE_LIMIT: &str = "server-concurrency";
 pub const CODE_NO_SEAT: &str = "no-seat-of-place";
 /// An answer `start` could not be carried out, so the launch never started; the item keeps its place in the order.
 pub const CODE_LAUNCH: &str = "launch-refused";
-/// The machine has no room for a launch: no seat asks, and a kept answer waits (docs/agent-control.md, 「A launch
+/// The machine has no room for a launch: no seat asks about an item, and a kept answer waits (docs/agent-control.md, 「A launch
 /// waits for room」). A screen has fixed words of its own for this code.
 pub const CODE_ROOM: &str = "machine-room-held";
 /// The answer `start` stands kept for a checkout of the item's repository to free.
