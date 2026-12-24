@@ -1,5 +1,6 @@
 use super::WORK;
 use super::checks::named_checks;
+use super::heads::on_another_job_s_branch;
 use super::heads::{held_checkouts, ran_on_labels};
 use super::plan::{holds_steps, plan_of_job, stage_key, worked};
 use super::record::{entry, parts_entry};
@@ -238,7 +239,18 @@ pub(super) async fn sent_back_open(
     return Ok(false);
   }
 
-  let found = uncommitted(&held_checkouts(&ground.db, id, standing.assignment).await).await;
+  let mut held = held_checkouts(&ground.db, id, standing.assignment).await;
+
+  // Open files in a checkout this job gave up and another works in are that job's.
+  if standing.parked
+    && let Ok(Some(own)) =
+      agency_server::worker_session::records::checkout_path(&ground.db, &standing.worker).await
+    && on_another_job_s_branch(std::path::Path::new(&own), standing.item)
+  {
+    held.retain(|(_, folder)| folder.as_os_str() != own.as_str());
+  }
+
+  let found = uncommitted(&held).await;
 
   if found.is_empty() {
     return Ok(false);
@@ -273,7 +285,7 @@ pub(super) async fn sent_back_open(
 }
 
 /// Whether a git checkout stands at the path or above it: a `.git` folder or file in it or in a folder it lies in.
-fn under_git(path: &std::path::Path) -> bool {
+pub(super) fn under_git(path: &std::path::Path) -> bool {
   path.ancestors().any(|at| at.join(".git").exists())
 }
 

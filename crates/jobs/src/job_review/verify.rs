@@ -62,7 +62,15 @@ pub(super) async fn verifier_passed(
   // Where nothing stands outside its main branch, no close send will bring a report: the verifier's own is the final
   // report, examined as the close's would be, with the checks the work named riding under it
   // (docs/job-review.md, 「The close's send」).
-  let merges = !unmerged(db, id, standing.assignment).await.is_empty();
+  // A repository that cannot be read leaves this report to be examined as the final one; the pass that takes it
+  // reads again, and waits to hand the close over rather than ending the job.
+  let merges = match unmerged(db, id, standing).await {
+    Ok(owed) => !owed.is_empty(),
+    Err(why) => {
+      eprintln!("job {id}: what is left to merge was not read, so its report is examined first: {why}");
+      false
+    }
+  };
   // The checks the verifier's word names are owed beside those the work named; a word naming none clears none.
   let mut held = standing.live_checks.clone();
 
@@ -135,7 +143,7 @@ pub(super) async fn verifier_passed(
     println!("job {id}: the verifier passed stage {stage}; the close is owed");
   } else {
     println!(
-      "job {id}: the verifier passed stage {stage}; nothing is left to merge, so its report is the final one"
+      "job {id}: the verifier passed stage {stage}; no close is owed yet, so its report is examined as the final one"
     );
 
     // Where agency examines the work itself, no orderer is told of the check (`self_review` takes it up).

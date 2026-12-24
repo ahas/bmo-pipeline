@@ -1,12 +1,15 @@
-use super::run_on::open_files;
+use super::run_on::{open_files, under_git};
 use super::standing::Standing;
 use crate::watches::{closes, deploy_flush};
 use agency_server::control::Refused;
-use agency_server::queue::holds::JOB_HOLDER;
+use agency_server::places::loan_branch::{is_job_branch, job_branch, standing_branch};
+use agency_server::queue::holds::{JOB_HOLDER, base_of};
+use agency_server::queue::workers::workers;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use store::{all, one};
 
 // The labels of a report's entry: the heads its job's checkouts stand on.
@@ -65,15 +68,20 @@ pub(super) async fn forget_handed_close(db: &DatabaseConnection, job: i64) -> Re
     .map_err(|why| Refused::failed(why.detail))
 }
 
-async fn work_heads(db: &DatabaseConnection, job: i64) -> BTreeMap<String, String> {
-  match agency_server::queue::settings::get(db, &work_heads_key(job)).await {
-    Ok(kept) => kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default(),
-    Err(why) => {
-      eprintln!("job {job}: the heads its words named were not read: {}", why.detail);
+async fn read_work_heads(db: &DatabaseConnection, job: i64) -> Result<BTreeMap<String, String>, String> {
+  let kept = agency_server::queue::settings::get(db, &work_heads_key(job))
+    .await
+    .map_err(|why| format!("the heads its words named were not read: {}", why.detail))?;
 
-      BTreeMap::new()
-    }
-  }
+  Ok(kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
+}
+
+async fn work_heads(db: &DatabaseConnection, job: i64) -> BTreeMap<String, String> {
+  read_work_heads(db, job).await.unwrap_or_else(|why| {
+    eprintln!("job {job}: {why}");
+
+    BTreeMap::new()
+  })
 }
 
 async fn set_work_heads(
@@ -126,22 +134,29 @@ async fn takes_place(checkout: &std::path::Path, head: &str, before: &str) -> bo
     || main_holds(checkout, head, &main).await == Some(false)
 }
 
-// The close rebases what it is handed, so a kept head the checkout carries into it is let go: main then holds it
-// under another name, and it would be owed a second time.
+// The close rebases what it is handed, so a kept head the job's commit carries into it is let go: main then holds
+// it under another name, and it would be owed a second time.
 pub(super) async fn let_carried_heads_go(
   db: &DatabaseConnection,
   job: i64,
-  assignment: i64,
+  standing: &Standing,
 ) -> Result<(), Refused> {
+  let readings = match readings(db, job, standing).await {
+    Ok(readings) => readings,
+    Err(why) => {
+      eprintln!("job {job}: no kept head was let go: {why}");
+
+      return Ok(());
+    }
+  };
   let mut kept = work_heads(db, job).await;
 
-  for (repository, checkout) in held_checkouts(db, job, assignment).await {
-    let (Some(commit), Ok(head)) = (kept.get(&repository), read_head(&checkout).await) else {
-      continue;
-    };
+  for reading in readings {
+    let Some(commit) = kept.get(&reading.repository) else { continue };
+    let Ok(Some(head)) = reading.commit(standing.item).await else { continue };
 
-    if agency_server::deployed::held_by(&checkout, commit, &head).await == Some(true) {
-      kept.remove(&repository);
+    if agency_server::deployed::held_by(&reading.folder, commit, &head).await == Some(true) {
+      kept.remove(&reading.repository);
     }
   }
 
@@ -194,47 +209,219 @@ pub(super) async fn held_heads(
   heads
 }
 
-// Where the job's change still stands outside the main branch of the repository it belongs to: each checkout it
-// holds whose head that main does not hold, by the name its close writes its record under. A commit a word named
-// whose content main lacks and the head has left is owed in the head's place, the checkout fast-forwarded to it
-// where it can be. A git reading that cannot be made holds no work back: the close is not owed, and a close the
-// worker asks for is answered by the job service's own refusal.
-pub(super) async fn unmerged(db: &DatabaseConnection, job: i64, assignment: i64) -> Vec<closes::Close> {
-  use crate::watches::deploy_flush::Deployments as _;
+// How the job has the checkout one of its repositories is read in.
+#[derive(Clone, Copy, PartialEq)]
+enum Tenure {
+  Held,
+  // A loan given back: another job may work in its folder.
+  GivenBack,
+  // The job's own checkout, given up while its review waits on an answer: another job may work in it.
+  GivenUp,
+}
 
-  let kept = work_heads(db, job).await;
-  let mut owed = Vec::new();
+// Where one repository's commit of the job is read.
+struct Reading {
+  repository: String,
+  folder: PathBuf,
+  tenure: Tenure,
+}
 
-  for (repository, checkout) in held_checkouts(db, job, assignment).await {
-    let Ok(mut head) = read_head(&checkout).await else { continue };
-    let Ok(main) = deploy_flush::Testbed.main_commit(&checkout).await else { continue };
+impl Reading {
+  // The job's commit: the head of a checkout it holds, else the tip of its branch, which stays whoever works in
+  // the folder. Its own checkout without that branch still answers its head, unless another job's branch is on it.
+  async fn commit(&self, item: i64) -> Result<Option<String>, String> {
+    if self.tenure != Tenure::Held {
+      let branch = format!("refs/heads/{}", job_branch(item));
+      let tip = git_answer(&self.folder, &["rev-parse", "--verify", "--quiet", &branch]).await?;
 
-    if let Some(left) = kept.get(&repository)
-      && agency_server::deployed::held_by(&checkout, left, &head).await == Some(false)
-      && main_holds_content(&checkout, left, &main).await == Some(false)
-    {
-      match brought_forward(&checkout, left).await {
-        Ok(()) => println!("job {job}: {repository} had left {left}, and was fast-forwarded to it"),
-        Err(why) => eprintln!(
-          "job {job}: {repository} stands at {head} without {left}, which its main lacks and is still owed: {why}"
-        ),
+      if tip.is_some() || self.tenure == Tenure::GivenBack || on_another_job_s_branch(&self.folder, item) {
+        return Ok(tip);
       }
-
-      head.clone_from(left);
     }
 
-    if main_holds(&checkout, &head, &main).await == Some(true) {
-      continue;
-    }
+    read_head(&self.folder).await.map(Some)
+  }
+}
 
-    owed.push(closes::Close {
-      repository: Some(repository),
-      phase: closes::OPEN.to_owned(),
-      commit: Some(head),
-    });
+pub(super) fn on_another_job_s_branch(folder: &Path, item: i64) -> bool {
+  folder
+    .to_str()
+    .and_then(standing_branch)
+    .is_some_and(|branch| is_job_branch(&branch) && branch != job_branch(item))
+}
+
+// One reading per repository the job holds or gave back: the checkouts it holds, then its own where its review
+// gave it up, then each loan given back of a repository it does not hold again.
+async fn readings(db: &DatabaseConnection, job: i64, standing: &Standing) -> Result<Vec<Reading>, String> {
+  let unread = |why: store::Fault| format!("the job's checkouts were not read: {}", why.detail);
+  let own = one(
+    db,
+    r#"SELECT "worker_name" FROM "assignments" WHERE "id" = $1"#,
+    vec![standing.assignment.into()],
+  )
+  .await
+  .map_err(unread)?
+  .and_then(|row| row.try_get::<String>("", "worker_name").ok());
+  let loans = all(
+    db,
+    r#"SELECT "worker_name", "state" IN ('held', 'running') AS "holds" FROM "assignments"
+        WHERE "holder_name" = $1 AND ("state" IN ('held', 'running') OR "returning_at" IS NOT NULL)
+        ORDER BY "id""#,
+    vec![format!("{JOB_HOLDER}{job}").into()],
+  )
+  .await
+  .map_err(unread)?;
+  let mut checkouts: Vec<(String, Tenure)> = own
+    .into_iter()
+    .map(|name| (name, if standing.parked { Tenure::GivenUp } else { Tenure::Held }))
+    .collect();
+
+  for row in loans {
+    let name: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
+    let holds: bool = row.try_get("", "holds").map_err(|why| why.to_string())?;
+
+    checkouts.push((name, if holds { Tenure::Held } else { Tenure::GivenBack }));
   }
 
-  owed
+  checkouts.sort_by_key(|(_, tenure)| *tenure != Tenure::Held);
+
+  let known = workers(db)
+    .await
+    .map_err(|why| format!("the job's checkouts were not read: {}", why.detail))?;
+  let mut readings: Vec<Reading> = Vec::new();
+
+  for (name, tenure) in checkouts {
+    let path = agency_server::worker_session::records::checkout_path(db, &name)
+      .await
+      .map_err(|why| format!("{name}: its folder was not read: {}", why.detail))?;
+    let Some(mut folder) = path.map(PathBuf::from) else { continue };
+
+    if tenure != Tenure::Held
+      && !folder.is_dir()
+      && let Some(checkout) = known.iter().find(|checkout| checkout.name == name && checkout.node.is_none())
+      && let Some(base) = base_of(&known, checkout)
+    {
+      folder = PathBuf::from(base);
+    }
+
+    let repository = repository_name(db, &name, &folder).await;
+
+    if !readings.iter().any(|reading| reading.repository == repository) {
+      readings.push(Reading {
+        repository,
+        folder,
+        tenure,
+      });
+    }
+  }
+
+  Ok(readings)
+}
+
+// Where the job's change still stands outside the main branch of the repository it belongs to: each repository it
+// holds or gave back whose commit that main does not hold, by the name its close writes its record under. A commit
+// a word named whose content main lacks and the job's commit has left is owed in its place, a held checkout
+// fast-forwarded to it where it can be. A repository that cannot be read fails the whole reading, so no part of the
+// change is permitted or taken for merged without the rest.
+pub(super) async fn unmerged(
+  db: &DatabaseConnection,
+  job: i64,
+  standing: &Standing,
+) -> Result<Vec<closes::Close>, String> {
+  let kept = read_work_heads(db, job).await?;
+  let mut owed = Vec::new();
+
+  for reading in readings(db, job, standing).await? {
+    let commit = owed_commit(job, standing.item, &reading, kept.get(&reading.repository))
+      .await
+      .map_err(|why| format!("{}: {why}", reading.repository))?;
+
+    if commit.is_some() {
+      owed.push(closes::Close {
+        repository: Some(reading.repository),
+        phase: closes::OPEN.to_owned(),
+        commit,
+      });
+    }
+  }
+
+  Ok(owed)
+}
+
+async fn owed_commit(
+  job: i64,
+  item: i64,
+  reading: &Reading,
+  left: Option<&String>,
+) -> Result<Option<String>, String> {
+  let Reading {
+    repository,
+    folder,
+    tenure,
+  } = reading;
+  let Some(main) = main_to_merge_into(folder).await? else { return Ok(None) };
+  let mut head = reading.commit(item).await?;
+
+  if let Some(left) = left {
+    let carried = match &head {
+      Some(head) => agency_server::deployed::held_by(folder, left, head).await == Some(true),
+      None => false,
+    };
+
+    if !carried && !told(main_holds_content(folder, left, &main).await, left)? {
+      if *tenure == Tenure::Held
+        && let Some(head) = &head
+      {
+        match brought_forward(folder, left).await {
+          Ok(()) => println!("job {job}: {repository} had left {left}, and was fast-forwarded to it"),
+          Err(why) => eprintln!(
+            "job {job}: {repository} stands at {head} without {left}, which its main lacks and is still owed: {why}"
+          ),
+        }
+      }
+
+      head = Some(left.clone());
+    }
+  }
+
+  let Some(head) = head else { return Ok(None) };
+
+  Ok((!told(main_holds(folder, &head, &main).await, &head)?).then_some(head))
+}
+
+fn told(held: Option<bool>, commit: &str) -> Result<bool, String> {
+  held.ok_or_else(|| format!("git did not tell whether its main holds {commit}"))
+}
+
+// The remote's main a commit of the folder would merge into; none where the folder is no git checkout, has no
+// `origin`, or that remote has no main.
+async fn main_to_merge_into(folder: &Path) -> Result<Option<String>, String> {
+  if !folder.is_dir() || !under_git(folder) {
+    return Ok(None);
+  }
+
+  if git_answer(folder, &["config", "--get", "remote.origin.url"]).await?.is_none() {
+    return Ok(None);
+  }
+
+  deploy_flush::remote_main(folder).await
+}
+
+// What a git question in `checkout` answered; none where git exits 1, its answer for something that is not there.
+async fn git_answer(checkout: &Path, args: &[&str]) -> Result<Option<String>, String> {
+  let output = tokio::process::Command::new("git")
+    .args(args)
+    .current_dir(checkout)
+    .stdin(std::process::Stdio::null())
+    .output()
+    .await
+    .map_err(|why| format!("git did not run: {why}"))?;
+
+  match output.status.code() {
+    Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())),
+    Some(1) => Ok(None),
+    _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+  }
 }
 
 // Whether the remote's main, standing at `main`, holds `commit`; none where git cannot tell. A main another merge

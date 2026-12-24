@@ -456,7 +456,8 @@ async fn last_words(
 /// The examination reached the close: the commits the job holds outside their main branches are permitted one
 /// per repository, under the supervisors' own caller, and the close's send goes out. Answers whether it handed a
 /// send over or left the wait standing; where the job holds nothing unmerged, nothing is permitted and no send
-/// goes out (docs/job-review.md, 「The close's send」). A job found no longer reviewing once the permission is
+/// goes out, and where one of its repositories cannot be read, nothing is permitted and the close waits
+/// (docs/job-review.md, 「The close's send」). A job found no longer reviewing once the permission is
 /// written has it taken back, and nothing is owed. The close already handed, with no work since, is not handed
 /// again: the supervisor is asked once, and the answer that takes the work leaves nothing to hand.
 pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
@@ -465,7 +466,13 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
   id: i64,
   standing: &mut Standing,
 ) -> Result<bool, Refused> {
-  let owed = unmerged(&ground.db, id, standing.assignment).await;
+  let owed = match unmerged(&ground.db, id, standing).await {
+    Ok(owed) => owed,
+    Err(why) => {
+      eprintln!("job {id}: the close waits: {why}");
+      return Ok(stands_waiting(&ground.db, id, WAIT_CLOSE).await?);
+    }
+  };
 
   if owed.is_empty() {
     return Ok(false);
@@ -516,7 +523,7 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
     return Ok(true);
   }
 
-  let_carried_heads_go(&ground.db, id, standing.assignment).await?;
+  let_carried_heads_go(&ground.db, id, standing).await?;
 
   let words = close_words(&listed);
 

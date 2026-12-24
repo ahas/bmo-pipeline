@@ -179,7 +179,6 @@ async fn a_commit_the_checkout_left_is_still_owed_to_the_close() {
 
     let commit = git(&["-C", &checkout, "rev-parse", "HEAD"]);
 
-    sends_held(&scratch, job, worker).await;
     said_done(&ground, job, &[]).await;
     git(&["-C", &checkout, "checkout", "-q", "--detach", "main"]);
 
@@ -198,6 +197,7 @@ async fn a_commit_the_checkout_left_is_still_owed_to_the_close() {
     let head = git(&["-C", &checkout, "rev-parse", "HEAD"]);
 
     assert_eq!(head, if main_moved { left_at } else { commit.clone() });
+    sends_held(&scratch, job, worker).await;
     agency_jobs::job_review::owed_sends(ground.clone(), None).await;
     assert_eq!(peers.lock().unwrap().items[&item_id]["closeRecord"][0]["commit"], json!(commit));
   }
@@ -1036,4 +1036,224 @@ async fn the_latest_running_word_keeps_the_checks_owed_once_live() {
     json!({ "2": [later] }),
     "the latest whole word of the stage stands"
   );
+}
+
+// A job of item `item` whose verification runs over its own checkout `worker` and a checkout of `lent` lent to
+// it, each with a commit of its own on the item's branch where `own` says so for the former.
+async fn lent_and_own(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  worker: &str,
+  job: i64,
+  item: i64,
+  own: bool,
+) -> (String, String) {
+  let lent = format!("{worker}-lent");
+
+  running_at(scratch, worker, job, item, &fixed_plan(), 3).await;
+  seated(scratch, job).await;
+
+  let own_base = checkout_of(scratch, home, worker, false, false).await;
+
+  if own {
+    commit_ahead(&own_base, home, worker, &format!("work/{item}"));
+  }
+
+  repository(scratch.db(), &lent, home.join(&lent).to_str().unwrap(), &[]).await;
+
+  let lent_base = checkout_of(scratch, home, &lent, false, false).await;
+
+  commit_ahead(&lent_base, home, &lent, &format!("work/{item}"));
+  scratch
+    .run(
+      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+           "changed_at")
+         VALUES ($1, $2, $3, $4, 'held', 0, 0)"#,
+      vec![(job + 2000).into(), item.into(), format!("job:{job}").into(), lent.into()],
+    )
+    .await;
+
+  (own_base, lent_base)
+}
+
+// The job's loan given back and its own checkout given up, as they stand while a question waits.
+async fn checkouts_given_up(scratch: &Scratch, job: i64, worker: &str) {
+  scratch
+    .run(
+      r#"UPDATE "assignments" SET "state" = 'released', "returning_at" = 1 WHERE "id" = $1"#,
+      vec![(job + 2000).into()],
+    )
+    .await;
+  sends_held(scratch, job, worker).await;
+}
+
+// The repositories and commits the item's close record permits.
+fn permitted(peers: &Peers, item: i64) -> BTreeMap<String, String> {
+  let held = peers.lock().unwrap();
+
+  held.items[&item]["closeRecord"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|entry| {
+      (
+        entry["repository"].as_str().unwrap().to_owned(),
+        entry["commit"].as_str().unwrap().to_owned(),
+      )
+    })
+    .collect()
+}
+
+// Checkouts given up while a question waited are read on the job's branch, whatever another job has since put in
+// their folders, so one pass permits every repository's commit (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn one_pass_permits_every_repository_of_a_job_that_gave_its_checkouts_up() {
+  use crate::support::git::git;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(150, item(150, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+
+  let (own, lent) = lent_and_own(&scratch, home.path(), "worker-gu", 105, 150, true).await;
+  commit_file(&lent, "more.txt", "more\n");
+
+  let tip = |base: &str| git(&["-C", base, "rev-parse", "work/150"]);
+  let expected =
+    BTreeMap::from([("worker-gu".to_owned(), tip(&own)), ("worker-gu-lent".to_owned(), tip(&lent))]);
+
+  said_done(&ground, 105, &[]).await;
+  agency_jobs::job_review::reported(&ground, 105, "The change passes every check.", None, true).await;
+  checkouts_given_up(&scratch, 105, "worker-gu").await;
+  // Another job works in the lent folder now, on its own branch, with a file open.
+  git(&["-C", &lent, "checkout", "-q", "-b", "work/999", "main"]);
+  commit_file(&lent, "other.txt", "another job's\n");
+
+  let other = git(&["-C", &lent, "rev-parse", "HEAD"]);
+
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  assert_eq!(permitted(&peers, 150), expected);
+  assert_eq!(git(&["-C", &lent, "symbolic-ref", "--short", "HEAD"]), "work/999");
+  assert_eq!(git(&["-C", &lent, "rev-parse", "HEAD"]), other);
+}
+
+// A commit only a given-back loan holds keeps the job from ending, and the files another job holds open in the
+// checkout this job gave up send nothing back (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_given_back_loan_s_commit_is_owed_and_another_job_s_open_files_are_not_this_job_s() {
+  use crate::support::git::git;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(151, item(151, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+
+  let (own, lent) = lent_and_own(&scratch, home.path(), "worker-gl", 106, 151, false).await;
+  let commit = git(&["-C", &lent, "rev-parse", "work/151"]);
+
+  said_done(&ground, 106, &[]).await;
+  agency_jobs::job_review::reported(&ground, 106, "The change passes every check.", None, true).await;
+  checkouts_given_up(&scratch, 106, "worker-gl").await;
+  git(&["-C", &own, "checkout", "-q", "-b", "work/999"]);
+  std::fs::write(std::path::Path::new(&own).join("open.txt"), "another job's\n").unwrap();
+
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  assert_eq!(permitted(&peers, 151), BTreeMap::from([("worker-gl-lent".to_owned(), commit)]));
+  assert_eq!(owed_send(&scratch, 106).await[0], json!("close"));
+  assert_eq!(read(port, 106).await["state"], "reviewing");
+}
+
+// A pass over the job's last stage is not sent back for the files another job holds open in the checkout this job
+// gave up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_over_a_checkout_another_job_works_in_is_not_sent_back() {
+  use crate::support::git::git;
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(152, item(152, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-op", 107, 152, &fixed_plan(), 3).await;
+  seated(&scratch, 107).await;
+
+  let own = checkout_of(&scratch, home.path(), "worker-op", false, false).await;
+
+  commit_ahead(&own, home.path(), "worker-op", "work/152");
+
+  let commit = git(&["-C", &own, "rev-parse", "HEAD"]);
+
+  // A report with nothing left to merge at first, so the orderer's pass is what reaches the close.
+  git(&["-C", &own, "checkout", "-q", "main"]);
+  git(&["-C", &own, "branch", "-q", "-m", "work/152", "aside"]);
+  said_done(&ground, 107, &[]).await;
+  agency_jobs::job_review::reported(&ground, 107, "The change passes every check.", None, true).await;
+  git(&["-C", &own, "branch", "-q", "-m", "aside", "work/152"]);
+  sends_held(&scratch, 107, "worker-op").await;
+  git(&["-C", &own, "checkout", "-q", "-b", "work/999"]);
+  std::fs::write(std::path::Path::new(&own).join("open.txt"), "another job's\n").unwrap();
+
+  let (status, member) = call(port, reqwest::Method::POST, "/jobs/107/owner-pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_eq!(owed_send(&scratch, 107).await[0], json!("close"), "the work is not sent back: {member}");
+  assert_eq!(permitted(&peers, 152), BTreeMap::from([("worker-op".to_owned(), commit)]));
+}
+
+// A repository whose remote cannot be asked holds the whole permission back, and the close waits until it
+// answers (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_remote_permits_nothing_until_it_answers() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(153, item(153, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  lent_and_own(&scratch, home.path(), "worker-ur", 108, 153, true).await;
+  said_done(&ground, 108, &[]).await;
+
+  let remote = home.path().join("worker-ur-lent.git");
+  let away = home.path().join("away.git");
+
+  std::fs::rename(&remote, &away).unwrap();
+  agency_jobs::job_review::reported(&ground, 108, "The change passes every check.", None, true).await;
+  checkouts_given_up(&scratch, 108, "worker-ur").await;
+
+  assert_eq!(read(port, 108).await["review"]["check"], "promises", "the report is still examined");
+
+  let (status, member) = call(port, reqwest::Method::POST, "/jobs/108/owner-pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_eq!(stands(&scratch, 108).await["waits"], "close");
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  assert_eq!(permitted(&peers, 153), BTreeMap::new());
+  assert_eq!(read(port, 108).await["state"], "reviewing");
+
+  std::fs::rename(&away, &remote).unwrap();
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  assert_eq!(permitted(&peers, 153).len(), 2);
 }

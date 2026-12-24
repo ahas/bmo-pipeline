@@ -58,28 +58,30 @@ pub(crate) async fn fetch_main(checkout: &Path) {
     .await;
 }
 
+/// The commit the remote's main stands at, as `checkout` reads it; none where the remote has no main, an error where
+/// it cannot be asked.
+pub(crate) async fn remote_main(checkout: &Path) -> Result<Option<String>, String> {
+  let output = tokio::process::Command::new("git")
+    .args(["ls-remote", "origin", MAIN])
+    .current_dir(checkout)
+    .stdin(std::process::Stdio::null())
+    .output()
+    .await
+    .map_err(|why| format!("git ls-remote did not run: {why}"))?;
+
+  if !output.status.success() {
+    return Err(format!("git ls-remote failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+  }
+
+  Ok(String::from_utf8_lossy(&output.stdout).split_whitespace().next().map(str::to_owned))
+}
+
 /// The deployments as git and the testbed's `deploy` verb answer them on this machine.
 pub struct Testbed;
 
 impl Deployments for Testbed {
   async fn main_commit(&self, checkout: &Path) -> Result<String, String> {
-    let output = tokio::process::Command::new("git")
-      .args(["ls-remote", "origin", MAIN])
-      .current_dir(checkout)
-      .stdin(std::process::Stdio::null())
-      .output()
-      .await
-      .map_err(|why| format!("git ls-remote did not run: {why}"))?;
-    let said = String::from_utf8_lossy(&output.stdout);
-
-    said
-      .split_whitespace()
-      .next()
-      .filter(|_| output.status.success())
-      .map(str::to_owned)
-      .ok_or_else(|| {
-        format!("the remote names no {MAIN}: {}", String::from_utf8_lossy(&output.stderr).trim())
-      })
+    remote_main(checkout).await?.ok_or_else(|| format!("the remote names no {MAIN}"))
   }
 
   async fn start(&self, checkout: &Path, commit: &str, why: &str) -> Result<String, String> {
