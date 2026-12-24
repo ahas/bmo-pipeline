@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use agent_host::identity::group_running;
 use policy::fill_marks;
 use policy::job_review::JOB_REVIEW;
 use policy::work_checks::WORK_CHECKS;
@@ -19,6 +20,8 @@ use crate::job_review::{main_holds, read_head};
 use crate::watches::deploy_flush::{Deployments as _, Testbed, fetch_main};
 use crate::work_check_store;
 use bmo_agency_client::WorkCheck;
+
+const GROUP_LOOK_EVERY: Duration = Duration::from_millis(10);
 
 // The variables a command is given beside its own four: the control token and every other secret of the
 // pipeline's environment stay out of it.
@@ -100,17 +103,27 @@ fn tail(text: &str, most: usize) -> String {
   text.chars().skip(count.saturating_sub(most)).collect()
 }
 
-// A process group ended with all it started: the command's own children go with it.
+// A process group ended with all it started: the command's own children go with it. A SIGKILL takes effect
+// when the kernel next runs its target, so the group is waited for until nothing of it runs.
 async fn end_group(pid: Option<u32>) {
-  let Some(pid) = pid else { return };
+  let Some(group) = pid.and_then(|pid| i32::try_from(pid).ok()) else { return };
 
-  let _ = tokio::process::Command::new("kill")
-    .args(["-KILL", "--", &format!("-{pid}")])
+  let sent = tokio::process::Command::new("kill")
+    .args(["-KILL", "--", &format!("-{group}")])
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .status()
     .await;
+
+  // With no signal sent there is no end to wait for.
+  if sent.is_err() {
+    return;
+  }
+
+  while group_running(group) {
+    tokio::time::sleep(GROUP_LOOK_EVERY).await;
+  }
 }
 
 // One command run in `dir`: whether it passed, and what it said, its end kept.

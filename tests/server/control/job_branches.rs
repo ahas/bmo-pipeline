@@ -299,7 +299,7 @@ async fn the_heads_of_branches_are_handed_the_plan_a_later_report_left_standing(
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let ground = forking(&scratch, home.path(), forked(), "worker-kp", 384).await;
-  let sessions = Arc::new(StandIn::default());
+  let sessions = StandIn::holding();
 
   reported(&ground, 384, "1. Review the guard.", None, true).await;
   scratch

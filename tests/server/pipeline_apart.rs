@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::pipeline_restarts::{Scene, TOKEN, done};
 use super::sessions_over::{Prepared, Ran, ended_on, keyed, prepared, run_to_its_end};
 use crate::support::connections::Seat;
-use crate::support::standing;
+use crate::support::standing::{self, HeldPort};
 
 // One job run to its end by a server whose pipeline stands apart as its program.
 async fn run_apart_to_its_end() -> Ran {
@@ -28,8 +28,8 @@ async fn run_apart_to_its_end() -> Ran {
     host,
   } = prepared().await;
   let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
-  let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-  let routes = format!("http://127.0.0.1:{port}");
+  let port = HeldPort::take();
+  let routes = format!("http://127.0.0.1:{}", port.number);
   let host = host.to_string_lossy();
   let variables = [("BMO_MCP_HOST_SOCKET", &*host), ("BMO_MCP_HOST_ISSUER_TOKEN", "issuer")];
   let server = standing::stand_server_seated(
@@ -45,7 +45,7 @@ async fn run_apart_to_its_end() -> Ran {
     &data,
     &scratch.address(),
     TOKEN,
-    (port, server.port),
+    (&port, server.port),
     &variables,
   );
   let (id, end) = ended_on(server.port, &scratch, home.path(), false).await;
@@ -84,7 +84,7 @@ async fn counted(scene: &Scene, query: &str, value: sea_orm::Value, wanted: i64)
 }
 
 async fn carried(scene: &Scene) -> bool {
-  client(scene.ports.0).get_job_carried(scene.job).await.unwrap().carried
+  client(scene.ports.0.number).get_job_carried(scene.job).await.unwrap().carried
 }
 
 async fn job(scene: &Scene) -> Value {
@@ -235,7 +235,7 @@ async fn the_pipeline_apart_registers_its_points_and_hears_the_moments_agency_pu
   // Held unanswered, so nothing but the moments moves the job's row.
   let _send = scene.sent().await;
   let server = client(scene.agency.port);
-  let asked_at = format!("http://127.0.0.1:{}/job-hooks", scene.ports.0);
+  let asked_at = format!("http://127.0.0.1:{}/job-hooks", scene.ports.0.number);
   let listed = server.list_hooks().await.unwrap().items;
 
   for point in ["job-moment", "job-road-left", "job-session-handed-over", "agents-changed"] {

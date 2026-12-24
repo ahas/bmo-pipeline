@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::sessions_over::{Prepared, prepared};
 use crate::support::connections::Seat;
-use crate::support::standing::{self, Standing};
+use crate::support::standing::{self, HeldPort, Standing};
 
 pub(super) const TOKEN: &str = "secret";
 const BOUND: Duration = Duration::from_secs(120);
@@ -156,7 +156,7 @@ pub(super) struct Scene {
   pipeline: Option<Standing>,
   pub(super) agency: Standing,
   // The pipeline's own, and the front's before agency.
-  pub(super) ports: (u16, u16),
+  pub(super) ports: (Arc<HeldPort>, u16),
   pub(super) script: Arc<Script>,
   sends: mpsc::UnboundedReceiver<Sent>,
   pub(super) job: i64,
@@ -178,8 +178,8 @@ impl Scene {
   async fn on(registered: bool) -> Self {
     let prepared = prepared().await;
     let relations = crate::support::relations::Stub::on(prepared.scratch.db(), &prepared.data).await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let routes = format!("http://127.0.0.1:{port}");
+    let port = Arc::new(HeldPort::take());
+    let routes = format!("http://127.0.0.1:{}", port.number);
     let host = prepared.host.to_string_lossy().into_owned();
     let agency = standing::stand_server_seated(
       Seat::take_of(2),
@@ -278,12 +278,13 @@ impl Scene {
     self.pipeline = None;
 
     let (home, data) = (self.prepared.home.path().to_owned(), self.prepared.data.clone());
-    let (store, ports) = (self.prepared.scratch.address(), self.ports);
+    let store = self.prepared.scratch.address();
+    let (port, front) = (self.ports.0.clone(), self.ports.1);
     let host = self.prepared.host.to_string_lossy().into_owned();
     let pipeline = tokio::task::spawn_blocking(move || {
       let variables = [("BMO_MCP_HOST_SOCKET", host.as_str()), ("BMO_MCP_HOST_ISSUER_TOKEN", "issuer")];
 
-      standing::stand_pipeline(&home, &data, &store, TOKEN, ports, &variables)
+      standing::stand_pipeline(&home, &data, &store, TOKEN, (&port, front), &variables)
     });
 
     self.pipeline = Some(pipeline.await.unwrap());

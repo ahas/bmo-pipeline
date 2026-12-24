@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use agency_jobs::work_checks::{self, Finding};
+use agent_host::identity::ProcessIdentity;
 use serde_json::{Value, json};
 
 use crate::support::git::{at, git};
@@ -236,19 +237,24 @@ async fn a_command_that_runs_past_its_time_fails_and_its_children_end_with_it() 
   )
   .await;
 
-  let found = ran(&scratch, &held).await;
+  // On a busy machine the second may pass before the shell has started its child: such a run proves nothing
+  // of the child, so the check runs again.
+  let child = loop {
+    let found = ran(&scratch, &held).await;
 
-  assert_eq!(found.len(), 1);
-  assert!(!found[0].passed);
-  assert!(found[0].words.contains("ran past 1 seconds"), "{}", found[0].words);
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].passed);
+    assert!(found[0].words.contains("ran past 1 seconds"), "{}", found[0].words);
 
-  let child = std::fs::read_to_string(&pid).unwrap().trim().to_owned();
-  let alive = std::process::Command::new("kill")
-    .args(["-0", &child])
-    .output()
-    .unwrap()
-    .status
-    .success();
+    let written = std::fs::read_to_string(&pid).ok();
+
+    if let Some(child) = written.and_then(|text| text.trim().parse().ok()) {
+      break child;
+    }
+  };
+
+  // A zombie has ended: it runs nothing.
+  let alive = ProcessIdentity::of(child).is_some_and(|child| child.alive());
 
   assert!(!alive, "the child of a command that timed out is left running");
 }

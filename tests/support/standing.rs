@@ -6,14 +6,40 @@
 //! back.
 
 use std::io::{BufRead, BufReader};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use tokio::net::TcpSocket;
+
 use crate::support::binary;
 use crate::support::connections::Seat;
 use crate::support::grounds::signed_in;
+
+/// A port kept for a pipeline for as long as this stands: bound and never listened on, so the machine hands it
+/// to nobody else, while a program that binds with SO_REUSEADDR, as the pipeline does, still opens it.
+pub struct HeldPort {
+  _socket: TcpSocket,
+  pub number: u16,
+}
+
+impl HeldPort {
+  pub fn take() -> Self {
+    let socket = TcpSocket::new_v4().unwrap();
+
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+
+    let number = socket.local_addr().unwrap().port();
+
+    Self {
+      _socket: socket,
+      number,
+    }
+  }
+}
 
 /// A server standing, and the port its control routes listen on.
 pub struct Standing {
@@ -112,20 +138,20 @@ pub fn stand_pipeline(
   data: &Path,
   store: &str,
   token: &str,
-  (port, agency_port): (u16, u16),
+  (port, agency_port): (&HeldPort, u16),
   variables: &[(&str, &str)],
 ) -> Standing {
   let mut command = program("agency-pipeline", home, data, store, token);
 
   command
-    .env("AGENCY_PIPELINE_PORT", port.to_string())
+    .env("AGENCY_PIPELINE_PORT", port.number.to_string())
     .env("AGENCY_CONTROL_PORT", agency_port.to_string())
     .envs(variables.iter().copied());
 
   let mut standing = started(command, Seat::take_of(0));
 
   standing.said_line("agency-pipeline: the jobs are taken up");
-  standing.port = port;
+  standing.port = port.number;
   standing
 }
 
