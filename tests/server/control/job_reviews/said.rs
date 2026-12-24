@@ -707,3 +707,26 @@ async fn numbered_words_said_into_the_send_are_no_plan() {
   assert!(handed.is_none(), "nothing is handed on");
   assert_eq!(stands(&scratch, 52).await["stage"], json!(1));
 }
+
+// A report the supervisor writes again as it passes the investigation amends the plan only where it holds steps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_rewritten_with_no_steps_on_a_pass_leaves_the_plan() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  peers.lock().unwrap().items.insert(93, item(93, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-53", 53, 93, &fixed_plan(), 1).await;
+  agency_jobs::job_review::reported(&ground, 53, PLAN, None, true).await;
+
+  let body =
+    json!({ "agentName": "tester", "jobId": 53, "action": "pass", "report": "The plan is sound." });
+  let (status, member) = call(port, reqwest::Method::POST, "/job-reviews", Some(body)).await;
+
+  assert_eq!((status, &member["review"]["stage"]), (200, &json!(2)), "{member}");
+
+  let sent = owed_send(&scratch, 53).await[1].as_str().unwrap_or_default().to_owned();
+
+  assert!(sent.contains(PLAN), "{sent}");
+}
