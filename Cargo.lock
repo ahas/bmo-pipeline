@@ -93,6 +93,7 @@ dependencies = [
  "sse-stream",
  "store",
  "strip-ansi-escapes",
+ "tempfile",
  "tokio",
  "tokio-util",
  "toml 0.8.23",
