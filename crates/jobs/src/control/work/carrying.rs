@@ -39,10 +39,10 @@ fn carrying() -> std::sync::MutexGuard<'static, std::collections::HashMap<i64, u
 }
 
 // A mark that this process carries a send of a job, let go as it drops.
-pub(super) struct Carrying(i64);
+pub(crate) struct Carrying(i64);
 
 impl Carrying {
-  pub(super) fn of(id: i64) -> Self {
+  pub(crate) fn of(id: i64) -> Self {
     *carrying().entry(id).or_default() += 1;
 
     Self(id)

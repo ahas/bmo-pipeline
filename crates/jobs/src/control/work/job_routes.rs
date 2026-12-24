@@ -227,7 +227,8 @@ const STOP_LOOK: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A job stopped by asking its send to end (docs/api.md, 「assignments and jobs」): the reason kept as its stop
 /// mark and its run cancelled, then waited on, however long the send's own ending takes, until the send's
-/// end has written the job stopped with that reason. A job no send carries is written stopped at once.
+/// end has written the job stopped with that reason. A job no send carries is written stopped at once, as is one
+/// whose send stops being carried with the job's end unwritten.
 pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) -> Result<Value, Refused> {
   let db = &ground.db;
   let (member, _) = job(db, id).await?;
@@ -243,10 +244,15 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
     None => false,
   };
 
-  agency_server::queue::stops::mark_job_stopped(db, id, reason).await?;
+  {
+    // Never between a send's end reading the stop mark and clearing it, which would drop this stop unread.
+    let _turn = moving(id).lock_owned().await;
 
-  if let Some(name) = &run_name {
-    stops.cancel(name).await?;
+    agency_server::queue::stops::mark_job_stopped(db, id, reason).await?;
+
+    if let Some(name) = &run_name {
+      stops.cancel(name).await?;
+    }
   }
 
   let mut branches = BTreeSet::new();
@@ -258,16 +264,25 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
     // the worker reads idle by the time the stop answers.
     loop {
       // A job that forked while it was being stopped names branches the first pass did not.
-      let waits = cancel_branches(db, stops, id, &mut branches).await?;
+      cancel_branches(db, stops, id, &mut branches).await?;
 
-      let (mut member, _) = job(db, id).await?;
-      let mut held = is_carrying(id);
+      let mut held = false;
 
       for name in run_name.iter().chain(&branches) {
         held = held || agency_server::run_pickup::kept(db, name).await;
       }
 
-      if !held && !matches!(member["state"].as_str(), Some("starting" | "running" | "reviewing")) {
+      held = held || is_carrying(id);
+
+      // Read after what holds the send, so an end written as it was let go is seen.
+      let (mut member, _) = job(db, id).await?;
+
+      if !held {
+        // Nothing is left to write the end of a job still live, which is written stopped below.
+        if matches!(member["state"].as_str(), Some("starting" | "running" | "reviewing")) {
+          break;
+        }
+
         for name in run_name.iter().chain(&branches) {
           let _ = agency_server::queue::cancels::take_back(db, name).await;
         }
@@ -275,11 +290,6 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
         carry_waiting(ground, std::slice::from_mut(&mut member)).await;
 
         return Ok(member);
-      }
-
-      // No branch's end writes the job's, so a job left waiting on its branches is written stopped below.
-      if !held && waits {
-        break;
       }
 
       tokio::time::sleep(STOP_LOOK).await;
@@ -324,16 +334,14 @@ pub async fn stop_job(ground: &Ground, stops: &RunStops, id: i64, reason: &str) 
   Ok(member)
 }
 
-// The runs of the branches the job waits on cancelled, each once: `cancelled` holds those already asked. Whether it
-// waits on any.
+// The runs of the branches the job waits on cancelled, each once: `cancelled` holds those already asked.
 async fn cancel_branches(
   db: &sea_orm::DatabaseConnection,
   stops: &RunStops,
   id: i64,
   cancelled: &mut BTreeSet<String>,
-) -> Result<bool, Refused> {
+) -> Result<(), Refused> {
   let runs = crate::job_branches::runs(db, id).await.map_err(Refused::failed)?;
-  let waits = !runs.is_empty();
 
   for run in runs {
     if !cancelled.contains(&run) {
@@ -342,7 +350,7 @@ async fn cancel_branches(
     }
   }
 
-  Ok(waits)
+  Ok(())
 }
 
 /// A job's stage moved to another seat while its send is carried: the sentence kept as the job's move mark and its

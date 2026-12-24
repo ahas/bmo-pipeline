@@ -17,17 +17,18 @@ use crate::support::scratch::Scratch;
 
 const ROOM: i64 = -7;
 
-// Item 1 stands in the room through its scope's binding, 2 in another room, 3 in none, and 4 in the room but takes
-// its plan from 2; the service holds no other.
+// Item 8601 stands in the room through its scope's binding, 8602 in another room, 8603 in none, and 8604 in the room
+// but takes its plan from 8602; the service holds no other. The numbers are this test's alone: the marks of the jobs
+// carried are the whole test program's.
 async fn job_service() -> String {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = format!("http://{}", listener.local_addr().unwrap());
   let held = get(|Route(id): Route<i64>| async move {
     let item = match id {
-      1 => json!({ "id": 1, "scope": "project:3", "roomId": ROOM }),
-      2 => json!({ "id": 2, "scope": "-8" }),
-      3 => json!({ "id": 3 }),
-      4 => json!({ "id": 4, "roomId": ROOM, "labels": { "plan-from": "2" } }),
+      8601 => json!({ "id": 8601, "scope": "project:3", "roomId": ROOM }),
+      8602 => json!({ "id": 8602, "scope": "-8" }),
+      8603 => json!({ "id": 8603 }),
+      8604 => json!({ "id": 8604, "roomId": ROOM, "labels": { "plan-from": "8602" } }),
       _ => return (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "no such item" }))),
     };
 
@@ -75,7 +76,7 @@ async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
   supervisor(scratch.db(), "of-the-room", &[("bound_room_id", ROOM.into())]).await;
   supervisor(scratch.db(), "of-any-room", &[]).await;
 
-  for item in [1, 2, 3, 5] {
+  for item in [8601, 8602, 8603, 8605] {
     scratch
       .run(
         r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
@@ -89,7 +90,7 @@ async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
   let post = async |path: &str, body: Value| call(port, reqwest::Method::POST, path, Some(body)).await;
   let refused = |answer: &(u16, Value)| answer.0 == 403 && answer.1["code"] == "forbidden";
 
-  for item in [2, 3, 5] {
+  for item in [8602, 8603, 8605] {
     for (path, body) in asks("of-the-room", item) {
       let answer = post(path, body.clone()).await;
 
@@ -97,8 +98,8 @@ async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
     }
   }
 
-  // Item 4 is of the room, and the plan its launch would take is not.
-  let (path, body) = asks("of-the-room", 4)[6].clone();
+  // Item 8604 is of the room, and the plan its launch would take is not.
+  let (path, body) = asks("of-the-room", 8604)[6].clone();
   let answer = post(path, body).await;
 
   assert!(refused(&answer), "a launch carrying another room's plan: {answer:?}");
@@ -107,7 +108,7 @@ async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
 
   assert_eq!(running, 4, "a refused ask changes nothing");
 
-  for (path, body) in asks("of-the-room", 1).into_iter().chain(asks("of-any-room", 2)) {
+  for (path, body) in asks("of-the-room", 8601).into_iter().chain(asks("of-any-room", 8602)) {
     let answer = post(path, body.clone()).await;
 
     assert!(!refused(&answer), "{path} {body}: {answer:?}");
@@ -125,7 +126,7 @@ async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
 
   let answer = post(
     "/item-rewrites",
-    json!({ "agentName": "of-the-room", "itemId": 1, "room": -8, "goal": "g" }),
+    json!({ "agentName": "of-the-room", "itemId": 8601, "room": -8, "goal": "g" }),
   );
 
   assert!(refused(&answer.await), "words of another room");

@@ -399,6 +399,8 @@ fn send_taken<S: Sessions + 'static>(
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
   Box::pin(async move {
     let (id, key) = (mark.0, mark.1.clone());
+    // The job stays carried between this branch's mark and the send that follows it, or a stop would find it idle.
+    let _carried = work::Carrying::of(id);
 
     if stopped(id, &key) {
       if let Ok(Some((_, _, _, spent))) = send {

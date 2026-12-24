@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agency_jobs::control::work;
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::door::execution::cancelled;
@@ -20,11 +21,14 @@ use harness_providers::Machine;
 use serde_json::{Value, json};
 
 use super::assert_answers_the_job_schema;
+use super::job_reviews::running_at;
+use super::node_stages::ground_with_seats;
 use crate::support::access::{call, front};
 use crate::support::grounds::{deepseek_balance, job_slot, seeded, slot_now};
 use crate::support::program;
 use crate::support::rows::{repository, supports};
 use crate::support::scratch::Scratch;
+use crate::support::stand_in::StandIn;
 
 fn ground(scratch: &Scratch, home: &std::path::Path) -> Arc<Ground> {
   let variables: HashMap<String, String> = HashMap::new();
@@ -304,6 +308,86 @@ async fn a_job_stopped_through_the_route_gives_its_slot_back_and_the_next_waitin
       .unwrap()
       .is_some()
   );
+}
+
+// The job number is this test's alone: the marks of the jobs carried are the whole test program's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_answers_once_the_task_carrying_its_send_is_gone_with_the_end_unwritten() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = ground_with_seats(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let stages = ["investigation", "implementation", "verification"];
+
+  running_at(&scratch, "worker-gone", 8620, 8720, &stages, 2).await;
+
+  let seat = json!({ "agent": "pinned-coder", "model": null, "role": "coder" });
+  let seats = json!({ "place": "todo", "account": null,
+                      "stages": { "implementation": seat, "verification": seat } });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "stage_seats" = $1, "item_agent" = 'pinned-coder', "role" = 'coder',
+           "item_provider" = 'deepseek', "item_model" = 'deepseek-flash' WHERE "id" = 8620"#,
+      vec![seats.to_string().into()],
+    )
+    .await;
+
+  let sessions = StandIn::holding();
+  let carried = tokio::spawn(work::carry_review_send(
+    ground,
+    Some(sessions.clone()),
+    8620,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  ));
+  let run = tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      if let Some((run, _)) = sessions.runs().first() {
+        return run.clone();
+      }
+
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the job's send goes out");
+
+  let mut stop = tokio::spawn(async move {
+    let body = json!({ "state": "stopped", "report": "Nobody carries it on." });
+
+    call(port, reqwest::Method::PATCH, "/jobs/8620", Some(body)).await
+  });
+
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while !cancelled(scratch.db(), &[&run]).await.unwrap() {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("the stop reaches the job's send");
+
+  // Longer than one look of the stop: it waits for as long as the send is carried.
+  assert!(tokio::time::timeout(Duration::from_millis(600), &mut stop).await.is_err());
+  assert!(!carried.is_finished(), "the send is still carried");
+
+  carried.abort();
+  let _ = carried.await;
+
+  let (status, stopped) = tokio::time::timeout(Duration::from_secs(30), stop)
+    .await
+    .expect("the stop of a job nothing carries any more answers")
+    .unwrap();
+
+  assert_eq!(status, 200, "{stopped}");
+  assert_eq!(
+    (&stopped["state"], &stopped["outcome"], &stopped["report"]),
+    (&json!("stopped"), &json!("stopped"), &json!("Nobody carries it on."))
+  );
+  assert_eq!(call(port, reqwest::Method::GET, "/assignments/8620", None).await.1["state"], "released");
 }
 
 // "a session's interrupt cuts a job still at work and stops one whose stop stands, whose item moves on or that ended"
