@@ -265,6 +265,10 @@ impl Route for FileItem {
       return Err(refused);
     }
 
+    let labels = serde_json::to_value(&ask.labels).unwrap_or_default();
+
+    crate::control::room_bound::filing(call.ground(), &ask.agent_name, ask.room, &labels).await?;
+
     // The words the item was asked in are read before it is raised, so the item stands with them or is filed
     // without them saying why they did not come.
     let (conversation, words_refused) =
@@ -291,9 +295,7 @@ impl Route for FileItem {
 
     // The repositories a change reaching several is lent at its launch, each one the store holds and no more than
     // one job's bound of checkouts (docs/api.md, 「assignments and jobs」).
-    let lent = agency_server::repositories::named_repositories(
-      &serde_json::to_value(&ask.labels).unwrap_or_default(),
-    );
+    let lent = agency_server::repositories::named_repositories(&labels);
     let own = given(ask.repository.as_ref());
 
     for name in &lent {

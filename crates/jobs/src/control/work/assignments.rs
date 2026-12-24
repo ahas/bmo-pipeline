@@ -266,6 +266,8 @@ impl Route for CreateAssignment {
     if asked.get("item").is_none_or(Value::is_null) {
       return Err(bad("item is required"));
     }
+    crate::control::room_bound::item(call.ground(), &holder, item_id).await?;
+
     let account = agency_server::supply::account_of(call.ground(), &holder).await?;
     let assignee = item_destination(call.ground(), &asked, item_id, account).await?;
     let assignee = assignee.as_str();

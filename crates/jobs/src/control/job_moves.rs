@@ -35,6 +35,8 @@ impl Route for MoveJob {
       (None, Some(item)) => job_stops::running_job_of(call.store(), item).await?,
       _ => return Err(bad_request("a job's move names exactly one of jobId and itemId".to_owned())),
     };
+    crate::control::room_bound::job(call.ground(), &ask.agent_name, id).await?;
+
     let moved = moved(call.ground(), &RunStops::of_call(&call), id, ask.stage.as_deref(), &seat).await?;
 
     Ok(answer(StatusCode::OK, serde_json::to_value(moved).unwrap_or_default()))

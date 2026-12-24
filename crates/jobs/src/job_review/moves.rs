@@ -87,6 +87,8 @@ impl Route for ReviewJob {
       )));
     }
 
+    crate::control::room_bound::job(call.ground(), &ask.agent_name, ask.job_id).await?;
+
     let ground = call.shared_ground();
     let sessions = sessions::of_call(&call);
     let id = ask.job_id;

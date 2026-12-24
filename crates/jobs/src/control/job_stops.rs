@@ -31,6 +31,8 @@ impl Route for StopJob {
       (None, Some(item)) => running_job_of(call.store(), item).await?,
       _ => return Err(bad_request("a job's stop names exactly one of jobId and itemId".to_owned())),
     };
+    crate::control::room_bound::job(call.ground(), &ask.agent_name, id).await?;
+
     let stopped =
       crate::control::work::stop_job(call.ground(), &RunStops::of_call(&call), id, reason).await?;
 

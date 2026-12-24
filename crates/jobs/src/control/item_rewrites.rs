@@ -99,6 +99,12 @@ impl Route for RewriteItem {
       return Err(unsaid(ask.item_id));
     }
 
+    crate::control::room_bound::item(call.ground(), &ask.agent_name, ask.item_id).await?;
+
+    if let Some(room) = ask.room {
+      crate::control::room_bound::filing(call.ground(), &ask.agent_name, Some(room), &Value::Null).await?;
+    }
+
     let vars = call.ground().vars();
 
     // The words of this instruction's send are read before anything is asked, so the item takes them with the

@@ -25,6 +25,7 @@ mod pickup_restart;
 mod pipeline_pins;
 mod pipelines;
 mod preamble;
+mod room_bound;
 mod resumed_launches;
 mod run_acting;
 mod run_ground_routes;

@@ -156,6 +156,8 @@ impl Route for CreateJob {
     let mut item = asked.get("item").cloned().ok_or_else(|| bad("item is required"))?;
     let instruction = instruction_of(asked.get("instruction").or_else(|| item.get("instruction")))?;
     let resume = asked.get("resume").and_then(Value::as_bool).unwrap_or(false);
+    crate::control::room_bound::launch(call.ground(), &holder, item_id).await?;
+
     let db = &call.ground().db;
     let now = now_ms();
 

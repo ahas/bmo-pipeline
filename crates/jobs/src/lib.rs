@@ -46,6 +46,7 @@ pub mod control {
   pub mod loans;
   pub mod pipelines;
   pub mod preamble;
+  pub(crate) mod room_bound;
   pub mod run_ground_routes;
   pub mod support_growth;
   pub mod words;
