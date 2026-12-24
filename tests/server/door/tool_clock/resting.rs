@@ -12,7 +12,7 @@ async fn looked_at_rest(
   now: i64,
   said: &mut Vec<String>,
 ) -> Option<SilentCall> {
-  said.extend(sentences(resting.look("job-42", program, calls, now).await));
+  said.extend(sentences(resting.look("job-42", program, calls, false, now).await));
 
   resting.take_silent()
 }
@@ -89,7 +89,7 @@ async fn a_resting_command_with_no_moment_of_its_own_is_counted_from_when_the_cl
   let mut said = vec![];
 
   for at in [now, now + 5_000] {
-    said.extend(sentences(resting.look(run, program.pid, &calls, at).await));
+    said.extend(sentences(resting.look(run, program.pid, &calls, false, at).await));
 
     let told: Vec<i64> = agency_server::run_waits::rests(run).iter().map(|rest| rest.at).collect();
 
@@ -225,7 +225,7 @@ async fn a_resting_round_that_stands_still_is_told_as_stalled_once_and_let_go_wh
   while now < began + 5_000 && changes.is_empty() {
     resting.note_records(&[], 0, now);
 
-    said.extend(sentences(resting.look("job-42", program.pid, &calls, now).await));
+    said.extend(sentences(resting.look("job-42", program.pid, &calls, false, now).await));
     changes.extend(std::iter::from_fn(|| resting.take_stall()));
     now += 100;
   }
@@ -253,7 +253,7 @@ async fn a_resting_round_that_stands_still_is_told_as_stalled_once_and_let_go_wh
   for _ in 0..30 {
     now += 100;
     resting.note_records(&[], 0, now);
-    resting.look("job-42", program.pid, &calls, now).await;
+    resting.look("job-42", program.pid, &calls, false, now).await;
 
     assert!(resting.take_stall().is_none(), "no second telling while it stands still");
   }
@@ -272,7 +272,7 @@ async fn a_resting_round_that_stands_still_is_told_as_stalled_once_and_let_go_wh
   while now < began + 12_000 && resumed.is_none() {
     now += 100;
     resting.note_records(&[], 0, now);
-    resting.look("job-42", program.pid, &calls, now).await;
+    resting.look("job-42", program.pid, &calls, false, now).await;
     resumed = resting.take_stall();
   }
 
@@ -364,7 +364,7 @@ async fn a_resting_command_whose_own_log_keeps_failing_is_handed_once_with_that_
   let mut now = began;
 
   for _ in 0..60 {
-    resting.look("job-42", program.pid, &calls, now).await;
+    resting.look("job-42", program.pid, &calls, false, now).await;
 
     if let Some(one) = resting.take_failing() {
       handed = Some(one);
@@ -399,7 +399,7 @@ async fn a_resting_command_whose_own_log_keeps_failing_is_handed_once_with_that_
   // Handed once over the rest, however far the run goes on failing.
   for _ in 0..10 {
     now += 100;
-    resting.look("job-42", program.pid, &calls, now).await;
+    resting.look("job-42", program.pid, &calls, false, now).await;
 
     assert!(resting.take_failing().is_none(), "the same command is handed over once");
   }

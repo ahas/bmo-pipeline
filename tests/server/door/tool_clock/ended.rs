@@ -83,7 +83,7 @@ async fn a_rested_command_that_ended_is_handed_over_with_what_its_log_counted_at
   let mut now = began;
 
   for _ in 0..30 {
-    resting.look("job-42", program.pid, &calls, now).await;
+    resting.look("job-42", program.pid, &calls, false, now).await;
     now += 100;
   }
 
@@ -197,7 +197,7 @@ async fn a_check_sent_to_the_background_and_failing_each_time_marks_the_job() {
     let mut now = sent + 400;
 
     for _ in 0..30 {
-      resting.look("job-44", program.pid, &calls, now).await;
+      resting.look("job-44", program.pid, &calls, false, now).await;
       now += 100;
     }
 
