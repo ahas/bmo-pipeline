@@ -1,8 +1,9 @@
 //! The finished investigation of another item taken as a new item's plan: the item's `plan-from` label, the stage
 //! its job starts at and the plan that job is handed.
 
+use crate::watches::queue_idle::account_of;
 use agency_server::queue::orderer::JobService;
-use agency_server::repositories::{ACCOUNT_LABEL, named_by};
+use agency_server::repositories::named_by;
 use policy::fill_marks;
 use policy::job_review::{JOB_REVIEW, Pipeline};
 use sea_orm::DatabaseConnection;
@@ -67,11 +68,7 @@ pub async fn plan(
   let Some(source) = service.item(from).await.map_err(|why| Unplanned::Unread(why.to_string()))? else {
     return none("which does not exist".into());
   };
-  let account = |item: &Value| {
-    named_by(&item["labels"], ACCOUNT_LABEL).and_then(|account| account.trim().parse::<i64>().ok())
-  };
-
-  if account(&source) != account(item) {
+  if account_of(&source) != account_of(item) {
     return none("which is another account's".into());
   }
 

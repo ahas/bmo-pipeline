@@ -438,7 +438,8 @@ fn stall_mark(said: &str) -> String {
 /// kind of reason after `room_wait_seconds` under it (docs/agent-control.md, 「A waiting item whose reason someone
 /// must mend is told to its orderer」); the mark let go once the item stands under no such reason. A seat at work, a
 /// seat at rest, an engine full of runs and an item behind others in the order are not told: the seat asks by itself
-/// once it is free. `since` holds since when each subject's reason holds, as the kept reasons answer it.
+/// once it is free. An item `without_candidate` holds is left to its own notice. `since` holds since when each
+/// subject's reason holds, as the kept reasons answer it.
 pub async fn tell_room_waits(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -453,9 +454,11 @@ pub async fn tell_room_waits(
   let service = JobService::of(vars);
   let fault = |why: Refusal| why.detail;
   let idle: Vec<&RoleAgent> = standing.agents.iter().filter(|agent| standing.free_agent(agent)).collect();
+  let lacking: BTreeSet<i64> = without_candidate(standing).iter().map(|item| item.id).collect();
   let wanting: Vec<(&Open, Why)> = standing
     .open
     .iter()
+    .filter(|item| !lacking.contains(&item.id))
     .map(|item| (item, why_waiting(standing, item, &idle)))
     .filter(|(_, why)| why.must_be_mended())
     .collect();

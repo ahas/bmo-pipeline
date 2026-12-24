@@ -330,8 +330,8 @@ fn only_a_reason_someone_outside_must_be_told_to_the_orderer() {
     (
       no_seat_takes_it,
       take::CODE_NO_SEAT,
-      false,
-      "no seat takes it: the notice of its own label tells it once, so not from here",
+      true,
+      "no seat takes it at all; a model none of them runs is left out where it is told",
     ),
     (
       one_coder(),
@@ -1117,6 +1117,97 @@ async fn an_item_whose_model_no_agent_runs_is_told_once_and_let_go_once_an_agent
       .unwrap()
       .is_none()
   );
+}
+
+// An item carrying its account in the job service's field alone is that account's seats' to take.
+#[test]
+fn an_item_with_its_account_in_the_field_alone_is_taken_by_that_account_s_seats() {
+  use agency_jobs::watches::queue_idle::open_of;
+
+  let filed = json!({ "id": 1, "queueName": "todo", "assigneeName": "w1", "account": ACCOUNT });
+  let held = standing(vec![open_of(&filed, false).unwrap()], &["w1"]);
+  let own = owned_by(ACCOUNT, "todo", "scout-own");
+  let other = owned_by(OTHER, "todo", "scout-other");
+  let scout = |seat: RoleAgent| RoleAgent {
+    role: "scout".to_owned(),
+    ..seat
+  };
+
+  assert!(held.could_take(&scout(own), &held.open[0]));
+  assert!(!held.could_take(&scout(other), &held.open[0]));
+}
+
+// An item of no account, and one naming a seat of another account, say that no seat takes them and why.
+#[test]
+fn an_item_no_seat_may_take_says_why() {
+  use agency_jobs::queue::take;
+  use agency_jobs::watches::queue_idle::why_waiting;
+
+  let ownerless = Open {
+    account: None,
+    ..for_coder(1)
+  };
+  let mut held = coders(vec![ownerless, naming(2, ACCOUNT, "todo", "coder-other")], &[]);
+
+  held.roles = vec!["coder".to_owned()];
+  held.agents.push(owned_by(OTHER, "todo", "coder-other"));
+
+  let idle: Vec<&RoleAgent> = held.agents.iter().collect();
+  let said: Vec<(&str, String)> = held
+    .open
+    .iter()
+    .map(|item| why_waiting(&held, item, &idle))
+    .map(|why| (why.kind, why.text))
+    .collect();
+
+  assert_eq!(
+    said,
+    [
+      (take::CODE_NO_SEAT, "it is no account's, so no seat asks for it".to_owned()),
+      (take::CODE_NO_SEAT, "the queue todo holds no coder seat that could take it".to_owned()),
+    ]
+  );
+}
+
+// An item no seat takes is told to its orderer once, after `room_wait_seconds`; one whose model no agent runs
+// is left to the notice of its label.
+#[tokio::test]
+async fn an_item_no_seat_takes_is_told_once_after_its_wait() {
+  use agency_jobs::watches::queue_idle::tell_room_waits;
+  use policy::queue_idle::QUEUE_IDLE;
+
+  use crate::support::peers::stand;
+
+  const START: i64 = 1_000_000_000;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let in_room = |item: Open| Open {
+    room: Some(-9600),
+    ..item
+  };
+  let ownerless = Open {
+    account: None,
+    ..for_coder(1)
+  };
+  let mut held = coders(vec![in_room(ownerless), in_room(on_model(2, "rare-model"))], &[]);
+
+  held.roles = vec!["coder".to_owned()];
+
+  let since = BTreeMap::from([("item:1".to_owned(), START), ("item:2".to_owned(), START)]);
+  let wait = QUEUE_IDLE.room_wait_seconds * 1000;
+  let at = async |after: i64| {
+    tell_room_waits(db, &vars, &held, &since, START + after).await.unwrap();
+    kinds(&peers)
+  };
+
+  assert!(at(wait - 1).await.is_empty(), "nothing before its time");
+
+  let told = vec![("item-waits-for-room:1".to_owned(), json!(-9600))];
+
+  assert_eq!(at(wait).await, told);
+  assert_eq!(at(wait * 2).await, told, "once");
 }
 
 // An item's notices switched off, as the job service answers the switch.

@@ -211,16 +211,15 @@ impl Why {
     self.source == "orderer"
   }
 
-  /// Whether the reason is one somebody outside the queue must mend and no other notice has told of: no checkout
+  /// Whether the reason is one somebody outside the queue must mend: no seat takes the item at all, no checkout
   /// it may go to can come, or every seat that could take it cannot be used now. Everything else the standing
   /// gives, a seat at work, a seat at rest, an engine serving all of its runs, the machine's room, an item
   /// standing behind others in the order, passes by itself: the seat asks again when it is free, in the queue's
-  /// order, and none of it asks anything of a supervisor. An item no seat takes at all, for none of its role
-  /// stands in its place, or none runs the model it asks for, or its role is none agency holds, is told of by the
-  /// notice that names that label (`docs/agent-control.md`, 「A label agency does not hold is refused as it is
-  /// set」), so it is not told twice from here.
+  /// order, and none of it asks anything of a supervisor. An item whose role is none agency holds, or whose model
+  /// none of its role runs, is told of by the notice that names that label (`docs/agent-control.md`, 「A label
+  /// agency does not hold is refused as it is set」), so it is not told twice.
   pub fn must_be_mended(&self) -> bool {
-    matches!(self.kind, "no_checkout" | "agents_unusable")
+    matches!(self.kind, crate::queue::take::CODE_NO_SEAT | "no_checkout" | "agents_unusable")
   }
 }
 
@@ -277,6 +276,10 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
     );
   }
 
+  if item.account.is_none() {
+    return Why::system(crate::queue::take::CODE_NO_SEAT, why.no_account.clone());
+  }
+
   // The machine has no room for a launch, so nothing is asked for and nothing carried out until it has. A screen
   // has fixed words of its own for this code; the figure each reason names stands in the sentence (docs/
   // agent-control.md, 「A launch waits for room」).
@@ -293,7 +296,7 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
 
   let ready: Vec<&str> = idle
     .iter()
-    .filter(|agent| standing.could_take(agent, item))
+    .filter(|agent| serves(agent, item) && standing.could_take(agent, item))
     .map(|agent| agent.name.as_str())
     .collect();
 
@@ -304,18 +307,14 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
   let able: Vec<&RoleAgent> = standing
     .agents
     .iter()
-    .filter(|agent| agent.enabled)
+    .filter(|agent| agent.enabled && serves(agent, item) && Standing::launches(item, agent))
     .filter(|agent| match &item.agent {
       Some(name) => &agent.name == name,
-      None => {
-        serves(agent, item)
-          && Standing::launches(item, agent)
-          && agent.role == item.role()
-          && item.model.as_deref().is_none_or(|model| agent.runs(model))
-      }
+      None => agent.role == item.role() && item.model.as_deref().is_none_or(|model| agent.runs(model)),
     })
     .collect();
-  if item.agent.is_none() && able.is_empty() {
+
+  if able.is_empty() {
     return Why::system(
       crate::queue::take::CODE_NO_SEAT,
       fill_marks(&why.no_seat, &[("queue", &item.queue), ("role", item.role())]),
@@ -360,7 +359,7 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
   // Every seat that could take it rests for its peak hours, which end by themselves (docs/peak-hours.md).
   let peaking = |agent: &&RoleAgent| !agent.rest && standing.peak.contains_key(&agent.name);
 
-  if !able.is_empty() && able.iter().all(peaking) {
+  if able.iter().all(peaking) {
     let names: Vec<&str> = able.iter().map(|agent| agent.name.as_str()).collect();
 
     return Why::system(
@@ -371,7 +370,7 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
 
   // Every seat that could take it rests: the item waits on the owner's switch, which moves by a hand and not by
   // room appearing (docs/role-agents.md, 「A seat at rest」).
-  if !able.is_empty() && asking.is_empty() {
+  if asking.is_empty() {
     let resting: Vec<&str> = able.iter().map(|agent| agent.name.as_str()).collect();
 
     return Why::system(

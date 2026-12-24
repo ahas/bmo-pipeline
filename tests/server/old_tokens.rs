@@ -18,7 +18,7 @@ use agency_server::handoff::{Asking, Cause, Handed, ask, tell};
 use agency_server::outbox::Receiver;
 use agency_server::queue::orderer::JobService;
 use agency_server::verbs::node_service;
-use agency_server::watches::pull_requests::{Delivered, PullRequest, act};
+use agency_server::watches::pull_requests::{Delivered, Holder, PullRequest, act};
 use deepseek_top_up_tool::MailService;
 use harness_machine::card_master::{Master, MasterAddress};
 use serde_json::json;
@@ -191,7 +191,11 @@ async fn a_pull_request_filed_from_a_delivery_is_sent_again_under_the_old_token(
   let root = data_root_with_key();
   let callee = Callee::old(403).await;
   let vars = settings(&callee.address, root.path(), true);
-  let held = BTreeMap::from([("org/base-ui".to_owned(), "base-ui".to_owned())]);
+  let holder = Holder {
+    repository: "base-ui".to_owned(),
+    ..Holder::default()
+  };
+  let held = BTreeMap::from([("org/base-ui".to_owned(), holder)]);
   let request = PullRequest {
     url: "https://github.com/org/base-ui/pull/7".into(),
     repository: "org/base-ui".into(),

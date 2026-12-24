@@ -7,7 +7,7 @@ use agency_server::Refusal;
 use agency_server::deployed::local_checkouts;
 use agency_server::queue::orderer::ORDERED_BY;
 use agency_server::queue::orderer::{JobService, ordered_by_of};
-use agency_server::repositories::named_by;
+use agency_server::repositories::{ACCOUNT_LABEL, named_by};
 use agency_server::role_agents::RoleAgent;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
@@ -39,8 +39,8 @@ pub struct Open {
   pub parent: Option<i64>,
   /// The supervisor its `ordered-by` label names, where it names one: the voice a notice of the item takes.
   pub ordered_by: Option<String>,
-  /// The account it is for: the one its `account` label names, else its ordering supervisor's owner, filled in as
-  /// the standing is read; its job runs on that account's seats alone.
+  /// The account it is for: the one `account_of` reads, else its ordering supervisor's owner, filled in as the
+  /// standing is read; its job runs on that account's seats alone.
   pub account: Option<i64>,
   /// The queue it waits in.
   pub queue: String,
@@ -257,7 +257,7 @@ impl Standing {
   }
 }
 
-/// Each item as it is for an account: the one its label names, else its ordering supervisor's owner.
+/// Each item as it is for an account: the one the item names, else its ordering supervisor's owner.
 pub async fn for_accounts(db: &DatabaseConnection, open: Vec<Open>) -> Result<Vec<Open>, Refusal> {
   let owners: BTreeMap<String, i64> = all(
     db,
@@ -499,6 +499,13 @@ pub async fn open_items(
   Ok(open)
 }
 
+/// The account an item of the job service is for: the one its `account` label names, else its `account` field's.
+pub fn account_of(item: &Value) -> Option<i64> {
+  named_by(&item["labels"], ACCOUNT_LABEL)
+    .and_then(|account| account.trim().parse().ok())
+    .or_else(|| item["account"].as_i64())
+}
+
 /// An item of the job service as the queue reads it; none for a member carrying no number. Whether its queue
 /// gives no lease is told in, since only the minute pass reads the queues.
 pub fn open_of(item: &Value, paused: bool) -> Option<Open> {
@@ -533,8 +540,7 @@ pub fn open_of(item: &Value, paused: bool) -> Option<Open> {
     room: room_of(item),
     parent: parent_of(item),
     ordered_by: ordered_by_of(item),
-    account: named_by(&item["labels"], agency_server::repositories::ACCOUNT_LABEL)
-      .and_then(|account| account.trim().parse().ok()),
+    account: account_of(item),
     paused,
     waiting_why: named_by(&item["labels"], WAITING_WHY_LABEL).map(str::to_owned),
     waiting_for: named_by(&item["labels"], crate::queue::take::WAITING_FOR_LABEL)

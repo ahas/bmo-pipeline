@@ -19,10 +19,12 @@ pub use readiness::{
   Resting, idle_agents, notices_off, reasons, resting_words, roads_of_queue, serves, unlaunchable,
   why_waiting, without_candidate,
 };
-pub use standing::{Open, Standing, for_accounts, held, merged_awaiting_deploy, open_items, open_of};
+pub use standing::{
+  Open, Standing, account_of, for_accounts, held, merged_awaiting_deploy, open_items, open_of,
+};
 pub use tell::{
   agent_told_let_go, no_candidate_told_let_go, tell_agent_refused, tell_no_candidate, tell_role_unknown,
-  tell_stopped_look, tell_take_failures, tell_unused,
+  tell_room_waits, tell_stopped_look, tell_take_failures, tell_unused,
 };
 
 use agency_server::peers::gate::Gate;
@@ -32,7 +34,7 @@ use sea_orm::DatabaseConnection;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use tell::{tell_room_waits, tell_stuck};
+use tell::tell_stuck;
 
 pub use agency_server::queue::orderer::{parent_of, room_of};
 
