@@ -34,7 +34,6 @@ pub(crate) use questions::put_blocked;
 pub use questions::{answered_blocked, blocked_due, question_due, ruled};
 pub(crate) use record::entry_at;
 pub use reported::reported;
-pub(crate) use reported::reported_saying;
 pub(crate) use run_on::open_files;
 pub use run_on::{Handover, carried_on};
 pub(crate) use said::{Said, heard_said, said_at};

@@ -29,7 +29,7 @@ async fn a_step_that_is_not_examined_runs_the_next_stage_out_with_no_word_to_the
     .await;
   said_done(&ground, 61, &[]).await;
 
-  let handed = agency_jobs::job_review::reported(&ground, 61, "The guard is cut to size.", None, true)
+  let handed = agency_jobs::job_review::reported(&ground, 61, "1. The guard is cut to size.", None, true)
     .await
     .expect("the stage ran on to the next one");
   let review = &policy::job_review::JOB_REVIEW;
@@ -57,7 +57,7 @@ async fn a_step_that_is_not_examined_runs_the_next_stage_out_with_no_word_to_the
   assert_eq!(owed_send(&scratch, 61).await[0], json!("work"), "the send that went out is a work send");
   assert_eq!(
     stood["report"],
-    json!("The guard is cut to size."),
+    json!("1. The guard is cut to size."),
     "the report of the send that ended stands in the job's own words: {stood}"
   );
 
@@ -65,7 +65,7 @@ async fn a_step_that_is_not_examined_runs_the_next_stage_out_with_no_word_to_the
 
   assert!(kept.contains("stage 2 of 3"), "the next stage's words are what its send keeps: {kept}");
   assert!(
-    kept.contains("The guard is cut to size."),
+    kept.contains("1. The guard is cut to size."),
     "the stage that ran on is handed its report: {kept}"
   );
   let heading = review.stage_report.trim_start().split('{').next().unwrap_or_default().trim();
@@ -564,7 +564,7 @@ async fn a_stage_that_ran_on_keeps_what_its_send_cost() {
     cost_micros: 4000,
   };
 
-  agency_jobs::job_review::reported(&ground, 68, "Cut to size.", Some(spent), true)
+  agency_jobs::job_review::reported(&ground, 68, "1. Cut to size.", Some(spent), true)
     .await
     .expect("the stage ran on");
 
@@ -604,7 +604,8 @@ async fn an_investigation_no_longer_than_its_parts_titles_is_not_run_on() {
   running_at(&scratch, "worker-np", 82, 182, &fixed_plan(), 1).await;
   said_done_in(&ground, 82, &[], &titles).await;
 
-  let handed = agency_jobs::job_review::reported(&ground, 82, &"x".repeat(200), None, true).await;
+  let handed =
+    agency_jobs::job_review::reported(&ground, 82, &format!("1. {}", "x".repeat(200)), None, true).await;
 
   assert!(handed.is_none(), "nothing is handed on");
 
@@ -641,7 +642,7 @@ async fn a_plan_is_kept_over_a_node_between_the_investigation_and_the_implementa
     )
     .await;
   said_done(&ground, 85, &[]).await;
-  agency_jobs::job_review::reported(&ground, 85, "Step one: mend the guard.", None, true)
+  agency_jobs::job_review::reported(&ground, 85, "Step 1: mend the guard.", None, true)
     .await
     .expect("the investigation ran on");
 
@@ -651,5 +652,61 @@ async fn a_plan_is_kept_over_a_node_between_the_investigation_and_the_implementa
       .unwrap()
       .and_then(|row| row.try_get::<Option<String>>("", "f").ok().flatten());
 
-  assert_eq!(kept.as_deref(), Some("Step one: mend the guard."));
+  assert_eq!(kept.as_deref(), Some("Step 1: mend the guard."));
+}
+
+// A report that only names where the plan was written holds no steps, whatever its send said.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_investigation_naming_only_a_plan_file_is_not_run_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(186, item(186, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pf", 86, 186, &fixed_plan(), 1).await;
+  said_done(&ground, 86, &[]).await;
+
+  let report = "The plan is ready for your comments in /home/w/plans/plan-for-review.md.";
+  let handed = agency_jobs::job_review::reported(&ground, 86, report, None, true).await;
+
+  assert!(handed.is_none(), "nothing is handed on");
+  assert_eq!(stands(&scratch, 86).await["stage"], json!(1));
+  assert!(last_entry(&peers, 186).contains(&policy::job_review::JOB_REVIEW.run_on_no_plan));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rework_saying_the_plan_stands_hands_on_the_plan_before_it() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let plan = "1. Change the guard's pattern in guard.rs.";
+
+  peers.lock().unwrap().items.insert(187, item(187, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-ps", 87, 187, &fixed_plan(), 1).await;
+  agency_jobs::job_review::reported(&ground, 87, plan, None, true).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'work', "review_check" = NULL WHERE "id" = 87"#,
+      vec![],
+    )
+    .await;
+  said_done(&ground, 87, &[]).await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 87, "The plan stands.", None, true)
+    .await
+    .expect("the investigation ran on");
+
+  assert!(handed.words.contains(plan), "{}", handed.words);
+
+  let row = store::one(
+    scratch.db(),
+    r#"SELECT "review_finding" AS "f", "report" AS "r" FROM "jobs" WHERE "id" = 87"#,
+    vec![],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  assert!(row.try_get::<String>("", "f").unwrap().starts_with(plan));
+  assert_eq!(row.try_get::<String>("", "r").unwrap(), "The plan stands.");
 }

@@ -91,14 +91,15 @@ pub(crate) async fn cannot_fork(ground: &Ground, worker: &str, carries: bool) ->
 }
 
 /// The job's row put under the branches `nodes` has under way, in a plan of `stages`, the fork node's `report` kept
-/// as what the head of each is handed and `checks` as what its word owed once the change is live; the seat the job
+/// as what the head of each is handed, or `plan` where it is the investigation that forks, and `checks` as what its
+/// word owed once the change is live; the seat the job
 /// held given back. False where the job no longer stood to be written.
 pub(crate) async fn fork(
   ground: &Ground,
   id: i64,
   standing: &mut Standing,
   (stages, nodes): (Vec<String>, Progress),
-  report: &str,
+  (report, plan): (&str, &str),
   spent: Option<Spent>,
   checks: Option<&[String]>,
 ) -> Result<bool, String> {
@@ -107,7 +108,7 @@ pub(crate) async fn fork(
 
   // The join's next stage is handed the finding as every stage after the investigation is.
   if job_review::follows_investigation(&pipeline, from + 1, standing.stages.len()) {
-    standing.finding = Some(report.to_owned());
+    standing.finding = Some(plan.to_owned());
   }
 
   if let Some(checks) = checks {
@@ -556,6 +557,12 @@ async fn report_before(
     .filter(|edge| edge.from == before.key && edge.when != Condition::Fail);
 
   if ways.count() > 1 {
+    if before.key == "investigation"
+      && let Some(plan) = &standing.finding
+    {
+      return Ok(plan.clone());
+    }
+
     let row = one(&ground.db, r#"SELECT "report" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
       .await
       .map_err(|why| why.detail)?;

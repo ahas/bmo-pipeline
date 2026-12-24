@@ -267,7 +267,7 @@ async fn forking_over(
 async fn forked_out(ground: &Arc<Ground>, sessions: &Arc<StandIn>, job: i64) {
   say_done(ground, job, None, vec![], vec![], vec![], None, None).await.unwrap();
 
-  let handed = reported(ground, job, "Investigated: the finding.", None, true)
+  let handed = reported(ground, job, "1. Investigated: the finding.", None, true)
     .await
     .expect("the job forks");
 
@@ -292,6 +292,31 @@ pub(super) async fn sent(sessions: &StandIn, count: usize) -> Vec<(String, Strin
 async fn finish(ground: &Ground, sessions: &StandIn, job: i64, key: &str, words: &str) {
   say_done(ground, job, Some(key), vec![], vec![], vec![], None, None).await.unwrap();
   sessions.release(&format!("job-{job}-branch-{key}"), words);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_heads_of_branches_are_handed_the_plan_a_later_report_left_standing() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = forking(&scratch, home.path(), forked(), "worker-kp", 384).await;
+  let sessions = Arc::new(StandIn::default());
+
+  reported(&ground, 384, "1. Review the guard.", None, true).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'work', "review_check" = NULL WHERE "id" = 384"#,
+      vec![],
+    )
+    .await;
+  say_done(&ground, 384, None, vec![], vec![], vec![], None, None).await.unwrap();
+
+  let handed = reported(&ground, 384, "The plan stands.", None, true).await.expect("the job forks");
+
+  carried_on(ground.clone(), sessions.clone(), 384, handed).await;
+
+  let sends = sent(&sessions, 2).await;
+
+  assert!(sends.iter().all(|(_, words)| words.contains("1. Review the guard.")), "{sends:?}");
 }
 
 async fn row(scratch: &Scratch, job: i64) -> Value {
@@ -369,7 +394,10 @@ async fn two_branches_run_side_by_side_and_the_join_hands_both_reports_on() {
 
   runs.sort_unstable();
   assert_eq!(runs, ["job-81-branch-review_a", "job-81-branch-review_b"]);
-  assert!(sends.iter().all(|(_, words)| words.contains("Investigated: the finding.")), "{sends:?}");
+  assert!(
+    sends.iter().all(|(_, words)| words.contains("1. Investigated: the finding.")),
+    "{sends:?}"
+  );
 
   let at = row(&scratch, 81).await;
 
@@ -410,7 +438,7 @@ async fn two_branches_run_side_by_side_and_the_join_hands_both_reports_on() {
 
   assert_eq!((sends.len(), run.as_str()), (3, "job-81"));
 
-  for report in ["Investigated: the finding.", "A found nothing wrong.", "B read it all."] {
+  for report in ["1. Investigated: the finding.", "A found nothing wrong.", "B read it all."] {
     assert!(words.contains(report), "{report} is not handed on: {words}");
   }
 
@@ -737,7 +765,7 @@ async fn a_job_whose_checkout_stands_on_a_node_does_not_fork() {
     .await;
   say_done(&ground, 83, None, vec![], vec![], vec![], None, None).await.unwrap();
 
-  assert!(reported(&ground, 83, "Investigated.", None, true).await.is_none());
+  assert!(reported(&ground, 83, "1. Investigated.", None, true).await.is_none());
 
   let at = row(&scratch, 83).await;
   let told = scratch
@@ -1210,7 +1238,7 @@ async fn a_tool_node_calls_its_tool_and_the_instruction_after_it_is_handed_what_
   seated(&scratch, 101).await;
   say_done(&ground, 101, None, vec![], vec![], vec![], None, None).await.unwrap();
 
-  let handed = reported(&ground, 101, "Investigated: the finding.", None, true)
+  let handed = reported(&ground, 101, "1. Investigated: the finding.", None, true)
     .await
     .expect("the job goes on");
 
@@ -1276,7 +1304,7 @@ async fn a_tool_that_fails_puts_its_stage_to_the_supervisor_with_why() {
     seated(&scratch, job).await;
     say_done(&ground, job, None, vec![], vec![], vec![], None, None).await.unwrap();
 
-    let handed = reported(&ground, job, "Investigated: the finding.", None, true)
+    let handed = reported(&ground, job, "1. Investigated: the finding.", None, true)
       .await
       .expect("the job goes on");
 

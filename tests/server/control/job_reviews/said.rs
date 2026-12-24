@@ -343,7 +343,7 @@ async fn the_first_part_s_word_runs_no_check_and_the_last_part_s_is_refused_wher
   agency_jobs::job_review::reported(
     &ground,
     74,
-    "The work divides in two. The guard is cut first and then its test is mended.",
+    "1. The work divides in two. The guard is cut first and then its test is mended.",
     None,
     true,
   )
@@ -617,4 +617,93 @@ async fn the_route_keeps_a_running_job_s_word_and_refuses_what_it_cannot_keep() 
     answered["error"].as_str().unwrap_or_default().contains("its guard note.txt"),
     "{answered}"
   );
+}
+
+const PLAN: &str = "1. Change the guard's pattern in guard.rs.\n2. Test a refused and an allowed command.";
+
+// The investigation's `first` report, agency's question about it, and the `answer` that says the work is done:
+// what the implementation is sent and what the job keeps as the plan.
+async fn planned_over_an_answer(first: &str, answer: &str) -> (String, String) {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+    .await
+    .unwrap();
+  peers.lock().unwrap().items.insert(91, item(91, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-51", 51, 91, &fixed_plan(), 1).await;
+  agency_jobs::job_review::reported(&ground, 51, first, None, true).await;
+  // The row as the send of a confirming question leaves it.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'question' WHERE "id" = 51"#,
+      vec![],
+    )
+    .await;
+  said_done(&ground, 51, &[]).await;
+  agency_jobs::job_review::reported(&ground, 51, answer, None, true).await;
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  assert_eq!(stands(&scratch, 51).await["stage"], json!(2), "the plan was passed");
+
+  let sent = owed_send(&scratch, 51).await[1].as_str().unwrap_or_default().to_owned();
+  let kept =
+    store::one(scratch.db(), r#"SELECT "review_finding" AS "f" FROM "jobs" WHERE "id" = 51"#, vec![])
+      .await
+      .unwrap()
+      .and_then(|row| row.try_get::<Option<String>>("", "f").ok().flatten())
+      .unwrap_or_default();
+
+  (sent, kept)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_that_comes_in_the_answer_is_handed_on() {
+  let (sent, kept) = planned_over_an_answer("The plan is ready in the plans folder.", PLAN).await;
+
+  assert!(sent.contains(PLAN), "{sent}");
+  assert_eq!(kept, PLAN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_with_no_steps_leaves_the_first_plan() {
+  let (sent, kept) = planned_over_an_answer(PLAN, "Nothing is left.").await;
+
+  assert!(sent.contains(PLAN) && !sent.contains("Nothing is left."), "{sent}");
+  assert!(kept.starts_with(PLAN), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_plan_written_again_replaces_the_first() {
+  let again = "1. Change the guard's parser in parse.rs.\n2. Test a refused and an allowed command.";
+  let (sent, kept) = planned_over_an_answer(PLAN, again).await;
+
+  assert!(sent.contains(again) && !sent.contains("guard.rs"), "{sent}");
+  assert_eq!(kept, again);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_mending_one_step_is_handed_on_with_the_plan() {
+  let (sent, _) = planned_over_an_answer(PLAN, "2. Test it in bash.").await;
+
+  assert!(sent.contains(PLAN) && sent.contains("2. Test it in bash."), "{sent}");
+}
+
+// Numbered lines in the words said into the send are no plan of the investigation's.
+#[tokio::test(flavor = "multi_thread")]
+async fn numbered_words_said_into_the_send_are_no_plan() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(92, item(92, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-52", 52, 92, &fixed_plan(), 1).await;
+  said_done(&ground, 52, &[]).await;
+
+  let report = "Ready.\n\nWords said into this job's send while it ran:\n- 1. Mind the second case.";
+  let handed = agency_jobs::job_review::reported(&ground, 52, report, None, true).await;
+
+  assert!(handed.is_none(), "nothing is handed on");
+  assert_eq!(stands(&scratch, 52).await["stage"], json!(1));
 }

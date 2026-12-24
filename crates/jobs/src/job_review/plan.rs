@@ -1,9 +1,19 @@
 use super::record::step_of;
 use super::standing::{Standing, standing};
+use super::words::follows_investigation;
 use crate::pipeline_graph::{self};
+use crate::words::before_said;
 use policy::fill_marks;
 use policy::job_review::{Examiner, JOB_REVIEW, NodeKind, Pipeline};
+use regex::Regex;
 use sea_orm::DatabaseConnection;
+use std::sync::LazyLock;
+
+// A line opened by a step's number, after any heading, list or bold mark.
+static STEP_LINE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?m)^\s*(?:#+\s*|[-*]\s+)?(?:\*\*)?(?:(?:Step|단계)\s*)?\d+\s*(?:단계)?[.):]")
+    .expect("the step line pattern is valid")
+});
 
 /// What a stage's task says of the work it stands for: who rules on its report as it ends
 /// (the job service's `docs/api.md`, 「Work orders and tasks」).
@@ -173,4 +183,64 @@ pub fn first_stage_role(pipeline: &Pipeline) -> String {
 // two parts were named, since one part is the work as one line.
 pub(super) fn plan_of_job(standing: &Standing) -> Vec<String> {
   pipeline_graph::steps(&standing.pipeline(), &standing.parts)
+}
+
+// Whether the send's words are the investigation's: of its own stage, or of a review of it.
+pub(super) fn settles_plan(standing: &Standing) -> bool {
+  let count = standing.stages.len();
+
+  count > 0
+    && standing
+      .stage
+      .is_some_and(|stage| follows_investigation(&standing.pipeline(), stage + 1, count))
+}
+
+// What the investigation itself wrote of a text: without the words said into its send and what was found beside
+// it. A heading of its own that reads as the found one and has steps under it is not that.
+fn own_words(text: &str) -> &str {
+  let text = before_said(text);
+
+  match text.rsplit_once(&JOB_REVIEW.run_on_heading) {
+    Some((own, found)) if !STEP_LINE.is_match(found) => own,
+    _ => text,
+  }
+}
+
+// Whether a text holds the body of a plan's steps: a numbered line, and more than the titles of its parts.
+pub(super) fn holds_steps(text: &str, parts: &[String]) -> bool {
+  let own = own_words(text);
+
+  if !STEP_LINE.is_match(own) {
+    return false;
+  }
+
+  if parts.is_empty() {
+    return true;
+  }
+
+  let body = parts.iter().fold(own.to_owned(), |body, part| body.replace(part.as_str(), ""));
+
+  body.trim().chars().count() > parts.iter().map(|part| part.chars().count()).sum()
+}
+
+// The plan as the investigation's later `words` leave it (docs/job-review.md, 「Parts」). The plan before them is
+// the words under review, or the finding once those are let go.
+pub(super) fn settled_plan(standing: &Standing, words: &str) -> String {
+  let parts = &standing.parts;
+  let before = standing.words.as_deref().or(standing.finding.as_deref());
+  let Some(before) = before.filter(|before| holds_steps(before, parts)) else {
+    return words.to_owned();
+  };
+
+  if !holds_steps(words, parts) {
+    return before.to_owned();
+  }
+
+  let length = |text: &str| own_words(text).trim().chars().count() as f64;
+
+  if length(words) >= JOB_REVIEW.plan_whole_share * length(before) {
+    return words.to_owned();
+  }
+
+  fill_marks(&JOB_REVIEW.plan_amended, &[("plan", before), ("later", words)])
 }

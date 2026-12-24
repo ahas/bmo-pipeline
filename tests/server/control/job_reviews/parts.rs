@@ -19,7 +19,7 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
   let handed = agency_jobs::job_review::reported(
     &ground,
     90,
-    "The work divides in two. The guard is cut first and then its test is mended.",
+    "1. The work divides in two. The guard is cut first and then its test is mended.",
     None,
     true,
   )
@@ -29,14 +29,14 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
   assert!(handed.words.contains("stage 2 of 4"), "{}", handed.words);
   assert!(handed.words.contains("part 1 of 2"), "{}", handed.words);
   assert!(handed.words.contains("Mend the guard"), "{}", handed.words);
-  assert!(handed.words.contains("The work divides in two."), "{}", handed.words);
+  assert!(handed.words.contains("1. The work divides in two."), "{}", handed.words);
   assert!(
     !handed.words.contains(policy::job_review::JOB_REVIEW.next_stage.trim()),
     "a part is told its part, not that the stage before is done: {}",
     handed.words
   );
   assert!(
-    handed.words.find("The work divides in two.") < handed.words.find("this send is part 1 of them"),
+    handed.words.find("1. The work divides in two.") < handed.words.find("this send is part 1 of them"),
     "the plan stands before the part: {}",
     handed.words
   );
@@ -63,7 +63,7 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
 
   assert_eq!(
     row.try_get::<Option<String>>("", "f").unwrap().as_deref(),
-    Some("The work divides in two. The guard is cut first and then its test is mended."),
+    Some("1. The work divides in two. The guard is cut first and then its test is mended."),
     "the investigation's report is kept as the finding"
   );
   assert_eq!(
@@ -131,7 +131,7 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
   let handed = agency_jobs::job_review::reported(
     &ground,
     142,
-    "The work divides in two. The guard is cut first and then its test is mended.",
+    "1. The work divides in two. The guard is cut first and then its test is mended.",
     None,
     true,
   )
@@ -391,7 +391,7 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
   let handed = agency_jobs::job_review::reported(
     &ground,
     99,
-    "The work divides in two. The guard is cut first and then its test is mended.",
+    "1. The work divides in two. The guard is cut first and then its test is mended.",
     None,
     true,
   )
@@ -401,7 +401,7 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
   assert!(handed.words.contains("stage 2 of 4"), "{}", handed.words);
   assert!(handed.words.contains("part 1 of 2"), "{}", handed.words);
   assert!(handed.words.contains("Mend the guard"), "{}", handed.words);
-  assert!(handed.words.contains("The work divides in two."), "{}", handed.words);
+  assert!(handed.words.contains("1. The work divides in two."), "{}", handed.words);
   assert_eq!(
     nodes(&scratch, 99).await,
     dev_nodes(("done", 1, 0), ("running", 1, 0), ("waiting", 0, 0))

@@ -620,6 +620,23 @@ pub fn told_key(job: i64) -> String {
   format!("job_words_told:{job}")
 }
 
+const SAID_HEADING: &str = "Words said into this job's send while it ran:";
+
+/// A report as it stands before the words said into its send.
+pub(crate) fn before_said(report: &str) -> &str {
+  let mut at = 0;
+
+  for line in report.split_inclusive('\n') {
+    if line.trim_end() == SAID_HEADING {
+      return &report[..at];
+    }
+
+    at += line.len();
+  }
+
+  report
+}
+
 // The words said into the job that no report of it told yet, and the last line among them.
 async fn untold(db: &sea_orm::DatabaseConnection, job: i64) -> Result<Option<(String, i64)>, Refusal> {
   let through = agency_server::queue::settings::get(db, &told_key(job))
@@ -638,7 +655,7 @@ async fn untold(db: &sea_orm::DatabaseConnection, job: i64) -> Result<Option<(St
     return Ok(None);
   }
 
-  let mut lines = vec!["Words said into this job's send while it ran:".to_owned()];
+  let mut lines = vec![SAID_HEADING.to_owned()];
   let mut said: Option<String> = None;
   let mut last = through;
 

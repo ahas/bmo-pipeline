@@ -1,7 +1,7 @@
 use super::WORK;
 use super::checks::named_checks;
 use super::heads::{held_checkouts, ran_on_labels};
-use super::plan::{plan_of_job, stage_key, worked};
+use super::plan::{holds_steps, plan_of_job, stage_key, worked};
 use super::record::{entry, parts_entry};
 use super::said::Said;
 use super::sends::carried_out;
@@ -62,7 +62,7 @@ pub(super) async fn runs_on(
   id: i64,
   standing: &Standing,
   said: &Said,
-  report: &str,
+  plan_text: &str,
   carries: bool,
 ) -> Ran {
   let Some(stage) = standing.stage else {
@@ -130,7 +130,7 @@ pub(super) async fn runs_on(
   found.extend(open_work(ground, id, standing).await);
 
   if stage_key(&pipeline, stage, standing.stages.len()) == Some("investigation")
-    && holds_no_steps(report, &standing.parts)
+    && !holds_steps(plan_text, &standing.parts)
   {
     found.push(JOB_REVIEW.run_on_no_plan.clone());
   }
@@ -186,14 +186,6 @@ pub(super) async fn runs_on(
     },
     _ => Ran::Short(found),
   }
-}
-
-// Whether an investigation's report holds no body of its steps: it is empty, or is no longer than the titles of
-// the parts it named put together.
-fn holds_no_steps(report: &str, parts: &[String]) -> bool {
-  let length = report.trim().chars().count();
-
-  length == 0 || !parts.is_empty() && length <= parts.iter().map(|part| part.chars().count()).sum()
 }
 
 // What the job's checkouts hold that the step does not: files no commit took, in every checkout the job holds,
@@ -489,7 +481,7 @@ pub(super) async fn forked(
   ground: &Ground,
   id: i64,
   mut standing: Standing,
-  words: &str,
+  (words, plan): (&str, &str),
   spent: Option<Spent>,
   (stages, nodes): (Vec<String>, Progress),
   said: &Said,
@@ -498,7 +490,7 @@ pub(super) async fn forked(
   let left = standing.clone();
   let checks = Some(named_checks(said));
 
-  match job_branches::fork(ground, id, &mut standing, (stages, nodes), words, spent, checks).await {
+  match job_branches::fork(ground, id, &mut standing, (stages, nodes), (words, plan), spent, checks).await {
     // A job stopped while its send's end was being heard forks nothing.
     Ok(false) => return None,
     Ok(true) => {}

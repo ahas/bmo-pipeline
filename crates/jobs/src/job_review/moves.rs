@@ -1,6 +1,6 @@
 use super::checks::{Heard, Told, check_moved, check_owed};
 use super::heads::{HandedClose, handed_close, let_carried_heads_go, set_handed_close, unmerged};
-use super::plan::{plan_of_job, rework_asked};
+use super::plan::{plan_of_job, rework_asked, settled_plan, settles_plan};
 use super::questions::{escalated, put_blocked};
 use super::record::{entry, parts_entry};
 use super::run_on::sent_back_open;
@@ -328,7 +328,7 @@ pub(super) async fn passed(
 
       standing.parked = false;
 
-      if job_branches::fork(&ground, id, &mut standing, (stages, nodes), &report, None, None)
+      if job_branches::fork(&ground, id, &mut standing, (stages, nodes), (&report, &report), None, None)
         .await
         .map_err(Refused::failed)?
       {
@@ -824,8 +824,12 @@ async fn pass_move(
     )
     .await;
 
-    // What the job is ended with is the report its line carries, which the examiner just wrote again.
-    standing.words = Some(corrected.to_owned());
+    // What the job is ended with is the report its line carries, which the examiner just wrote again; the
+    // investigation's plan takes it as it takes any later text of its own.
+    standing.words = Some(match settles_plan(&standing) {
+      true => settled_plan(&standing, corrected),
+      false => corrected.to_owned(),
+    });
   }
 
   // What one verdict settled stands on the record, and every step of the bundle stands done on the

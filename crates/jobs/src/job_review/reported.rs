@@ -1,5 +1,6 @@
 use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, with_live_checks};
 use super::heads::{held_checkouts, held_heads, tell_heads};
+use super::plan::{settled_plan, settles_plan};
 use super::questions::put_blocked;
 use super::record::{entry, parts_entry};
 use super::run_on::{Handover, Ran, RanOut, forked, ran_out, runs_on, uncommitted};
@@ -30,18 +31,6 @@ pub async fn reported(
   spent: Option<Spent>,
   carries: bool,
 ) -> Option<Handover> {
-  reported_saying(ground, id, (words, words), spent, carries).await
-}
-
-/// The same for a report `words` that holds more than the worker's own answer `own`, such as the words said into
-/// its send: the answer alone says whether an investigation left a plan.
-pub(crate) async fn reported_saying(
-  ground: &Ground,
-  id: i64,
-  (words, own): (&str, &str),
-  spent: Option<Spent>,
-  carries: bool,
-) -> Option<Handover> {
   let db = &ground.db;
   let Ok(mut standing) = standing(db, id).await else {
     return None;
@@ -56,19 +45,27 @@ pub(crate) async fn reported_saying(
   // Where the report ends at a review node: the stage that ended, whose entry the report is written under, and the
   // review stage the row moves to.
   let mut review: Option<Standing> = None;
+  // What this send's words leave to be handed on: of the investigation, the plan settled over all of them.
+  let investigating = settles_plan(&standing);
+  let plan = match investigating {
+    true => settled_plan(&standing, words),
+    false => words.to_owned(),
+  };
 
   if !asked && blocked.is_some() {
     standing.found = uncommitted(&held_checkouts(db, id, standing.assignment).await).await;
     standing.check = Some(JOB_REVIEW.check.name.clone());
-    standing.words = Some(told_with(words, &standing.found));
+    standing.words = Some(told_with(&plan, &standing.found));
   } else if !asked {
-    match run_on_or_owed(ground, id, &mut standing, &said, carries, (words, own), spent).await {
+    match run_on_or_owed(ground, id, &mut standing, &said, carries, (words, &plan), spent).await {
       ControlFlow::Break(handed) => return handed,
       ControlFlow::Continue(at_node) => review = at_node,
     }
 
     standing.check = Some(JOB_REVIEW.check.name.clone());
-    standing.words = Some(told_with(words, &standing.found));
+    standing.words = Some(told_with(&plan, &standing.found));
+  } else if investigating {
+    standing.words = Some(plan);
   }
 
   let report = if asked { standing.words.clone() } else { Some(words.to_owned()) };
@@ -187,7 +184,7 @@ async fn run_on_or_owed(
   standing: &mut Standing,
   said: &Said,
   carries: bool,
-  (words, own): (&str, &str),
+  (words, plan): (&str, &str),
   spent: Option<Spent>,
 ) -> ControlFlow<Option<Handover>, Option<Standing>> {
   // A stage whose work is not examined runs on where its send ended whole over work that stands where the step
@@ -196,7 +193,7 @@ async fn run_on_or_owed(
   // (docs/job-review.md, 「A stage that is not examined runs on」).
   let mut review = None;
 
-  match runs_on(ground, id, standing, said, own, carries).await {
+  match runs_on(ground, id, standing, said, plan, carries).await {
     // An examined report is told with the files its checkouts hold outside any commit, which its pass would
     // send back (docs/job-review.md, 「The close's send」).
     Ran::Examined => {
@@ -234,7 +231,7 @@ async fn run_on_or_owed(
     }
     Ran::Fork { stages, nodes } => {
       return ControlFlow::Break(
-        forked(ground, id, standing.clone(), words, spent, (stages, nodes), said).await,
+        forked(ground, id, standing.clone(), (words, plan), spent, (stages, nodes), said).await,
       );
     }
     Ran::On {
@@ -244,7 +241,7 @@ async fn run_on_or_owed(
     } => {
       let left = standing.stage.unwrap_or_default();
 
-      match job_branches::content_on(ground, id, standing, left, next, stages.len(), words).await {
+      match job_branches::content_on(ground, id, standing, left, next, stages.len(), plan).await {
         // What the next stage is to be given could not be read: the report is examined as an examined stage's
         // would, and the orderer is told.
         Err(why) => eprintln!("job {id}: its next stage was not handed over: {why}"),
