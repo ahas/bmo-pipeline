@@ -25,8 +25,8 @@ mod stages;
 
 pub(crate) use assignments::{held, hold, write_hold};
 pub use carry::{Branch, Carried, Carrier, carry_job};
-pub use carrying::{carry_review_send, is_carrying};
 pub(crate) use carrying::{Carrying, cut, end_unheard, send_followed};
+pub use carrying::{carry_review_send, is_carrying};
 pub use finish::{SPENT_ADDED, add_job_cost};
 pub(crate) use finish::{spent_added, written_end};
 pub use hold::hold_job;
