@@ -1,7 +1,7 @@
 use super::checks::{Heard, Told, kept_checks, tell_check, with_live_checks};
 use super::diffs::{Verdict, changed_diff, last_verdict, since_content};
 use super::heads::{head_labels, held_checkouts, held_heads, unmerged};
-use super::plan::{check_stage_after, rework_on};
+use super::plan::{check_stage_after, plan_asked, rework_on};
 use super::questions::escalated;
 use super::record::{entry, entry_at, orderer_said};
 use super::run_on::Handover;
@@ -220,7 +220,12 @@ pub(crate) async fn rejection_of(
   let body = fill_marks(&JOB_REVIEW.verifier_rejection, &[("words", &grounds)]);
   let words = under(
     head(ground.vars(), standing.item, Some(stage), &standing.stages).await,
-    rework_on(&standing.pipeline(), Some(stage), standing.stages.len(), body.clone()),
+    rework_on(
+      &standing.pipeline(),
+      Some(stage),
+      standing.stages.len(),
+      plan_asked(standing, Some(stage), body.clone()),
+    ),
   );
 
   Rejection { stage, body, words }

@@ -133,8 +133,19 @@ pub(super) fn part_asked(standing: &Standing, stage: i64, words: String) -> Stri
   }
 }
 
-// A rework of the supervisor's, with a part's word asked for where the stage it works is a part's.
+// Words sent to `stage`, closed where it is the investigation's with what has it write the whole plan again where
+// the plan changed.
+pub(super) fn plan_asked(standing: &Standing, stage: Option<i64>, words: String) -> String {
+  match stage.is_some_and(|stage| settled_at(standing, stage)) {
+    true => format!("{words}{}", JOB_REVIEW.plan_again),
+    false => words,
+  }
+}
+
+// A rework of the supervisor's, with the whole plan asked of the investigation and a part's word asked for where the
+// stage it works is a part's.
 pub(super) fn rework_asked(standing: &Standing, stage: Option<i64>, words: String) -> String {
+  let words = plan_asked(standing, stage, words);
   let words = rework_on(&standing.pipeline(), stage, standing.stages.len(), words);
 
   match stage {
@@ -185,12 +196,14 @@ pub(super) fn plan_of_job(standing: &Standing) -> Vec<String> {
 
 // Whether the send's words are the investigation's: of its own stage, or of a review of it.
 pub(super) fn settles_plan(standing: &Standing) -> bool {
+  standing.stage.is_some_and(|stage| settled_at(standing, stage))
+}
+
+// Whether the sends of `stage` are the investigation's.
+fn settled_at(standing: &Standing, stage: i64) -> bool {
   let count = standing.stages.len();
 
-  count > 0
-    && standing
-      .stage
-      .is_some_and(|stage| follows_investigation(&standing.pipeline(), stage + 1, count))
+  count > 0 && follows_investigation(&standing.pipeline(), stage + 1, count)
 }
 
 // What the investigation itself wrote of a text: without the words said into its send and what was found beside

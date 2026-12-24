@@ -710,3 +710,123 @@ async fn a_rework_saying_the_plan_stands_hands_on_the_plan_before_it() {
   assert!(row.try_get::<String>("", "f").unwrap().starts_with(plan));
   assert_eq!(row.try_get::<String>("", "r").unwrap(), "The plan stands.");
 }
+
+const PATH_ONLY: &str = "The plan is ready for your comments in /srv/plans/plan-for-review.md.";
+
+// The investigation's job at its first stage, its report naming only a plan file and its send saying it is done.
+async fn reported_with_no_steps(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  orderer_examines: bool,
+) -> (Arc<Ground>, Peers) {
+  let (ground, peers, _vars) = ground_on_peers(scratch, home).await;
+
+  if !orderer_examines {
+    settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+      .await
+      .unwrap();
+  }
+
+  peers.lock().unwrap().items.insert(188, item(188, "leased", json!({ "roomId": -5 })));
+  running_at(scratch, "worker-nx", 88, 188, &fixed_plan(), 1).await;
+  said_done(&ground, 88, &[]).await;
+  agency_jobs::job_review::reported(&ground, 88, PATH_ONLY, None, true).await;
+
+  (ground, peers)
+}
+
+async fn assert_sent_back(scratch: &Scratch, peers: &Peers) {
+  let review = &policy::job_review::JOB_REVIEW;
+  let owed = owed_send(scratch, 88).await;
+  let words = owed[1].as_str().unwrap_or_default();
+
+  assert_eq!(stands(scratch, 88).await["stage"], json!(1));
+  assert!(
+    words.contains(&review.plan_sent_back) && words.contains(review.plan_again.trim()),
+    "{owed}"
+  );
+
+  let entries = peers.lock().unwrap().reviews[&188].clone();
+
+  assert!(entries.iter().all(|entry| entry["kind"] != "pass"), "{entries:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agency_s_own_pass_over_a_plan_with_no_steps_sends_the_investigation_back() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers) = reported_with_no_steps(&scratch, home.path(), false).await;
+
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  assert_sent_back(&scratch, &peers).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_supervisor_s_pass_over_a_plan_with_no_steps_sends_the_investigation_back() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers) = reported_with_no_steps(&scratch, home.path(), true).await;
+  let port = front(ground.clone()).await;
+
+  let (status, member) = review(port, "tester", 88, "pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_sent_back(&scratch, &peers).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_whose_rewritten_report_holds_the_plan_hands_it_on() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = reported_with_no_steps(&scratch, home.path(), true).await;
+  let port = front(ground.clone()).await;
+  let plan = "1. Change the guard's pattern in guard.rs.";
+  let body = json!({ "agentName": "tester", "jobId": 88, "action": "pass", "report": plan });
+
+  let (status, member) = call(port, reqwest::Method::POST, "/job-reviews", Some(body)).await;
+
+  assert_eq!((status, &member["review"]["stage"]), (200, &json!(2)), "{member}");
+  assert!(owed_send(&scratch, 88).await[1].as_str().unwrap_or_default().contains(plan));
+}
+
+// Sent back its most, the plan with no steps is asked of the supervisor, and taking the work as it stands does not
+// pass it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_with_no_steps_past_the_most_sendings_back_is_asked_and_never_passed() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers) = reported_with_no_steps(&scratch, home.path(), false).await;
+  let most = agency_jobs::pipeline_graph::send_back_most(&RUNNING, &RUNNING.node[0].key);
+  let policy_words = &policy::job_review::JOB_REVIEW;
+  let asked = async || {
+    scratch
+      .count(r#"SELECT COALESCE("review_question", 0) FROM "jobs" WHERE "id" = 88"#, vec![])
+      .await
+  };
+
+  scratch
+    .run(r#"UPDATE "jobs" SET "rejections" = $1 WHERE "id" = 88"#, vec![most.into()])
+    .await;
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  let question = asked().await;
+
+  assert_ne!(question, 0, "the supervisor is asked");
+  assert_eq!(peers.lock().unwrap().questions.len(), 1);
+  assert!(peers.lock().unwrap().questions[0].to_string().contains(&policy_words.plan_unsettled));
+
+  let reply = json!({ "questionId": question, "choice": policy_words.take_it });
+
+  agency_jobs::job_review::ruled(scratch.db(), ground.vars(), &reply).await;
+  assert_eq!(asked().await, 0);
+
+  // The ruling is told to the supervisor, whose pass is the one that follows.
+  let port = front(ground.clone()).await;
+  let (status, member) = review(port, "tester", 88, "pass", None).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_ne!(asked().await, 0, "asked again");
+  assert_eq!(stands(&scratch, 88).await["stage"], json!(1));
+  assert_eq!(owed_send(&scratch, 88).await[1], Value::Null, "no implementation starts");
+}

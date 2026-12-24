@@ -820,6 +820,7 @@ async fn a_failed_branch_stops_the_other_and_takes_its_fail_edge_then_asks() {
 
   assert_eq!(run, "job-84");
   assert!(words.contains("A found a fault."), "{words}");
+  assert!(words.contains(policy::job_review::JOB_REVIEW.plan_again.trim()), "{words}");
   assert!(cancelled(&scratch, 84, "review_b").await);
   assert_eq!(branch_seats(&scratch, 84).await, 0);
 

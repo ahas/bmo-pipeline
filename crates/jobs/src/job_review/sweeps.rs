@@ -2,7 +2,9 @@ use super::WAIT_CLOSE;
 use super::checks::{
   CHECK_DUE, Heard, Told, check_moved, check_owed, keep_live_checks, named_checks, tell_check, told_unowed,
 };
-use super::moves::{Action, Handed, acted, close_sent, ending, most_sent_back, passed, plan_for};
+use super::moves::{
+  Action, Handed, acted, close_sent, ending, held_for_steps, most_sent_back, passed, plan_for,
+};
 use super::record::entry;
 use super::run_on::sent_back_open;
 use super::said::Said;
@@ -159,7 +161,12 @@ pub async fn pass_unheld_checks(ground: Arc<Ground>, sessions: Option<Arc<JobSes
     // The plan is read before the pass is recorded, as it is for the orderer's own pass.
     let plan = plan_for(&mut standing);
 
-    match sent_back_open(&ground, sessions.clone(), id, &mut standing, &plan).await {
+    let held = match sent_back_open(&ground, sessions.clone(), id, &mut standing, &plan).await {
+      Ok(false) => held_for_steps(&ground, sessions.clone(), id, &mut standing, "").await,
+      held => held,
+    };
+
+    match held {
       Ok(false) => {}
       Ok(true) => {
         check_moved(db, ground.vars(), item, owed).await;
@@ -171,7 +178,7 @@ pub async fn pass_unheld_checks(ground: Arc<Ground>, sessions: Option<Arc<JobSes
         continue;
       }
       Err(why) => {
-        eprintln!("job {id}: its work left outside a commit was not sent back: {}", why.error);
+        eprintln!("job {id}: its pass was not held back: {}", why.error);
 
         continue;
       }

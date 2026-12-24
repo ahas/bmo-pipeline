@@ -730,3 +730,34 @@ async fn a_report_rewritten_with_no_steps_on_a_pass_leaves_the_plan() {
 
   assert!(sent.contains(PLAN), "{sent}");
 }
+
+// A question to the investigation asks for the whole plan where it changes; one to a later stage does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_question_to_the_investigation_asks_for_the_whole_plan() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let again = policy::job_review::JOB_REVIEW.plan_again.trim();
+
+  for (job, item_id, stage) in [(54, 94, 1), (55, 95, 2)] {
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5 })));
+    running_at(&scratch, &format!("worker-{job}"), job, item_id, &fixed_plan(), stage).await;
+    agency_jobs::job_review::reported(&ground, job, PLAN, None, true).await;
+
+    let body =
+      json!({ "agentName": "tester", "jobId": job, "action": "ask", "text": "Is the test written?" });
+    let (status, member) = call(port, reqwest::Method::POST, "/job-reviews", Some(body)).await;
+
+    assert_eq!(status, 200, "{member}");
+
+    let sent = owed_send(&scratch, job).await[1].as_str().unwrap_or_default().to_owned();
+
+    assert!(sent.contains("Is the test written?"), "{sent}");
+    assert_eq!(sent.contains(again), stage == 1, "{sent}");
+  }
+}

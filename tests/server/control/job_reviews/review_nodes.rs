@@ -296,7 +296,7 @@ async fn a_pass_at_the_investigation_s_review_hands_the_implementation_its_repor
     )
     .await;
   said_done(&ground, 81, &[]).await;
-  agency_jobs::job_review::reported(&ground, 81, "Step one: mend the guard.", None, true).await;
+  agency_jobs::job_review::reported(&ground, 81, "Step 1: mend the guard.", None, true).await;
 
   let (status, member) = review(port, "plan-pass-agent", 81, "pass", None).await;
 
@@ -304,7 +304,54 @@ async fn a_pass_at_the_investigation_s_review_hands_the_implementation_its_repor
 
   let kept = owed_send(&scratch, 81).await[1].as_str().unwrap_or_default().to_owned();
 
-  assert!(kept.contains("Step one: mend the guard."), "{kept}");
+  assert!(kept.contains("Step 1: mend the guard."), "{kept}");
 
   until_state(port, 81, "stopped").await;
+}
+
+// A pass at the investigation's review over a report with no steps takes the review's edge back instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_at_the_investigation_s_review_over_no_steps_sends_the_investigation_back() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+  let pipeline = crate::server::pipeline_graph::investigation_reviewed();
+  let nodes = agency_jobs::pipeline_graph::Progress::from_stage(&pipeline, Some(1), 4).unwrap();
+
+  agency_jobs::pipeline_graph::install(pipeline).unwrap();
+  peers.lock().unwrap().items.insert(183, item(183, "leased", json!({ "roomId": -5 })));
+  running_at(
+    &scratch,
+    "worker-rv13",
+    83,
+    183,
+    &["Investigate", "Review it", "Implement", "Verify"],
+    1,
+  )
+  .await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_nodes" = $1 WHERE "id" = 83"#,
+      vec![serde_json::to_string(&nodes).unwrap().into()],
+    )
+    .await;
+  said_done(&ground, 83, &[]).await;
+  agency_jobs::job_review::reported(&ground, 83, "The plan is in a file.", None, true).await;
+
+  let (status, member) = review(port, "plan-pass-agent", 83, "pass", None).await;
+
+  assert_eq!((status, &member["review"]["stage"]), (200, &json!(1)), "{member}");
+
+  let words = owed_send(&scratch, 83).await[1].as_str().unwrap_or_default().to_owned();
+  let policy_words = &policy::job_review::JOB_REVIEW;
+
+  assert!(
+    words.contains(&policy_words.plan_sent_back) && words.contains(policy_words.plan_again.trim()),
+    "{words}"
+  );
+
+  let entries = peers.lock().unwrap().reviews[&183].clone();
+
+  assert!(entries.iter().all(|entry| entry["kind"] != "pass"), "{entries:?}");
 }

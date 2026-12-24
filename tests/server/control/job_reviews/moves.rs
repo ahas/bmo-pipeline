@@ -167,7 +167,7 @@ async fn a_job_standing_at_a_check_the_policy_holds_not_is_passed_and_goes_on() 
   scratch
     .run(
       r#"UPDATE "jobs" SET "state" = 'reviewing', "review_step" = NULL, "review_check" = 'decisions',
-           "review_words" = 'The whole of it is done.'
+           "review_words" = '1. The whole of it is done.'
          WHERE "id" = 30"#,
       vec![],
     )
@@ -235,7 +235,7 @@ async fn a_rejection_is_counted_and_a_stage_passed_hands_the_next_one_over() {
 
   // Two stages: the first stage's one verdict hands the second over as the next send.
   running(&scratch, "worker-u", 24, 64, &["Change the screen", "Check it with the design skill"]).await;
-  agency_jobs::job_review::reported(&ground, 24, "The screen is changed.", None, true).await;
+  agency_jobs::job_review::reported(&ground, 24, "1. The screen is changed.", None, true).await;
 
   let (status, member) = review(port, agent, 24, "pass", None).await;
 
@@ -398,7 +398,7 @@ async fn a_pass_whose_way_on_the_store_refuses_leaves_the_check_due_and_the_next
 
   peers.lock().unwrap().items.insert(71, item(71, "leased", json!({ "roomId": -5 })));
   running(&scratch, "worker-x", 31, 71, &["Investigate", "Implement"]).await;
-  agency_jobs::job_review::reported(&ground, 31, "The first stage is whole.", None, true).await;
+  agency_jobs::job_review::reported(&ground, 31, "1. The first stage is whole.", None, true).await;
 
   // The store refuses the one writing that hands the next stage over.
   scratch
@@ -596,7 +596,7 @@ async fn a_cut_between_a_stage_and_its_send_leaves_the_job_where_it_stood() {
     }),
   );
   running(&scratch, "worker-a", 35, 75, &["Investigate", "Implement"]).await;
-  agency_jobs::job_review::reported(&ground, 35, "Investigated.", None, true).await;
+  agency_jobs::job_review::reported(&ground, 35, "1. Investigated.", None, true).await;
 
   // The store refuses the one writing that hands the next stage over with its send: the stage, the plan, the
   // round, the wait and the check let go and the send going out stand or fall together (docs/job-review.md,

@@ -1,6 +1,6 @@
 use super::checks::{Heard, Told, check_moved, check_owed};
 use super::heads::{HandedClose, handed_close, let_carried_heads_go, set_handed_close, unmerged};
-use super::plan::{plan_of_job, rework_asked, settled_plan, settles_plan};
+use super::plan::{holds_steps, plan_asked, plan_of_job, rework_asked, settled_plan, settles_plan};
 use super::questions::{escalated, put_blocked};
 use super::record::{entry, parts_entry};
 use super::run_on::sent_back_open;
@@ -566,26 +566,7 @@ async fn ask_over_repeated_close(
   let why = fill_marks(&JOB_REVIEW.close_repeated, &[("permitted", listed)]);
   let words = last_words(&ground.db, id, standing).await?.unwrap_or_default();
 
-  standing.check = Some(JOB_REVIEW.check.name.clone());
-  standing.words = Some(words.clone());
-
-  let written = run(
-    &ground.db,
-    &format!(
-      r#"UPDATE "jobs" SET "review_waits" = NULL, "review_check" = $1, "review_words" = $2,
-           "review_told" = $3, {WAIT_BEGINS}
-         WHERE "id" = $4 AND "state" = 'reviewing'"#
-    ),
-    vec![
-      standing.check.clone().into(),
-      words.clone().into(),
-      Told::now(Heard::Report, Said::Blocked { why: why.clone() }).into(),
-      id.into(),
-    ],
-  )
-  .await?;
-
-  if written == 0 {
+  if !stands_blocked(&ground.db, id, standing, &why, &words).await? {
     return Ok(());
   }
 
@@ -603,6 +584,99 @@ async fn ask_over_repeated_close(
   *standing = crate::job_review::standing(&ground.db, id).await?;
 
   Ok(())
+}
+
+// The row put at a check whose words say the work is blocked for `why`, over `words`, any wait let go. False where
+// the job no longer stands under review.
+async fn stands_blocked(
+  db: &DatabaseConnection,
+  id: i64,
+  standing: &mut Standing,
+  why: &str,
+  words: &str,
+) -> Result<bool, store::Fault> {
+  standing.check = Some(JOB_REVIEW.check.name.clone());
+  standing.words = Some(words.to_owned());
+
+  let written = run(
+    db,
+    &format!(
+      r#"UPDATE "jobs" SET "review_waits" = NULL, "review_check" = $1, "review_words" = $2,
+           "review_told" = $3, {WAIT_BEGINS}
+         WHERE "id" = $4 AND "state" = 'reviewing'"#
+    ),
+    vec![
+      standing.check.clone().into(),
+      words.to_owned().into(),
+      Told::now(
+        Heard::Report,
+        Said::Blocked {
+          why: why.to_owned(),
+        },
+      )
+      .into(),
+      id.into(),
+    ],
+  )
+  .await?;
+
+  Ok(written > 0)
+}
+
+// A pass that would hand on an investigation's plan holding no steps goes no further, `corrected` being the report
+// the examiner wrote again with it, empty where none: the work goes back to the investigation, and once it was sent
+// back its most the supervisor is asked (docs/job-review.md, 「The checks」). Answers whether the pass was held.
+pub(super) async fn held_for_steps(
+  ground: &Arc<Ground>,
+  sessions: Option<Arc<JobSessions>>,
+  id: i64,
+  standing: &mut Standing,
+  corrected: &str,
+) -> Result<bool, Refused> {
+  let handed_on = standing.stage.is_some_and(|stage| (stage as usize) < standing.stages.len());
+
+  if !handed_on
+    || !settles_plan(standing)
+    || holds_steps(&settled_plan(standing, corrected), &standing.parts)
+  {
+    return Ok(false);
+  }
+
+  if standing.rejections >= most_sent_back(standing) {
+    let why = &JOB_REVIEW.plan_unsettled;
+    let words = last_words(&ground.db, id, standing).await?.unwrap_or_default();
+
+    if stands_blocked(&ground.db, id, standing, why, &words).await? {
+      put_blocked(ground, id, standing, why, &words, Heard::Report).await;
+      *standing = crate::job_review::standing(&ground.db, id).await?;
+    }
+
+    return Ok(true);
+  }
+
+  let check = standing.check.clone().unwrap_or_default();
+  let pipeline = standing.pipeline();
+  let at_review = standing
+    .stage
+    .and_then(|stage| pipeline_graph::node_at(&pipeline, stage, standing.stages.len()))
+    .is_some_and(|node| node.kind == NodeKind::Review);
+  let making = Making {
+    ground,
+    sessions,
+    agent: &JOB_REVIEW.actor,
+    who: "agency",
+    id,
+    text: &JOB_REVIEW.plan_sent_back,
+    check: &check,
+  };
+
+  if at_review {
+    node_reject_move(&making, standing, &pipeline).await?;
+  } else {
+    reject_move(&making, standing).await?;
+  }
+
+  Ok(true)
 }
 
 // The wait a review stands in written, and answered as standing: the close send is then owed by the pass that
@@ -647,6 +721,7 @@ async fn ask_move(making: &Making<'_>, standing: &Standing) -> Result<(), Refuse
   let db = &ground.db;
 
   let words = fill_marks(&JOB_REVIEW.question_ask, &[("check", check), ("words", text)]);
+  let words = plan_asked(standing, standing.stage, words);
   let told = standing.clone();
 
   carried_out(ground.clone(), sessions.clone(), id, standing, QUESTION, words).await?;
@@ -798,8 +873,11 @@ async fn pass_move(
   // (docs/job-review.md, 「Stages」).
   let plan = plan_for(&mut standing);
 
-  // A pass over work left outside a commit goes no further: the work goes back, and no pass is entered.
-  if sent_back_open(ground, sessions.clone(), id, &mut standing, &plan).await? {
+  // A pass over work left outside a commit, or over a plan with no steps, goes no further: the work goes back or
+  // waits, and no pass is entered.
+  if sent_back_open(ground, sessions.clone(), id, &mut standing, &plan).await?
+    || held_for_steps(ground, sessions.clone(), id, &mut standing, corrected).await?
+  {
     return Ok(standing);
   }
 
