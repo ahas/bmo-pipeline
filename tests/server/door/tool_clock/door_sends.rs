@@ -167,6 +167,7 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
     clock: None,
     interrupt: Interrupt::Keys(vec!["escape".into()]),
     timings: Timings {
+      settle: Duration::ZERO,
       poll: Duration::from_millis(30),
       redraw: Duration::from_millis(500),
       submit: Duration::from_secs(5),
@@ -330,6 +331,7 @@ async fn the_door_cuts_a_job_send_s_in_process_call_and_the_model_gets_a_result(
     clock: None,
     interrupt: Interrupt::Keys(vec!["escape".into()]),
     timings: Timings {
+      settle: Duration::ZERO,
       poll: Duration::from_millis(30),
       redraw: Duration::from_millis(500),
       submit: Duration::from_secs(5),
@@ -577,6 +579,7 @@ async fn stall_send(stands_still: bool) -> Vec<StallChange> {
     clock: None,
     interrupt: Interrupt::Keys(vec!["escape".into()]),
     timings: Timings {
+      settle: Duration::ZERO,
       poll: Duration::from_millis(30),
       redraw: Duration::from_millis(500),
       submit: Duration::from_secs(5),
