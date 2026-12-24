@@ -154,7 +154,11 @@ async fn a_job_of_a_pipeline_apart_is_taken_from_its_intake_to_its_close() {
     let said = json!({ "runName": running["runName"] });
 
     scene.call(Method::POST, "/work-done", Some(said)).await;
-    send.answered(done());
+    // The investigation runs on only with a plan that holds numbered steps.
+    send.answered(match role {
+      "scout" => SendEnd::answered("run", "1. Do the work."),
+      _ => done(),
+    });
   }
 
   // With nothing to merge, the verification's report is the final one, and the pass of it closes the job.
