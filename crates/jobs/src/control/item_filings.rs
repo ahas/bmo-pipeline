@@ -1,10 +1,10 @@
 //! An item a supervisor files (docs/api.md, 「assignments and jobs」): raised in the job service under the room
 //! the filing names, or in the queue the room's owner answers (「Hook points」), for the account the supervisor is
-//! filed under and as that person's own raise, labelled with the supervisor that filed it, and carrying the words
-//! of the send that asked as the item's own conversation — the room and the message numbers the ask carries were
-//! read off the run record agency wrote for the calling program, so what the item says of where it was asked, who
-//! asked and in what words is agency's record and none of it the model's to write. The model writes the
-//! item's goal and, where it says them, its background and what it found, and never a `brief`; the
+//! filed under and as that person's own raise, labelled with its filer where that is a supervisor, and carrying
+//! the words of the send that asked as the item's own conversation — the room and the message numbers the ask
+//! carries were read off the run record agency wrote for the calling program, so what the item says of where it
+//! was asked, who asked and in what words is agency's record and none of it the model's to write. The model
+//! writes the item's goal and, where it says them, its background and what it found, and never a `brief`; the
 //! repository it names goes where a launch reads it, the item's `assigneeName`.
 
 use std::collections::BTreeMap;
@@ -54,7 +54,7 @@ pub fn assignee_of(ask: &ItemFilingAsk) -> Result<Option<&str>, String> {
 /// where neither gives one; its `account` and `ordered-by` labels agency's alone, and its `assigneeName` the
 /// repository it names. A `brief` is written nowhere: an item raised from now holds three texts of its own, and
 /// the words that asked for it are the conversation, not a summary of them (`docs/api.md`, 「assignments and
-/// jobs」).
+/// jobs」). `ordered-by` is the asking agent's name; the route takes it off where that agent is no supervisor.
 pub fn item_of(
   ask: &ItemFilingAsk,
   conversation: &[ConversationPiece],
@@ -314,9 +314,8 @@ impl Route for FileItem {
 
     // A supervisor files work on the repositories of its own account alone, and a supervisor of the platform's side
     // on the platform's (docs/api.md, 「assignments and jobs」).
-    let account = agency_server::supervisors::named(&call.ground().db, &ask.agent_name)
-      .await?
-      .and_then(|supervisor| supervisor.owner_account);
+    let supervisor = agency_server::supervisors::named(&call.ground().db, &ask.agent_name).await?;
+    let account = supervisor.as_ref().and_then(|supervisor| supervisor.owner_account);
 
     for name in goes_to.into_iter().chain(lent.iter().map(String::as_str)) {
       agency_server::access::works_on(call.ground(), account, name).await?;
@@ -358,7 +357,14 @@ impl Route for FileItem {
       None => None,
     };
     let item = item_of(&ask, &conversation, place.as_ref()).map_err(unfit)?;
-    let item = with_account(item, account);
+    let mut item = with_account(item, account);
+
+    // The job service takes only a supervisor's name under `ordered-by`.
+    if supervisor.is_none()
+      && let Some(labels) = item["labels"].as_object_mut()
+    {
+      labels.remove(ORDERED_BY);
+    }
 
     let vars = call.ground().vars();
     let (Some(url), Some(credential)) = (address(vars, "BMO_JOB_URL"), filing_credential(vars)) else {

@@ -1,7 +1,8 @@
 //! An item a supervisor files (docs/api.md, 「assignments and jobs」): its room and the words it was asked in the
 //! ones the call carries, read off the run record agency wrote for the calling program; raised as its account
-//! owner's own word, so it opens at once; `ordered-by` stamped with the filing supervisor, any such label the
-//! call names let go, and the repository it names written as its `assigneeName`, where a launch reads it.
+//! owner's own word, so it opens at once; `ordered-by` stamped with the filing supervisor and with no other
+//! agent, any such label the call names let go, and the repository it names written as its `assigneeName`,
+//! where a launch reads it.
 
 use agency_jobs::control::item_filings::{asked_words, item_of, refuse_brief};
 use agency_server::hooks::{Remote, register_remote};
@@ -655,6 +656,47 @@ async fn an_item_goes_where_the_room_s_owner_answers_and_nowhere_it_did_not() {
     .collect();
 
   assert_eq!(places, [(json!("todo"), json!("-7")), (json!("project-3"), json!("project:3"))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_supervisor_s_filing_is_labelled_as_ordered_by_its_filer() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (jobs, raised) = job_service().await;
+  let vars = BTreeMap::from([
+    ("BMO_JOB_URL".to_owned(), jobs),
+    ("BMO_JOB_TOKEN".to_owned(), "job-token".to_owned()),
+  ]);
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let _relations = Stub::on(scratch.db(), &home.path().join("data")).await;
+
+  rows(&scratch, home.path()).await;
+
+  let port = front(ground.clone()).await;
+
+  for from in ["sup-seven", "no-supervisor"] {
+    let (status, answer) = send(
+      port,
+      reqwest::Method::POST,
+      "/item-filings",
+      None,
+      None,
+      json!({ "agentName": from, "title": "t", "goal": "g", "queueName": "todo",
+              "labels": { "ordered-by": "sup-seven" } }),
+    )
+    .await;
+
+    assert_eq!(status, 201, "{from}: {answer}");
+  }
+
+  let labelled: Vec<Value> = raised
+    .lock()
+    .unwrap()
+    .iter()
+    .map(|one| one.item["labels"]["ordered-by"].clone())
+    .collect();
+
+  assert_eq!(labelled, [json!("sup-seven"), Value::Null]);
 }
 
 #[test]
