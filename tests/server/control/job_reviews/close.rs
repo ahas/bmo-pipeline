@@ -259,6 +259,146 @@ async fn a_commit_rewritten_by_its_job_or_its_close_is_not_owed_under_its_old_na
   assert_eq!(settings::get(scratch.db(), "job_heads:88").await.unwrap(), None);
 }
 
+// What the close merged is told by its content where main holds it under another name: a commit kept before the
+// last rebase is owed to nobody, whether a nearby line or later the same line moved on (docs/job-review.md, 「The
+// close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_commit_whose_content_main_holds_is_not_owed() {
+  use crate::support::git::{at, git};
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  for (job, item_id, worker, same_line_again) in
+    [(96, 142, "worker-nl", false), (97, 143, "worker-sl", true)]
+  {
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+    running_at(&scratch, worker, job, item_id, &fixed_plan(), 3).await;
+    seated(&scratch, job).await;
+
+    let base = checkout_of(&scratch, home.path(), worker, false, false).await;
+    let checkout = at(std::path::Path::new(&base));
+    let guard = home.path().join(worker).join("guard.txt");
+
+    std::fs::write(&guard, "a\nb\nc\nd\ne\n").unwrap();
+    git(&["-C", &checkout, "add", "guard.txt"]);
+    git(&["-C", &checkout, "commit", "-q", "-m", "add the guard"]);
+    git(&["-C", &checkout, "push", "-q", "origin", "HEAD:main"]);
+    git(&["-C", &checkout, "checkout", "-q", "-b", &format!("work/{item_id}")]);
+    std::fs::write(&guard, "a\ncut\nc\nd\ne\n").unwrap();
+    git(&["-C", &checkout, "commit", "-q", "-am", "cut the guard"]);
+    sends_held(&scratch, job, worker).await;
+    said_done(&ground, job, &[]).await;
+    agency_jobs::job_review::reported(&ground, job, "The change passes every check.", None, true).await;
+    agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+    let other = at(&home.path().join(format!("{worker}-other")));
+
+    git(&["clone", "-q", &at(&home.path().join(format!("{worker}.git"))), &other]);
+
+    let move_main = |from: &str, to: &str| {
+      git(&["-C", &other, "pull", "-q", "--rebase"]);
+
+      let file = std::path::Path::new(&other).join("guard.txt");
+      let text = std::fs::read_to_string(&file).unwrap().replace(from, to);
+
+      std::fs::write(&file, text).unwrap();
+      git(&["-C", &other, "commit", "-q", "--allow-empty", "-am", "another merge"]);
+      git(&["-C", &other, "push", "-q", "origin", "HEAD:main"]);
+    };
+    let rebased = || {
+      git(&["-C", &checkout, "fetch", "-q", "origin"]);
+      git(&["-C", &checkout, "rebase", "-q", "origin/main"]);
+    };
+
+    move_main("a", "a");
+    scratch
+      .run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = $1"#, vec![job.into()])
+      .await;
+    rebased();
+
+    let kept = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+    said_done(&ground, job, &[]).await;
+
+    // Two lines below the cut: inside its patch's context, yet no conflict for the rebase.
+    move_main("d\n", if same_line_again { "d\n" } else { "moved\n" });
+    rebased();
+    git(&["-C", &checkout, "push", "-q", "origin", "HEAD:main"]);
+
+    if same_line_again {
+      move_main("cut", "again");
+    }
+
+    said_done(&ground, job, &[]).await;
+
+    if same_line_again {
+      // A job already held up keeps the old name, which the reading of what is owed passes over too.
+      let stuck = json!(std::collections::BTreeMap::from([(worker, &kept)])).to_string();
+
+      settings::set(scratch.db(), &format!("job_heads:{job}"), &stuck).await.unwrap();
+    }
+
+    agency_jobs::job_review::reported(&ground, job, "The close merged its commit.", None, true).await;
+
+    let (status, member) =
+      call(port, reqwest::Method::POST, &format!("/jobs/{job}/owner-pass"), None).await;
+
+    assert_eq!(status, 200, "{member}");
+    assert_eq!(read(port, job).await["state"], "ended", "{worker}");
+    assert_eq!(owed_send(&scratch, job).await[0], Value::Null, "{worker}: no close send is owed again");
+  }
+}
+
+// A kept head main holds only a part of is still owed whole, though the checkout has left it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_commit_main_holds_only_a_part_of_is_still_owed() {
+  use crate::support::git::{at, git};
+
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(144, item(144, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-pt", 98, 144, &fixed_plan(), 3).await;
+  seated(&scratch, 98).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-pt", false, false).await;
+  let checkout = at(std::path::Path::new(&base));
+
+  commit_ahead(&base, home.path(), "worker-pt", "work/144");
+
+  let first = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+  commit_file(&base, "more.txt", "more\n");
+
+  let both = git(&["-C", &checkout, "rev-parse", "HEAD"]);
+
+  sends_held(&scratch, 98, "worker-pt").await;
+  said_done(&ground, 98, &[]).await;
+  git(&["-C", &checkout, "checkout", "-q", "--detach", "main"]);
+  git(&["-C", &checkout, "commit", "-q", "--allow-empty", "-m", "another merge"]);
+  git(&["-C", &checkout, "cherry-pick", &first]);
+  git(&["-C", &checkout, "push", "-q", "origin", "HEAD:main"]);
+  said_done(&ground, 98, &[]).await;
+  agency_jobs::job_review::reported(&ground, 98, "The change passes every check.", None, true).await;
+
+  assert_eq!(stands(&scratch, 98).await, json!({ "stage": null, "waits": "close", "step": null }));
+
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  assert_eq!(peers.lock().unwrap().items[&144]["closeRecord"][0]["commit"], json!(both));
+}
+
 // A verifier's pass over a checkout holding nothing its main does not leaves nothing to merge, so no close send can
 // bring a report: the verifier's own is the final report, told to the orderer as the close's would be, and the job
 // ends with the orderer's pass, giving its seat back (docs/job-review.md, 「The close's send」).

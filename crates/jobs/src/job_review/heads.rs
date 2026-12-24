@@ -79,7 +79,7 @@ async fn takes_place(checkout: &std::path::Path, head: &str, before: &str) -> bo
 
   let Ok(main) = deploy_flush::Testbed.main_commit(checkout).await else { return false };
 
-  main_holds(checkout, before, &main).await == Some(true)
+  main_holds_content(checkout, before, &main).await == Some(true)
     || main_holds(checkout, head, &main).await == Some(false)
 }
 
@@ -153,9 +153,9 @@ pub(super) async fn held_heads(
 
 // Where the job's change still stands outside the main branch of the repository it belongs to: each checkout it
 // holds whose head that main does not hold, by the name its close writes its record under. A commit a word named
-// that main lacks and the head has left is owed in the head's place, the checkout fast-forwarded to it where it can
-// be. A git reading that cannot be made holds no work back: the close is not owed, and a close the worker asks for
-// is answered by the job service's own refusal.
+// whose content main lacks and the head has left is owed in the head's place, the checkout fast-forwarded to it
+// where it can be. A git reading that cannot be made holds no work back: the close is not owed, and a close the
+// worker asks for is answered by the job service's own refusal.
 pub(super) async fn unmerged(db: &DatabaseConnection, job: i64, assignment: i64) -> Vec<closes::Close> {
   use crate::watches::deploy_flush::Deployments as _;
 
@@ -168,7 +168,7 @@ pub(super) async fn unmerged(db: &DatabaseConnection, job: i64, assignment: i64)
 
     if let Some(left) = kept.get(&repository)
       && agency_server::deployed::held_by(&checkout, left, &head).await == Some(false)
-      && main_holds(&checkout, left, &main).await == Some(false)
+      && main_holds_content(&checkout, left, &main).await == Some(false)
     {
       match brought_forward(&checkout, left).await {
         Ok(()) => println!("job {job}: {repository} had left {left}, and was fast-forwarded to it"),
@@ -205,6 +205,51 @@ pub(crate) async fn main_holds(checkout: &std::path::Path, commit: &str, main: &
 
   deploy_flush::fetch_main(checkout).await;
   agency_server::deployed::held_by(checkout, commit, main).await
+}
+
+// Whether main, standing at `main`, holds what `commit` changes, though a rebase gave it another name there; none
+// where git cannot tell. The patches tell a change main has since written over, the merge one whose patch reads
+// otherwise for a line changed beside it.
+async fn main_holds_content(checkout: &std::path::Path, commit: &str, main: &str) -> Option<bool> {
+  if main_holds(checkout, commit, main).await? {
+    return Some(true);
+  }
+
+  Some(patches_taken(checkout, commit, main).await || merge_adds_nothing(checkout, commit, main).await)
+}
+
+// Whether main took every commit of `commit` it lacks as a patch of its own; a merge has no patch to compare.
+async fn patches_taken(checkout: &std::path::Path, commit: &str, main: &str) -> bool {
+  let range = format!("{main}..{commit}");
+  let merges = git_said(checkout, &["rev-list", "--merges", &range]).await;
+
+  if merges.is_none_or(|merges| !merges.is_empty()) {
+    return false;
+  }
+
+  git_said(checkout, &["cherry", main, commit])
+    .await
+    .is_some_and(|said| said.lines().all(|line| line.starts_with('-')))
+}
+
+// Whether merging `commit` into main would leave main's tree as it stands; a conflict fails the merge.
+async fn merge_adds_nothing(checkout: &std::path::Path, commit: &str, main: &str) -> bool {
+  let merged = git_said(checkout, &["merge-tree", "--write-tree", main, commit]).await;
+
+  merged.is_some() && merged == git_said(checkout, &["rev-parse", &format!("{main}^{{tree}}")]).await
+}
+
+// What a git reading in `checkout` printed; none where git did not run or refused.
+async fn git_said(checkout: &std::path::Path, args: &[&str]) -> Option<String> {
+  let output = tokio::process::Command::new("git")
+    .args(args)
+    .current_dir(checkout)
+    .stdin(std::process::Stdio::null())
+    .output()
+    .await
+    .ok()?;
+
+  output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 // The checkout fast-forwarded to `commit`, where it holds no file outside a commit and its head stands behind it.
