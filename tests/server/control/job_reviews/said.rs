@@ -685,9 +685,11 @@ async fn a_whole_plan_written_again_replaces_the_first() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_mending_one_step_is_handed_on_with_the_plan() {
-  let (sent, _) = planned_over_an_answer(PLAN, "2. Test it in bash.").await;
+  // The step is numbered as a Korean report numbers it.
+  let mended = "2\u{B2E8}\u{ACC4}: Test it in bash.";
+  let (sent, _) = planned_over_an_answer(PLAN, mended).await;
 
-  assert!(sent.contains(PLAN) && sent.contains("2. Test it in bash."), "{sent}");
+  assert!(sent.contains(PLAN) && sent.contains(mended), "{sent}");
 }
 
 // Numbered lines in the words said into the send are no plan of the investigation's.

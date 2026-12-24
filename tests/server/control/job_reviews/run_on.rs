@@ -666,7 +666,7 @@ async fn an_investigation_naming_only_a_plan_file_is_not_run_on() {
   running_at(&scratch, "worker-pf", 86, 186, &fixed_plan(), 1).await;
   said_done(&ground, 86, &[]).await;
 
-  let report = "The plan is ready for your comments in /home/w/plans/plan-for-review.md.";
+  let report = "The plan is ready for your comments in /srv/plans/plan-for-review.md.";
   let handed = agency_jobs::job_review::reported(&ground, 86, report, None, true).await;
 
   assert!(handed.is_none(), "nothing is handed on");

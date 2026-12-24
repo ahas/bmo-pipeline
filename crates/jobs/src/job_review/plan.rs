@@ -9,10 +9,13 @@ use regex::Regex;
 use sea_orm::DatabaseConnection;
 use std::sync::LazyLock;
 
-// A line opened by a step's number, after any heading, list or bold mark.
+// A line opened by a step's number, after any heading, list or bold mark. The escapes spell the Korean word for a
+// step, which a report may put beside the number.
 static STEP_LINE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?m)^\s*(?:#+\s*|[-*]\s+)?(?:\*\*)?(?:(?:Step|단계)\s*)?\d+\s*(?:단계)?[.):]")
-    .expect("the step line pattern is valid")
+  Regex::new(
+    r"(?m)^\s*(?:#+\s*|[-*]\s+)?(?:\*\*)?(?:(?:Step|\x{B2E8}\x{ACC4})\s*)?\d+\s*(?:\x{B2E8}\x{ACC4})?[.):]",
+  )
+  .expect("the step line pattern is valid")
 });
 
 /// What a stage's task says of the work it stands for: who rules on its report as it ends
