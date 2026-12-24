@@ -4,6 +4,7 @@ use crate::watches::{closes, deploy_flush};
 use agency_server::control::Refused;
 use agency_server::queue::holds::JOB_HOLDER;
 use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use store::{all, one};
@@ -20,6 +21,48 @@ pub(crate) async fn head_labels(db: &DatabaseConnection, id: i64, standing: &Sta
 /// them or the job's end (agency's docs/job-review.md, 「The close's send」).
 pub(crate) fn work_heads_key(job: i64) -> String {
   format!("job_heads:{job}")
+}
+
+/// The settings row the close last handed to a job stands under, until a work send or the job's end (agency's
+/// docs/job-review.md, 「The close's send」).
+pub(crate) fn handed_close_key(job: i64) -> String {
+  format!("job_close:{job}")
+}
+
+/// The commit the handed close was permitted to merge per repository, and whether the supervisor was asked over it.
+#[derive(Serialize, Deserialize)]
+pub(super) struct HandedClose {
+  pub(super) commits: BTreeMap<String, String>,
+  pub(super) asked: bool,
+}
+
+pub(super) async fn handed_close(db: &DatabaseConnection, job: i64) -> Option<HandedClose> {
+  match agency_server::queue::settings::get(db, &handed_close_key(job)).await {
+    Ok(kept) => kept.and_then(|kept| serde_json::from_str(&kept).ok()),
+    Err(why) => {
+      eprintln!("job {job}: the close it was handed was not read: {}", why.detail);
+
+      None
+    }
+  }
+}
+
+pub(super) async fn set_handed_close(
+  db: &DatabaseConnection,
+  job: i64,
+  handed: &HandedClose,
+) -> Result<(), Refused> {
+  let handed = serde_json::to_string(handed).map_err(Refused::failed)?;
+
+  agency_server::queue::settings::set(db, &handed_close_key(job), &handed)
+    .await
+    .map_err(|why| Refused::failed(why.detail))
+}
+
+pub(super) async fn forget_handed_close(db: &DatabaseConnection, job: i64) -> Result<(), Refused> {
+  agency_server::queue::settings::forget(db, &handed_close_key(job))
+    .await
+    .map_err(|why| Refused::failed(why.detail))
 }
 
 async fn work_heads(db: &DatabaseConnection, job: i64) -> BTreeMap<String, String> {

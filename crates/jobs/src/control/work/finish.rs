@@ -225,9 +225,11 @@ pub(crate) async fn written_end(
   println!("job {id}: ended {state}, outcome {}", outcome.as_deref().unwrap_or("answered"));
 
   // What the job's sends kept between them goes with the job: a word that its work is done no send's end took, the
-  // heads its words named, and the mark of the words its reports told.
+  // heads its words named, the close it was handed, and the mark of the words its reports told.
   let _ = crate::job_review::forget_said(&ground.db, id).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::job_review::work_heads_key(id)).await;
+  let _ =
+    agency_server::queue::settings::forget(&ground.db, &crate::job_review::handed_close_key(id)).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::words::told_key(id)).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::work_checks::kept_key(id)).await;
 

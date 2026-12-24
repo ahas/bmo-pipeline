@@ -399,6 +399,100 @@ async fn a_kept_commit_main_holds_only_a_part_of_is_still_owed() {
   assert_eq!(peers.lock().unwrap().items[&144]["closeRecord"][0]["commit"], json!(both));
 }
 
+// A close whose commit still reads outside main, with no work since it was handed, is not handed again: the
+// supervisor is asked once. Taking the work ends the job; going on hands the work its send and then the close once
+// more (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_is_not_handed_twice_without_work_between() {
+  use crate::support::git::{at, git};
+
+  for (job, item_id, worker, choice) in [
+    (99, 145, "worker-tk", &JOB_REVIEW.take_it),
+    (100, 146, "worker-go", &JOB_REVIEW.blocked_go_on),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, peers, vars) = ground_on_peers(&scratch, home.path()).await;
+    let port = front(ground.clone()).await;
+    let pass = format!("/jobs/{job}/owner-pass");
+
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+    running_at(&scratch, worker, job, item_id, &fixed_plan(), 3).await;
+    seated(&scratch, job).await;
+
+    let base = checkout_of(&scratch, home.path(), worker, false, false).await;
+
+    commit_ahead(&base, home.path(), worker, &format!("work/{item_id}"));
+
+    let commit = git(&["-C", &at(std::path::Path::new(&base)), "rev-parse", "HEAD"]);
+    let running = r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = $1"#;
+
+    sends_held(&scratch, job, worker).await;
+    said_done(&ground, job, &[]).await;
+    agency_jobs::job_review::reported(&ground, job, "The change passes every check.", None, true).await;
+    agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+    assert_eq!(owed_send(&scratch, job).await[0], json!("close"));
+
+    scratch.run(running, vec![job.into()]).await;
+    said_done(&ground, job, &[]).await;
+    agency_jobs::job_review::reported(&ground, job, "The close merged nothing.", None, true).await;
+
+    let told = told_checks(&peers);
+    let (status, member) = call(port, reqwest::Method::POST, &pass, None).await;
+
+    assert_eq!(status, 200, "{member}");
+    assert_eq!(member["review"]["question"], 1, "{member}");
+    agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+    one_blocked_question(&scratch, &peers, job, item_id, &[&commit, "The close merged nothing."]).await;
+    assert_eq!(told_checks(&peers), told, "the orderer is told of nothing more");
+
+    let reply = json!({ "questionId": 1, "choice": choice });
+    let answered =
+      agency_jobs::job_review::answered_blocked(ground.clone(), None::<Arc<StandIn>>, &reply).await;
+
+    if choice == &JOB_REVIEW.take_it {
+      assert!(!answered, "taking the work sends nothing on");
+      agency_jobs::job_review::ruled(scratch.db(), &vars, &reply).await;
+
+      let (status, member) = call(port, reqwest::Method::POST, &pass, None).await;
+
+      assert_eq!(status, 200, "{member}");
+      assert_eq!(read(port, job).await["state"], "ended");
+      assert_eq!(owed_send(&scratch, job).await[0], Value::Null, "no close send is owed again");
+      assert_eq!(settings::get(scratch.db(), &format!("job_close:{job}")).await.unwrap(), None);
+    } else {
+      assert!(answered, "the answer goes on to the job");
+      assert_eq!(owed_send(&scratch, job).await[0], json!("work"));
+
+      scratch.run(running, vec![job.into()]).await;
+      said_done(&ground, job, &[]).await;
+      agency_jobs::job_review::reported(&ground, job, "The answer is worked in.", None, true).await;
+
+      let (status, member) = call(port, reqwest::Method::POST, &pass, None).await;
+
+      assert_eq!(status, 200, "{member}");
+      assert_eq!(
+        owed_send(&scratch, job).await[0],
+        json!("close"),
+        "the work between opens the close again"
+      );
+    }
+
+    let held = peers.lock().unwrap();
+    let asked = held
+      .calls
+      .iter()
+      .filter(|call| call.method.as_str() == "POST" && call.path == "/questions")
+      .count();
+
+    assert_eq!(asked, 1, "no further question is put");
+  }
+}
+
 // A verifier's pass over a checkout holding nothing its main does not leaves nothing to merge, so no close send can
 // bring a report: the verifier's own is the final report, told to the orderer as the close's would be, and the job
 // ends with the orderer's pass, giving its seat back (docs/job-review.md, 「The close's send」).

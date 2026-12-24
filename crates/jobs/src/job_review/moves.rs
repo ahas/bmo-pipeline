@@ -1,10 +1,10 @@
-use super::checks::{check_moved, check_owed};
-use super::heads::{let_carried_heads_go, unmerged};
+use super::checks::{Heard, Told, check_moved, check_owed};
+use super::heads::{HandedClose, handed_close, let_carried_heads_go, set_handed_close, unmerged};
 use super::plan::{plan_of_job, rework_asked};
-use super::questions::escalated;
+use super::questions::{escalated, put_blocked};
 use super::record::{entry, parts_entry};
 use super::run_on::sent_back_open;
-use super::said::close_words;
+use super::said::{Said, close_words};
 use super::sends::{carried_out, carried_stage, reclaimed};
 use super::standing::{Standing, standing, written_nodes};
 use super::words::{continued_words, continuing, stage_words};
@@ -27,6 +27,7 @@ use policy::fill_marks;
 use policy::job_review::{JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use store::{one, run};
 
@@ -416,15 +417,7 @@ pub(super) async fn ending(
     return Ok(());
   }
 
-  // A pass that reads the close's wait off the row keeps no words for the end there: the report the last send left
-  // is the one the end carries, as a supervisor's pass carries the report it read.
-  let words = match standing.words.as_deref() {
-    Some(words) if !words.trim().is_empty() => standing.words.clone(),
-    _ => one(&ground.db, r#"SELECT "report" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
-      .await?
-      .and_then(|row| row.try_get::<Option<String>>("", "report").ok().flatten())
-      .or_else(|| standing.words.clone()),
-  };
+  let words = last_words(&ground.db, id, standing).await?;
 
   entry(
     ground.vars(),
@@ -442,11 +435,30 @@ pub(super) async fn ending(
   Ok(())
 }
 
+// The words the review stands on. A pass that reads the close's wait off the row keeps none there: the report the
+// last send left is the one carried, as a supervisor's pass carries the report it read.
+async fn last_words(
+  db: &DatabaseConnection,
+  id: i64,
+  standing: &Standing,
+) -> Result<Option<String>, store::Fault> {
+  match standing.words.as_deref() {
+    Some(words) if !words.trim().is_empty() => Ok(standing.words.clone()),
+    _ => Ok(
+      one(db, r#"SELECT "report" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+        .await?
+        .and_then(|row| row.try_get::<Option<String>>("", "report").ok().flatten())
+        .or_else(|| standing.words.clone()),
+    ),
+  }
+}
+
 /// The examination reached the close: the commits the job holds outside their main branches are permitted one
 /// per repository, under the supervisors' own caller, and the close's send goes out. Answers whether it handed a
 /// send over or left the wait standing; where the job holds nothing unmerged, nothing is permitted and no send
 /// goes out (docs/job-review.md, 「The close's send」). A job found no longer reviewing once the permission is
-/// written has it taken back, and nothing is owed.
+/// written has it taken back, and nothing is owed. The close already handed, with no work since, is not handed
+/// again: the supervisor is asked once, and the answer that takes the work leaves nothing to hand.
 pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
   ground: Arc<Ground>,
   sessions: Option<Arc<S>>,
@@ -457,6 +469,28 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
 
   if owed.is_empty() {
     return Ok(false);
+  }
+
+  let commits: BTreeMap<String, String> = owed
+    .iter()
+    .filter_map(|close| Some((close.repository.clone()?, close.commit.clone()?)))
+    .collect();
+  let listed = commits
+    .iter()
+    .map(|(repository, commit)| format!("{repository} at {commit}"))
+    .collect::<Vec<_>>()
+    .join("; ");
+
+  if let Some(handed) = handed_close(&ground.db, id).await
+    && handed.commits == commits
+  {
+    if handed.asked {
+      return Ok(false);
+    }
+
+    ask_over_repeated_close(&ground, id, standing, commits, &listed).await?;
+
+    return Ok(true);
   }
 
   let Some(supervisor) = JobService::of_supervisor(ground.vars()) else {
@@ -484,17 +518,6 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
 
   let_carried_heads_go(&ground.db, id, standing.assignment).await?;
 
-  let listed = owed
-    .iter()
-    .map(|close| {
-      format!(
-        "{} at {}",
-        close.repository.as_deref().unwrap_or("the repository"),
-        close.commit.as_deref().unwrap_or_default()
-      )
-    })
-    .collect::<Vec<_>>()
-    .join("; ");
   let words = close_words(&listed);
 
   standing.step = Some(CLOSE.to_owned());
@@ -511,10 +534,58 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
     return Ok(true);
   }
 
+  // The send is out by now, so a record that was not written is told and leaves the close to be handed again.
+  if let Err(why) = set_handed_close(&ground.db, id, &HandedClose { commits, asked: false }).await {
+    eprintln!("job {id}: the close it was handed was not kept: {}", why.error);
+  }
+
   moves::moved(&ground.db, id, moves::CLOSE_HANDED, "agency", standing.stage, standing.round).await;
   println!("job {id}: the review permitted {listed} to merge and handed the close over");
 
   Ok(true)
+}
+
+// The close handed once, over commits that still read outside main with no work since, put to the supervisor as
+// blocked work is. The row lets go of the close's wait, so the pass over the waiting reviews leaves it alone.
+async fn ask_over_repeated_close(
+  ground: &Ground,
+  id: i64,
+  standing: &mut Standing,
+  commits: BTreeMap<String, String>,
+  listed: &str,
+) -> Result<(), Refused> {
+  set_handed_close(&ground.db, id, &HandedClose { commits, asked: true }).await?;
+
+  let why = fill_marks(&JOB_REVIEW.close_repeated, &[("permitted", listed)]);
+  let words = last_words(&ground.db, id, standing).await?.unwrap_or_default();
+
+  standing.check = Some(JOB_REVIEW.check.name.clone());
+  standing.words = Some(words.clone());
+
+  let written = run(
+    &ground.db,
+    &format!(
+      r#"UPDATE "jobs" SET "review_waits" = NULL, "review_check" = $1, "review_words" = $2,
+           "review_told" = $3, {WAIT_BEGINS}
+         WHERE "id" = $4 AND "state" = 'reviewing'"#
+    ),
+    vec![
+      standing.check.clone().into(),
+      words.clone().into(),
+      Told::now(Heard::Report, Said::Blocked { why: why.clone() }).into(),
+      id.into(),
+    ],
+  )
+  .await?;
+
+  if written == 0 {
+    return Ok(());
+  }
+
+  put_blocked(ground, id, standing, &why, &words, Heard::Report).await;
+  *standing = crate::job_review::standing(&ground.db, id).await?;
+
+  Ok(())
 }
 
 // The wait a review stands in written, and answered as standing: the close send is then owed by the pass that

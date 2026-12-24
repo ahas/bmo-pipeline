@@ -25,7 +25,7 @@ use policy::job_review::JOB_REVIEW;
 pub(crate) use checks::{Heard, held_live_checks, keep_live_checks, kept_checks};
 pub use checks::{checks_owed, unowed_checks};
 pub use heads::{checkout_names, held_checkouts};
-pub(crate) use heads::{head_labels, main_holds, read_head, work_heads_key};
+pub(crate) use heads::{handed_close_key, head_labels, main_holds, read_head, work_heads_key};
 pub(crate) use moves::closed_or_ended;
 pub use opening::opened;
 pub(crate) use plan::part_handed;

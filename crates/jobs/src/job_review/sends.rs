@@ -1,5 +1,5 @@
 use super::WORK;
-use super::heads::checkout_repository;
+use super::heads::{checkout_repository, forget_handed_close};
 use super::standing::{ReviewSend, Standing, standing};
 use super::words::{head, under, unsaid};
 use crate::control::work::carry_review_send;
@@ -135,6 +135,11 @@ pub(super) async fn carried_out<S: agent_session::Sessions + 'static>(
   let words = under(head(ground.vars(), standing.item, standing.stage, &standing.stages).await, words);
 
   unsaid(&ground.db, id).await;
+
+  // Work between two closes makes the next one a new one, though it names the same commits.
+  if kind == WORK {
+    forget_handed_close(&ground.db, id).await?;
+  }
 
   run(
     &ground.db,

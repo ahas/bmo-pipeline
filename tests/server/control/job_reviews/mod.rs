@@ -756,15 +756,20 @@ pub(super) fn last_entry(peers: &Peers, item: i64) -> String {
 
 // The orderer was told of no check on any job.
 pub(super) fn told_of_no_check(peers: &Peers) {
-  let checks: Vec<Value> = peers
+  let checks = told_checks(peers);
+
+  assert!(checks.is_empty(), "no orderer was told of a check: {checks:?}");
+}
+
+// The checks orderers were told of.
+pub(super) fn told_checks(peers: &Peers) -> Vec<Value> {
+  peers
     .lock()
     .unwrap()
     .instructed()
     .into_iter()
     .filter(|told| told["kind"].as_str().is_some_and(|kind| kind.starts_with("job-review:")))
-    .collect();
-
-  assert!(checks.is_empty(), "no orderer was told of a check: {checks:?}");
+    .collect()
 }
 
 // The job's work went back to it with agency's own question, one more sending back counted.
@@ -803,9 +808,21 @@ pub(super) async fn say_blocked(ground: &Ground, job: i64, why: &str) {
     .expect("the blocked word is kept");
 }
 
+// A blocked question asked at once: one stands, and the orderer was told of no check.
+pub(super) async fn asked_as_blocked(
+  scratch: &Scratch,
+  peers: &Peers,
+  job: i64,
+  item: i64,
+  texts: &[&str],
+) {
+  one_blocked_question(scratch, peers, job, item, texts).await;
+  told_of_no_check(peers);
+}
+
 // One blocked question stands, addressed to the supervisor alone with nothing that would settle it unanswered, no
 // send goes out, and nothing was counted as sent back.
-pub(super) async fn asked_as_blocked(
+pub(super) async fn one_blocked_question(
   scratch: &Scratch,
   peers: &Peers,
   job: i64,
@@ -853,7 +870,6 @@ pub(super) async fn asked_as_blocked(
 
   assert_eq!(counted, 0, "no sending back is counted");
   assert_eq!(owed_send(scratch, job).await[0], Value::Null, "no send goes out");
-  told_of_no_check(peers);
 }
 
 // A configured check, enabled, for the tests of the checks run when the work is said to be done.
