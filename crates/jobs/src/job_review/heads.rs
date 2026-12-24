@@ -264,7 +264,8 @@ async fn readings(db: &DatabaseConnection, job: i64, standing: &Standing) -> Res
   .and_then(|row| row.try_get::<String>("", "worker_name").ok());
   let loans = all(
     db,
-    r#"SELECT "worker_name", "state" IN ('held', 'running') AS "holds" FROM "assignments"
+    r#"SELECT "worker_name", "state" IN ('held', 'running') AND "returning_at" IS NULL AS "holds"
+         FROM "assignments"
         WHERE "holder_name" = $1 AND ("state" IN ('held', 'running') OR "returning_at" IS NOT NULL)
         ORDER BY "id""#,
     vec![format!("{JOB_HOLDER}{job}").into()],
@@ -295,6 +296,7 @@ async fn readings(db: &DatabaseConnection, job: i64, standing: &Standing) -> Res
       .await
       .map_err(|why| format!("{name}: its folder was not read: {}", why.detail))?;
     let Some(mut folder) = path.map(PathBuf::from) else { continue };
+    let mut tenure = tenure;
 
     if tenure != Tenure::Held
       && !folder.is_dir()
@@ -302,6 +304,8 @@ async fn readings(db: &DatabaseConnection, job: i64, standing: &Standing) -> Res
       && let Some(base) = base_of(&known, checkout)
     {
       folder = PathBuf::from(base);
+      // The base's head is never the job's commit, so only the branch is read there.
+      tenure = Tenure::GivenBack;
     }
 
     let repository = repository_name(db, &name, &folder).await;

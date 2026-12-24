@@ -1,7 +1,6 @@
 use super::WORK;
 use super::checks::named_checks;
-use super::heads::on_another_job_s_branch;
-use super::heads::{held_checkouts, ran_on_labels};
+use super::heads::{held_checkouts, on_another_job_s_branch, ran_on_labels};
 use super::plan::{holds_steps, plan_of_job, stage_key, worked};
 use super::record::{entry, parts_entry};
 use super::said::Said;

@@ -1130,7 +1130,7 @@ async fn one_pass_permits_every_repository_of_a_job_that_gave_its_checkouts_up()
   said_done(&ground, 105, &[]).await;
   agency_jobs::job_review::reported(&ground, 105, "The change passes every check.", None, true).await;
   checkouts_given_up(&scratch, 105, "worker-gu").await;
-  // Another job works in the lent folder now, on its own branch, with a file open.
+  // Another job works in the lent folder now, on its own branch.
   git(&["-C", &lent, "checkout", "-q", "-b", "work/999", "main"]);
   commit_file(&lent, "other.txt", "another job's\n");
 
@@ -1143,7 +1143,7 @@ async fn one_pass_permits_every_repository_of_a_job_that_gave_its_checkouts_up()
   assert_eq!(git(&["-C", &lent, "rev-parse", "HEAD"]), other);
 }
 
-// A commit only a given-back loan holds keeps the job from ending, and the files another job holds open in the
+// A commit only a loan being given back holds keeps the job from ending, and the files another job holds open in the
 // checkout this job gave up send nothing back (docs/job-review.md, 「The close's send」).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_given_back_loan_s_commit_is_owed_and_another_job_s_open_files_are_not_this_job_s() {
@@ -1166,6 +1166,14 @@ async fn a_given_back_loan_s_commit_is_owed_and_another_job_s_open_files_are_not
   said_done(&ground, 106, &[]).await;
   agency_jobs::job_review::reported(&ground, 106, "The change passes every check.", None, true).await;
   checkouts_given_up(&scratch, 106, "worker-gl").await;
+  // The loan is still held while its give-back runs, which puts the folder back on main.
+  scratch
+    .run(r#"UPDATE "assignments" SET "state" = 'held' WHERE "id" = 2106"#, vec![])
+    .await;
+  git(&["-C", &lent, "checkout", "-q", "main"]);
+
+  let main = git(&["-C", &lent, "rev-parse", "main"]);
+
   git(&["-C", &own, "checkout", "-q", "-b", "work/999"]);
   std::fs::write(std::path::Path::new(&own).join("open.txt"), "another job's\n").unwrap();
 
@@ -1174,6 +1182,7 @@ async fn a_given_back_loan_s_commit_is_owed_and_another_job_s_open_files_are_not
   assert_eq!(permitted(&peers, 151), BTreeMap::from([("worker-gl-lent".to_owned(), commit)]));
   assert_eq!(owed_send(&scratch, 106).await[0], json!("close"));
   assert_eq!(read(port, 106).await["state"], "reviewing");
+  assert_eq!(git(&["-C", &lent, "rev-parse", "main"]), main);
 }
 
 // A pass over the job's last stage is not sent back for the files another job holds open in the checkout this job
