@@ -535,7 +535,16 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
   }
 
   // The send is out by now, so a record that was not written is told and leaves the close to be handed again.
-  if let Err(why) = set_handed_close(&ground.db, id, &HandedClose { commits, asked: false }).await {
+  if let Err(why) = set_handed_close(
+    &ground.db,
+    id,
+    &HandedClose {
+      commits,
+      asked: false,
+    },
+  )
+  .await
+  {
     eprintln!("job {id}: the close it was handed was not kept: {}", why.error);
   }
 
@@ -554,8 +563,6 @@ async fn ask_over_repeated_close(
   commits: BTreeMap<String, String>,
   listed: &str,
 ) -> Result<(), Refused> {
-  set_handed_close(&ground.db, id, &HandedClose { commits, asked: true }).await?;
-
   let why = fill_marks(&JOB_REVIEW.close_repeated, &[("permitted", listed)]);
   let words = last_words(&ground.db, id, standing).await?.unwrap_or_default();
 
@@ -582,6 +589,16 @@ async fn ask_over_repeated_close(
     return Ok(());
   }
 
+  // Marked only once the row holds the blocked check, so a stop between the two asks again rather than ending.
+  set_handed_close(
+    &ground.db,
+    id,
+    &HandedClose {
+      commits,
+      asked: true,
+    },
+  )
+  .await?;
   put_blocked(ground, id, standing, &why, &words, Heard::Report).await;
   *standing = crate::job_review::standing(&ground.db, id).await?;
 
