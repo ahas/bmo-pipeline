@@ -249,7 +249,10 @@ async fn git_said(checkout: &std::path::Path, args: &[&str]) -> Option<String> {
     .await
     .ok()?;
 
-  output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+  output
+    .status
+    .success()
+    .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 // The checkout fast-forwarded to `commit`, where it holds no file outside a commit and its head stands behind it.
