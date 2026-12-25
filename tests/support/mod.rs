@@ -11,12 +11,14 @@ pub mod program;
 pub mod stand_in;
 pub mod tool_host;
 
-pub use agency_testing::{attached, bearers, connections, gates, git, grounds, peers, relations, rows, scratch};
+pub use agency_testing::{
+  attached, bearers, connections, gates, git, grounds, peers, relations, rows, scratch,
+};
 pub use agency_testing::{supply, wording};
 
 pub mod access {
-  pub use agency_testing::access::*;
   pub use agency_testing::access::call_as_holder as call;
+  pub use agency_testing::access::*;
 }
 
 agency_testing::harness_binaries!(crate::BINARIES);
