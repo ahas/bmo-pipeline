@@ -40,6 +40,16 @@ async fn on_branch(scratch: &Scratch, name: &str, base: &Path, branch: &str) -> 
   support
 }
 
+// Numbers the assignments added from here on past those a test numbered itself.
+async fn number_past(scratch: &Scratch) {
+  scratch
+    .run(
+      r#"SELECT setval(pg_get_serial_sequence('assignments', 'id'), (SELECT max("id") FROM "assignments"))"#,
+      vec![],
+    )
+    .await;
+}
+
 // A job working in the checkout `helper`, of the item given, in the state given, its item naming the repositories
 // to be lent.
 async fn job(scratch: &Scratch, id: i64, item: i64, state: &str, named: Option<&str>) {
@@ -53,6 +63,7 @@ async fn job(scratch: &Scratch, id: i64, item: i64, state: &str, named: Option<&
       vec![id.into(), item.into(), now.into()],
     )
     .await;
+  number_past(scratch).await;
   scratch
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
@@ -83,6 +94,7 @@ async fn holding(scratch: &Scratch, id: i64, checkout: &str) {
       vec![id.into(), checkout.into(), now.into()],
     )
     .await;
+  number_past(scratch).await;
   scratch
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
