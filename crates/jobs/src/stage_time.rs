@@ -1,6 +1,7 @@
 //! The time a job works on each stage, counted while it runs and told to its item's orderer where it grows long
 //! (docs/agent-control.md, 「A stage that runs long is told while it runs」). Every reading adds the time since the
-//! one before to one part of the stage's account, which the job's settings row keeps.
+//! one before to one part of the stage's account, which the job's settings row keeps, and apart from the parts once
+//! for each of the job's steps waiting in the testbed's line.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,6 +81,8 @@ pub struct Account {
   checks_ms: i64,
   queue_ms: i64,
   other_ms: i64,
+  #[serde(default)]
+  step_waits_ms: i64,
   read_at: i64,
   told_minutes: u64,
   runs: Vec<Ran>,
@@ -87,13 +90,21 @@ pub struct Account {
 
 impl Account {
   /// One reading at `now` of a stage whose open run began at `started`: the time since the reading before, at most
-  /// the policy's cap, added to `part`, or to nothing, and the commands standing in it, each by its command line
-  /// and the moment it began.
-  pub fn count(&mut self, now: i64, started: i64, part: Option<Part>, standing: &BTreeSet<(String, i64)>) {
+  /// the policy's cap, added to `part`, or to nothing, and once for each of the `waiting` steps to their waits; and
+  /// the commands standing in it, each by its command line and the moment it began.
+  pub fn count(
+    &mut self,
+    now: i64,
+    started: i64,
+    part: Option<Part>,
+    waiting: i64,
+    standing: &BTreeSet<(String, i64)>,
+  ) {
     let cap = i64::try_from(STAGE_TIME.read_cap_seconds).unwrap_or(i64::MAX).saturating_mul(1_000);
     let passed = (now - self.read_at.max(started)).clamp(0, cap);
 
     self.read_at = now;
+    self.step_waits_ms += passed * waiting;
 
     if let Some(part) = part {
       *match part {
@@ -200,6 +211,7 @@ impl Account {
         ("checks", &checks.to_string()),
         ("queue", &queue.to_string()),
         ("other", &other.to_string()),
+        ("step_waits", &(self.step_waits_ms / 60_000).to_string()),
         ("longest", &said(false, STAGE_TIME.longest_runs)),
         ("running", &said(true, usize::MAX)),
       ],
@@ -213,6 +225,14 @@ fn one_line(command: &str) -> String {
 
 fn is_wait(command: &str) -> bool {
   holds_word(command, &STAGE_TIME.wait_words)
+}
+
+fn is_merge(command: &str) -> bool {
+  holds_word(command, &STAGE_TIME.merge_words)
+}
+
+fn is_check(command: &str) -> bool {
+  holds_word(command, &JOB_CHECKS.check_words) || holds_word(command, &STAGE_TIME.more_check_words)
 }
 
 /// What the send reading `wait` is doing; a send nothing is read of is on the model.
@@ -238,13 +258,11 @@ pub fn doing(wait: Option<&RunWait>) -> Doing {
     standing.extend(awaited);
   }
 
-  let any = |words: &[String]| standing.iter().any(|command| holds_word(command, words));
-
-  if any(&STAGE_TIME.merge_words) {
+  if standing.iter().any(|command| is_merge(command)) {
     Doing::Merge
-  } else if any(&JOB_CHECKS.check_words) || any(&STAGE_TIME.more_check_words) {
+  } else if standing.iter().any(|command| is_check(command)) {
     Doing::Check
-  } else if any(&STAGE_TIME.uncounted_words) {
+  } else if standing.iter().any(|command| holds_word(command, &STAGE_TIME.uncounted_words)) {
     Doing::Uncounted
   } else if !wait.in_command && background.is_empty() {
     Doing::Model
@@ -294,10 +312,35 @@ impl Line for Testbed {
   }
 }
 
+fn listed(value: &Value) -> Vec<Value> {
+  value.as_array().cloned().unwrap_or_default()
+}
+
+// Whether `entry` of a line stands in one of `checkouts`, or in a folder under one.
+fn stands_in(entry: &Value, checkouts: &[PathBuf]) -> bool {
+  entry["checkout"]
+    .as_str()
+    .is_some_and(|at| checkouts.iter().any(|checkout| Path::new(at).starts_with(checkout)))
+}
+
+/// How many steps of `checkouts` wait in the lanes of `status`: each entry of theirs waiting here, and each placed
+/// elsewhere that does not run there yet and whose process stands in no line here.
+pub fn steps_waiting(status: &Value, checkouts: &[PathBuf]) -> usize {
+  let lanes = listed(&status["queues"]["items"]);
+  let entries = |list: &str| lanes.iter().flat_map(|lane| listed(&lane[list])).collect::<Vec<_>>();
+  let (holders, waiting) = (entries("holders"), entries("waiting"));
+  let here: BTreeSet<i64> =
+    holders.iter().chain(&waiting).filter_map(|entry| entry["pid"].as_i64()).collect();
+  let moved = entries("placed").into_iter().filter(|entry| {
+    entry["heldAt"].is_null() && entry["pid"].as_i64().is_none_or(|pid| !here.contains(&pid))
+  });
+
+  waiting.into_iter().chain(moved).filter(|entry| stands_in(entry, checkouts)).count()
+}
+
 /// Whether what `checkouts` have in the testbed's lines only waits: an entry of theirs, or of a folder under one,
 /// stands waiting and none holds a turn.
 pub fn waits_in_line(statuses: &[Value], checkouts: &[PathBuf]) -> bool {
-  let listed = |value: &Value| value.as_array().cloned().unwrap_or_default();
   let entries = statuses.iter().flat_map(|status| {
     let lanes = listed(&status["queues"]["items"]);
     let queued = lanes
@@ -309,11 +352,7 @@ pub fn waits_in_line(statuses: &[Value], checkouts: &[PathBuf]) -> bool {
   let mut waiting = false;
 
   for entry in entries {
-    let own = entry["checkout"]
-      .as_str()
-      .is_some_and(|at| checkouts.iter().any(|checkout| Path::new(at).starts_with(checkout)));
-
-    if !own {
+    if !stands_in(&entry, checkouts) {
       continue;
     }
 
@@ -327,18 +366,18 @@ pub fn waits_in_line(statuses: &[Value], checkouts: &[PathBuf]) -> bool {
   waiting
 }
 
-// Where a stage whose sends are `doing` stands: a check or a merge in the line or under way. A check asks the
-// job's own checkout, the lanes being the machine's; a merge asks every checkout, each having its own close line.
-async fn part_of(doing: Doing, checkouts: &[PathBuf], line: &impl Line) -> Option<Part> {
-  let asked = match doing {
+// Where a stage whose sends are `doing` stands: a check or a merge in the line or under way, by the testbed's
+// `statuses` of `checkouts`, the job's own first. A check reads that one alone, the lanes being the machine's; a
+// merge reads every one, each having its own close line.
+fn part_of(doing: Doing, statuses: &[Option<Value>], checkouts: &[PathBuf]) -> Option<Part> {
+  let read = match doing {
     Doing::Model => return Some(Part::Model),
     Doing::Other => return Some(Part::Other),
     Doing::Uncounted => return None,
-    Doing::Check => checkouts.get(..1).unwrap_or_default(),
-    Doing::Merge => checkouts,
+    Doing::Check => statuses.get(..1).unwrap_or_default(),
+    Doing::Merge => statuses,
   };
-  let statuses = join_all(asked.iter().map(|checkout| line.status(checkout))).await;
-  let answered: Option<Vec<Value>> = statuses.into_iter().collect();
+  let answered: Option<Vec<Value>> = read.iter().cloned().collect();
 
   match answered.is_some_and(|statuses| waits_in_line(&statuses, checkouts)) {
     true => Some(Part::Queue),
@@ -350,6 +389,8 @@ async fn part_of(doing: Doing, checkouts: &[PathBuf], line: &impl Line) -> Optio
 struct Open {
   started: i64,
   doing: Doing,
+  // Whether a check or a merge stands in it, in the background beside the model too.
+  steps: bool,
   standing: BTreeSet<(String, i64)>,
 }
 
@@ -408,12 +449,18 @@ async fn open_jobs(db: &DatabaseConnection, waits: &RunWaits) -> Result<BTreeMap
     let open = job.stages.entry(key).or_insert_with(|| Open {
       started,
       doing: Doing::Uncounted,
+      steps: false,
       standing: BTreeSet::new(),
     });
 
     open.started = open.started.min(started);
-    open.doing = open.doing.min(doing(wait));
-    open.standing.extend(wait.into_iter().flat_map(commands_of));
+    let send = doing(wait);
+    let commands: Vec<(String, i64)> = wait.into_iter().flat_map(commands_of).collect();
+
+    open.doing = open.doing.min(send);
+    open.steps |= matches!(send, Doing::Check | Doing::Merge)
+      || commands.iter().any(|(command, _)| is_merge(command) || is_check(command));
+    open.standing.extend(commands);
   }
 
   Ok(jobs)
@@ -499,8 +546,7 @@ async fn count_job(
       Some(kept) => serde_json::from_str(&kept).map_err(|why| format!("{key} could not be read: {why}"))?,
       None => BTreeMap::new(),
     };
-  let asks_line =
-    !job.held && job.stages.values().any(|open| matches!(open.doing, Doing::Check | Doing::Merge));
+  let asks_line = !job.held && job.stages.values().any(|open| open.steps);
   let checkouts: Vec<PathBuf> = match asks_line {
     true => crate::job_review::held_checkouts(db, id, job.assignment)
       .await
@@ -509,15 +555,26 @@ async fn count_job(
       .collect(),
     false => Vec::new(),
   };
+  let asked = match job.stages.values().any(|open| open.doing == Doing::Merge) {
+    true => checkouts.as_slice(),
+    false => checkouts.get(..1).unwrap_or_default(),
+  };
+  let statuses = join_all(asked.iter().map(|checkout| line.status(checkout))).await;
+  let waiting = statuses
+    .first()
+    .and_then(Option::as_ref)
+    .map_or(0, |status| steps_waiting(status, &checkouts));
+  let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
 
   for (stage, open) in job.stages {
     let part = match job.held {
       true => None,
-      false => part_of(open.doing, &checkouts, line).await,
+      false => part_of(open.doing, &statuses, &checkouts),
     };
+    let waiting = if open.steps { waiting } else { 0 };
     let account = accounts.entry(stage.clone()).or_default();
 
-    account.count(now, open.started, part, &open.standing);
+    account.count(now, open.started, part, waiting, &open.standing);
 
     if let Some(threshold) = account.due()
       && tell(db, vars, id, job.item, &stage, account).await

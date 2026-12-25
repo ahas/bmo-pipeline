@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agency_jobs::agency::RunWaits;
-use agency_jobs::stage_time::{ACCOUNTS_KEY, Account, Doing, Line, Part, count, doing, waits_in_line};
+use agency_jobs::stage_time::{
+  ACCOUNTS_KEY, Account, Doing, Line, Part, count, doing, steps_waiting, waits_in_line,
+};
 use bmo_agency_client::RunWait;
 use serde_json::{Value, json};
 
@@ -71,7 +73,7 @@ fn a_stage_is_due_once_at_each_threshold_and_its_parts_sum_to_the_worked_time() 
   for reading in 1..=40 {
     let part = [Part::Model, Part::Checks, Part::Queue, Part::Other][reading % 4];
 
-    account.count(T0 + STEP * reading as i64, T0, Some(part), &standing);
+    account.count(T0 + STEP * reading as i64, T0, Some(part), 0, &standing);
 
     if let Some(threshold) = account.due() {
       account.told(threshold);
@@ -89,18 +91,18 @@ fn uncounted_and_unread_time_stays_out_and_the_longest_runs_are_kept() {
   let none = BTreeSet::new();
   let ran = |minutes: i64| [(format!("run {minutes}"), T0)].into();
 
-  account.count(T0 + STEP, T0, None, &none);
-  account.count(T0 + STEP + 60_000, T0, Some(Part::Model), &none);
+  account.count(T0 + STEP, T0, None, 0, &none);
+  account.count(T0 + STEP + 60_000, T0, Some(Part::Model), 0, &none);
   assert_eq!(account.minutes(), [1, 0, 0, 0], "a hold is not counted after it ends");
 
-  account.count(T0 + STEP * 20, T0, Some(Part::Model), &none);
+  account.count(T0 + STEP * 20, T0, Some(Part::Model), 0, &none);
   assert_eq!(account.minutes(), [6, 0, 0, 0], "one reading counts at most the cap");
 
   for minutes in 1..=5 {
-    account.count(T0 + minutes * 60_000, T0, None, &ran(minutes));
+    account.count(T0 + minutes * 60_000, T0, None, 0, &ran(minutes));
   }
 
-  account.count(T0 + STEP * 40, T0, None, &none);
+  account.count(T0 + STEP * 40, T0, None, 0, &none);
 
   let notice = account.notice(7, 9, "2");
 
@@ -124,7 +126,7 @@ fn a_run_with_no_real_start_is_neither_kept_nor_told() {
   }))
   .unwrap();
 
-  account.count(T0 + STEP, T0, None, &[("handed from the epoch".to_owned(), 0)].into());
+  account.count(T0 + STEP, T0, None, 0, &[("handed from the epoch".to_owned(), 0)].into());
 
   let notice = account.notice(7, 9, "2");
 
@@ -156,6 +158,36 @@ fn a_checkout_waits_in_line_only_where_all_it_has_there_waits() {
     vec![entry("/w/pipeline", Value::Null)]
   )));
   assert!(!waits(status(vec![other], vec![], vec![])), "nothing of its own");
+}
+
+#[test]
+fn each_step_waiting_in_the_lanes_is_counted_once() {
+  let checkouts = [PathBuf::from("/w/pipeline")];
+  let entry =
+    |checkout: &str, pid: i64, held: Value| json!({ "checkout": checkout, "pid": pid, "heldAt": held });
+  let own = |pid, held| entry("/w/pipeline", pid, held);
+  let counted = |holders: Vec<Value>, waiting: Vec<Value>, placed: Vec<Value>| {
+    let status = json!({
+      "queues": { "items": [{ "holders": holders, "waiting": waiting, "placed": placed }] },
+      "closeLine": { "waiting": [own(9, Value::Null)] },
+    });
+
+    steps_waiting(&status, &checkouts)
+  };
+  let other = entry("/w/pipeline-other", 8, Value::Null);
+
+  assert_eq!(
+    counted(vec![own(1, json!(1))], vec![own(2, Value::Null), own(3, Value::Null), other], vec![]),
+    2,
+    "one runs and two wait"
+  );
+  assert_eq!(
+    counted(vec![], vec![own(4, Value::Null)], vec![own(4, Value::Null)]),
+    1,
+    "one run standing in both places"
+  );
+  assert_eq!(counted(vec![], vec![], vec![own(5, json!(1))]), 0, "a run started over there");
+  assert_eq!(counted(vec![], vec![], vec![own(6, Value::Null)]), 1, "a run waiting over there");
 }
 
 /// The testbed answering every checkout with `0`, and nothing where it holds none.
@@ -248,7 +280,10 @@ impl Stand {
 #[tokio::test]
 async fn a_long_stage_is_told_once_a_threshold_to_the_orderer_and_held_time_is_left_out() {
   let stand = Stand::new().await;
-  let lines = Lines(None);
+  let step = |pid: i64| json!({ "checkout": "/w/pipeline", "pid": pid, "heldAt": null });
+  let lines = Lines(Some(json!({
+    "queues": { "items": [{ "holders": [], "waiting": [step(1), step(2)], "placed": [] }] },
+  })));
   let checking = [wait("job-61", false, false, &[], &["cargo test"])];
 
   stand.read(1, 8, &checking, &lines).await;
@@ -260,8 +295,8 @@ async fn a_long_stage_is_told_once_a_threshold_to_the_orderer_and_held_time_is_l
   assert_eq!(
     told[0],
     "job 61 of Job#71 has worked 40 minutes on stage 2: model 40m, checks 0m, waiting in line 0m, other commands \
-     0m; longest runs: none; running now: cargo test (40m). Read where the time went and mend the cause; nothing \
-     was stopped."
+     0m; its steps' waits in line add up to 80m; longest runs: none; running now: cargo test (40m). Read where \
+     the time went and mend the cause; nothing was stopped."
   );
 
   let notice = &stand.peers.lock().unwrap().instructed()[0].clone();
@@ -274,7 +309,12 @@ async fn a_long_stage_is_told_once_a_threshold_to_the_orderer_and_held_time_is_l
   stand.change(r#"UPDATE "jobs" SET "held_kind" = 'seat'"#).await;
   stand.read(10, 20, &checking, &lines).await;
   assert_eq!(stand.told().len(), 1, "held time is not worked");
-  assert_eq!(stand.accounts().await.unwrap()["2"]["model_ms"], json!(STEP * 9));
+  let account = stand.accounts().await.unwrap()["2"].clone();
+
+  assert_eq!(
+    (&account["model_ms"], &account["queue_ms"], &account["step_waits_ms"]),
+    (&json!(STEP * 9), &json!(0), &json!(STEP * 18))
+  );
 }
 
 #[tokio::test]
