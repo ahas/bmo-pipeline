@@ -4060,7 +4060,6 @@ dependencies = [
  "sha2",
  "sqlx",
  "store-read",
- "tokio",
 ]
 
 [[package]]
