@@ -20,7 +20,7 @@ file_guard_seconds = 300
 dir = "tools"
 
 [check]
-quick = ["layout", "dependencies", "cargo-profile", "shared-versions", "personal-data", "language"]
+quick = ["layout", "dependencies", "cargo-profile", "shared-versions", "personal-data", "language", "plugged"]
 language_ledger = "docs/language-ledger.json"
 personal_data_allowed = ["dev@ahas.io"]
 # The crates of agency's repository the pipeline and its tests are built from, the services' published clients and
