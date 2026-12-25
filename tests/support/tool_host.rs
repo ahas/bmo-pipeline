@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 pub use agency_testing::tool_host::Kept;
 use axum::http::StatusCode;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// The variables that point a ground at the host standing on `socket`.
 pub fn vars(socket: &std::path::Path) -> [(&'static str, String); 2] {
