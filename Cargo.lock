@@ -118,7 +118,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
- "store",
+ "store-read",
  "tokio",
 ]
 
@@ -4058,6 +4058,15 @@ dependencies = [
  "sea-orm-migration",
  "serde_json",
  "sha2",
+ "sqlx",
+ "store-read",
+ "tokio",
+]
+
+[[package]]
+name = "store-read"
+version = "0.0.0"
+dependencies = [
  "sqlx",
  "tokio",
 ]
