@@ -627,6 +627,7 @@ dependencies = [
 name = "bmo-job-client"
 version = "0.0.0"
 dependencies = [
+ "bmo-app-openapi",
  "bmo-app-transport",
  "futures-util",
  "hex",
@@ -730,11 +731,12 @@ dependencies = [
 name = "bmo-tool"
 version = "0.0.0"
 dependencies = [
+ "bmo-app-call",
+ "bmo-text",
  "croner",
  "schemars",
  "serde",
  "serde_json",
- "tokio",
  "toml 0.8.23",
  "url",
 ]
