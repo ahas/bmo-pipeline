@@ -6,7 +6,7 @@
 use sea_orm::DatabaseConnection;
 use serde_json::json;
 
-use agency_server::run_log::json::Json;
+use bmo_app_record::Json;
 
 /// A report handed to its orderer for the check it stands at.
 pub const HANDED: &str = "handed";

@@ -30,6 +30,7 @@ base_libraries = [
   "agent-host",
   "agent-session",
   "bmo-agency-client",
+  "bmo-app-record",
   "bmo-gate-client",
   "bmo-job-client",
   "usage-windows",

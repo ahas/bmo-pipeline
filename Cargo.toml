@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 bmo-agency-client = { path = "../agency/crates/client" }
+bmo-app-record = { path = "../../base/app-sdk/crates/record" }
 credential = { path = "../agency/crates/credential" }
 axum = { version = "0.8.9", features = ["macros", "multipart", "ws"] }
 base64 = "0.22.1"

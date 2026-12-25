@@ -170,7 +170,7 @@ pub(crate) async fn noted_with(
   db: &sea_orm::DatabaseConnection,
   id: i64,
   text: &str,
-  metadata: Option<agency_server::run_log::json::Json>,
+  metadata: Option<bmo_app_record::Json>,
 ) {
   let Ok((member, _)) = job(db, id).await else {
     return;

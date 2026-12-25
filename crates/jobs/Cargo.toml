@@ -17,6 +17,7 @@ agent-session = { path = "../../../agency/crates/agent-session" }
 axum.workspace = true
 base64.workspace = true
 bmo-agency-client.workspace = true
+bmo-app-record.workspace = true
 bmo-gate-client.workspace = true
 bmo-job-client.workspace = true
 chrono = { workspace = true, features = ["clock"] }

@@ -317,7 +317,9 @@ fn refusal(failure: &ClientFailure) -> String {
 
 pub async fn answer(handed: Handed) -> Result<Value, String> {
   let answered = match handed.asked {
-    Asked::Call { entry, arguments } => call(&handed.session, &entry, arguments).await,
+    Asked::Call {
+      entry, arguments, ..
+    } => call(&handed.session, &entry, arguments).await,
     Asked::ResourcesList => return Ok(json!({ "resources": [] })),
     Asked::ResourcesRead { .. } => return Ok(json!({ "error": "this executable serves no resources" })),
     Asked::Other => return Err("this executable answers calls alone".to_owned()),
