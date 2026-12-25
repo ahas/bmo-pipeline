@@ -112,9 +112,9 @@ pub(crate) async fn grow(
 
   let db = &ground.db;
   let room = if holding.seats_a_job {
-    agency_server::watches::machine::launch_room(db, ground.peers.node.as_ref()).await?
+    agency_server::watches::machine::launch_room(db, ground.peers.machines.as_ref()).await?
   } else {
-    agency_server::watches::machine::loan_room(db, ground.peers.node.as_ref()).await?
+    agency_server::watches::machine::loan_room(db, ground.peers.machines.as_ref()).await?
   };
 
   if room.held {

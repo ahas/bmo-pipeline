@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use agency_server::config::{Config, PeerAddresses};
 use agency_server::peers::brain::{BrainReset, Made};
 use agency_server::peers::gate::Gate;
-use agency_server::peers::node::NodeKind;
+use agency_server::peers::machines::{NodeKind, of_machine};
 use agency_server::peers::{Asking, PeerFault, Peers};
 use axum::Json;
 use axum::extract::State;
@@ -16,6 +16,8 @@ use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+
+use crate::support::attached::filled;
 
 /// One call as the stand-in took it: its method, its path and query, its authorization, and its body.
 #[derive(Clone, Debug, PartialEq)]
@@ -236,8 +238,8 @@ async fn stand_in() -> (String, Calls) {
 
 fn peers_at(address: &str, token: Option<&str>) -> Peers {
   let config = Config::read(|name| match name {
-    "AGENCY_NODE_URL" | "AGENCY_BRAIN_URL" | "BMO_GATE_URL" => Some(address.to_owned()),
-    "AGENCY_NODE_TOKEN" | "AGENCY_BRAIN_TOKEN" => token.map(str::to_owned),
+    "AGENCY_BRAIN_URL" | "BMO_GATE_URL" => Some(address.to_owned()),
+    "AGENCY_BRAIN_TOKEN" => token.map(str::to_owned),
     _ => None,
   })
   .unwrap();
@@ -254,6 +256,19 @@ fn brain_at(address: &str) -> Peers {
   .unwrap();
 
   Peers::of(&config.peers)
+}
+
+// The services with the stand-in filling the machines slot, under the key that data root holds.
+fn machines_at(address: &str) -> (Peers, tempfile::TempDir) {
+  let folder = tempfile::tempdir().unwrap();
+
+  filled(folder.path(), "agency/machines", address);
+
+  let mut peers = Peers::of(&PeerAddresses::default());
+
+  peers.machines = of_machine(folder.path());
+
+  (peers, folder)
 }
 
 fn taken(calls: &Calls) -> Vec<Call> {
@@ -316,8 +331,8 @@ fn peers_under_key(address: &str, old: Option<&str>) -> (Peers, tempfile::TempDi
   }
 
   let config = Config::read(|name| match name {
-    "AGENCY_NODE_URL" | "AGENCY_BRAIN_URL" | "BMO_GATE_URL" => Some(address.to_owned()),
-    "AGENCY_NODE_TOKEN" | "AGENCY_BRAIN_TOKEN" => old.map(str::to_owned),
+    "AGENCY_BRAIN_URL" | "BMO_GATE_URL" => Some(address.to_owned()),
+    "AGENCY_BRAIN_TOKEN" => old.map(str::to_owned),
     "BMO_GATE_TOKEN_FILE" => old.map(|_| file.to_string_lossy().into_owned()),
     _ => None,
   })
@@ -340,19 +355,6 @@ async fn a_service_still_on_its_old_release_is_asked_again_under_the_old_token_b
     let (address, calls) = stand_in_taking(&[OLD], refusal).await;
     let (peers, _folder) = peers_under_key(&address, Some(OLD));
 
-    // The node service: a read, and the event stream's connect.
-    assert!(peers.node.link_up("near").await.unwrap());
-    assert_eq!(bearers(&calls), [KEY, OLD]);
-
-    let mut told = peers.node.pressures().await.unwrap();
-
-    assert!(told.next().await.is_some());
-    assert_eq!(
-      bearers(&calls),
-      [KEY, OLD],
-      "the stream is connected under the old token at connect time"
-    );
-
     // The brain: a read, then a write.
     assert_eq!(peers.brain.forget("kept").await.unwrap(), ());
     assert_eq!(
@@ -372,22 +374,16 @@ async fn a_service_that_takes_the_key_is_asked_once_and_one_that_refuses_both_ke
   let (address, calls) = stand_in_taking(&[KEY], 401).await;
   let (peers, _folder) = peers_under_key(&address, Some(OLD));
 
-  assert!(peers.node.link_up("near").await.unwrap());
   peers.brain.forget("kept").await.unwrap();
   peers.gate.translate("en", vec!["first".to_owned()]).await.unwrap();
   assert!(bearers(&calls).iter().all(|bearer| bearer == KEY), "never the old token");
 
   let (address, calls) = stand_in_taking(&[], 403).await;
   let (peers, _folder) = peers_under_key(&address, Some(OLD));
-  let fault = peers.node.link_up("near").await.unwrap_err();
-
-  assert!(matches!(fault, PeerFault::Failed { status: 403, .. }), "{fault:?}");
-  assert_eq!(bearers(&calls), [KEY, OLD], "two tries, never a third");
-
   let fault = peers.brain.discipline().await.unwrap_err();
 
   assert!(matches!(fault, PeerFault::Failed { status: 403, .. }), "{fault:?}");
-  assert_eq!(bearers(&calls), [KEY, OLD]);
+  assert_eq!(bearers(&calls), [KEY, OLD], "two tries, never a third");
 
   let fault = peers.gate.translate("en", vec![]).await.unwrap_err();
 
@@ -399,7 +395,7 @@ async fn a_service_that_takes_the_key_is_asked_once_and_one_that_refuses_both_ke
 async fn a_service_the_deployment_names_no_token_for_is_asked_once_under_the_key() {
   let (address, calls) = stand_in_taking(&[OLD], 401).await;
   let (peers, _folder) = peers_under_key(&address, None);
-  let fault = peers.node.link_up("near").await.unwrap_err();
+  let fault = peers.brain.discipline().await.unwrap_err();
 
   assert!(matches!(fault, PeerFault::Failed { status: 401, .. }), "{fault:?}");
   assert_eq!(bearers(&calls), [KEY], "there is no old token to ask again under");
@@ -408,12 +404,12 @@ async fn a_service_the_deployment_names_no_token_for_is_asked_once_under_the_key
 #[tokio::test]
 async fn the_node_service_is_asked_for_its_links_nodes_and_logins() {
   let (address, calls) = stand_in().await;
-  let peers = peers_at(&address, Some("node-token"));
+  let (peers, _folder) = machines_at(&address);
 
-  assert!(peers.node.link_up("near").await.unwrap());
-  assert!(!peers.node.link_up("far").await.unwrap());
+  assert!(peers.machines.link_up("near").await.unwrap());
+  assert!(!peers.machines.link_up("far").await.unwrap());
 
-  let rows = peers.node.node_rows().await.unwrap();
+  let rows = peers.machines.node_rows().await.unwrap();
 
   assert_eq!(rows.len(), 2);
   assert_eq!(rows[0].node, "near");
@@ -421,15 +417,15 @@ async fn the_node_service_is_asked_for_its_links_nodes_and_logins() {
   assert_eq!(rows[0].kind, NodeKind::Ssh);
   assert_eq!(rows[0].state, "connected");
   assert_eq!(rows[1].node, "far");
-  assert_eq!(rows[1].kind, NodeKind::Jake);
+  assert_eq!(rows[1].kind, NodeKind::Hub);
 
   assert_eq!(
-    peers.node.ssh_login("near").await.unwrap(),
+    peers.machines.ssh_login("near").await.unwrap(),
     Some(vec!["-o".to_owned(), "BatchMode=yes".to_owned(), "worker@near.example".to_owned()])
   );
-  assert_eq!(peers.node.ssh_login("far").await.unwrap(), None);
+  assert_eq!(peers.machines.ssh_login("far").await.unwrap(), None);
   assert_eq!(
-    peers.node.ssh_login("gone").await.unwrap(),
+    peers.machines.ssh_login("gone").await.unwrap(),
     None,
     "a node that is not listed has no route"
   );
@@ -448,22 +444,22 @@ async fn the_node_service_is_asked_for_its_links_nodes_and_logins() {
       "/base/nodes/gone/target"
     ]
   );
-  assert!(calls.iter().all(|call| call.authorization.as_deref() == Some("Bearer node-token")));
+  assert!(calls.iter().all(|call| call.authorization.as_deref() == Some("Bearer agency-key")));
 }
 
 #[tokio::test]
 async fn the_node_service_is_asked_for_its_standing_and_heard_telling_changes() {
   let (address, calls) = stand_in().await;
-  let peers = peers_at(&address, Some("node-token"));
+  let (peers, _folder) = machines_at(&address);
 
-  let standing = peers.node.machine_standing().await.unwrap();
+  let standing = peers.machines.machine_standing().await.unwrap();
 
   assert_eq!(standing.browsers, 2);
   assert_eq!(standing.scopes.len(), 1);
   assert_eq!(standing.scopes[0].scope, "worker");
   assert_eq!(standing.scopes[0].megabytes, 900);
 
-  let told: Vec<_> = peers.node.pressures().await.unwrap().collect().await;
+  let told: Vec<_> = peers.machines.pressures().await.unwrap().collect().await;
 
   assert_eq!(told.len(), 2, "the event of another shape is not passed over: {told:?}");
   assert!(matches!(told[0], Err(PeerFault::Malformed { .. })), "{:?}", told[0]);
@@ -472,7 +468,10 @@ async fn the_node_service_is_asked_for_its_standing_and_heard_telling_changes() 
   let alerts = &machine.standing.as_ref().unwrap().alerts;
 
   assert_eq!(alerts.len(), 1);
-  assert!(matches!(alerts[0], agency_server::peers::node::Alert::Memory { full_pct: 12.5, .. }));
+  assert!(matches!(
+    alerts[0],
+    agency_server::peers::machines::Alert::Memory { full_pct: 12.5, .. }
+  ));
 
   let calls = taken(&calls);
 
@@ -485,7 +484,7 @@ async fn the_node_service_is_asked_for_its_standing_and_heard_telling_changes() 
     Some("kinds=machine.changed&machineName=local"),
     "only this machine's changes are read"
   );
-  assert!(calls.iter().all(|call| call.authorization.as_deref() == Some("Bearer node-token")));
+  assert!(calls.iter().all(|call| call.authorization.as_deref() == Some("Bearer agency-key")));
 }
 
 #[tokio::test]
@@ -628,13 +627,13 @@ async fn a_service_with_no_listener_is_unreachable() {
 
   drop(listener);
 
-  let fault = peers_at(&address, None).node.machine_standing().await.unwrap_err();
+  let fault = machines_at(&address).0.machines.machine_standing().await.unwrap_err();
 
   assert!(
     matches!(
       fault,
       PeerFault::Unreachable {
-        peer: "node service",
+        peer: "machine service",
         ..
       }
     ),
@@ -653,9 +652,9 @@ async fn a_service_with_no_listener_is_unreachable() {
 #[tokio::test]
 async fn the_node_service_s_reads_are_asked_and_a_node_with_no_reach_is_none() {
   let (address, calls) = stand_in().await;
-  let peers = peers_at(&address, None);
+  let (peers, _folder) = machines_at(&address);
 
-  let reads = peers.node.node_reads().await.unwrap();
+  let reads = peers.machines.node_reads().await.unwrap();
 
   assert_eq!(reads.len(), 2);
   assert_eq!(reads[0].name, "near");
@@ -663,18 +662,21 @@ async fn the_node_service_s_reads_are_asked_and_a_node_with_no_reach_is_none() {
   assert_eq!(reads[0].role.as_deref(), Some("jobs"));
   assert_eq!(reads[0].checked_at, Some(1_700_000_000_000));
   assert_eq!(reads[1].name, "far");
-  assert_eq!(reads[1].kind, NodeKind::Jake);
+  assert_eq!(reads[1].kind, NodeKind::Hub);
 
-  let near = peers.node.ssh_reach("near").await.unwrap().unwrap();
+  let near = peers.machines.ssh_reach("near").await.unwrap().unwrap();
 
   assert_eq!(near.host, "near.example");
   assert_eq!(near.port, 2222);
   assert_eq!(near.user, "worker");
   assert_eq!(near.key_path.as_deref(), Some("/keys/near"));
   assert_eq!(near.shell.as_deref(), Some("posix"));
-  assert_eq!(peers.node.ssh_reach("far").await.unwrap(), None, "reached through a hub");
-  assert_eq!(peers.node.ssh_reach("gone").await.unwrap(), None, "not listed");
-  assert!(matches!(peers.node.ssh_reach("odd").await, Err(PeerFault::Failed { status: 500, .. })));
+  assert_eq!(peers.machines.ssh_reach("far").await.unwrap(), None, "reached through a hub");
+  assert_eq!(peers.machines.ssh_reach("gone").await.unwrap(), None, "not listed");
+  assert!(matches!(
+    peers.machines.ssh_reach("odd").await,
+    Err(PeerFault::Failed { status: 500, .. })
+  ));
 
   let paths: Vec<String> = taken(&calls).into_iter().map(|call| call.path).collect();
 
@@ -694,11 +696,11 @@ async fn the_node_service_s_reads_are_asked_and_a_node_with_no_reach_is_none() {
 async fn a_service_with_no_address_answers_its_default() {
   let peers = Peers::of(&PeerAddresses::default());
 
-  assert!(!peers.node.link_up("near").await.unwrap());
-  assert!(peers.node.node_rows().await.unwrap().is_empty());
-  assert_eq!(peers.node.ssh_login("near").await.unwrap(), None);
-  assert_eq!(peers.node.machine_standing().await.unwrap().browsers, 0);
-  assert!(peers.node.pressures().await.is_ok(), "a stream that tells none is opened");
+  assert!(!peers.machines.link_up("near").await.unwrap());
+  assert!(peers.machines.node_rows().await.unwrap().is_empty());
+  assert_eq!(peers.machines.ssh_login("near").await.unwrap(), None);
+  assert_eq!(peers.machines.machine_standing().await.unwrap().browsers, 0);
+  assert!(peers.machines.pressures().await.is_ok(), "a stream that tells none is opened");
   peers.brain.forget("kept").await.unwrap();
   assert_eq!(peers.brain.reset("kept", false).await.unwrap(), BrainReset::default());
   assert_eq!(peers.brain.make("kept", "Kept", None).await.unwrap(), Made::Undeployed);

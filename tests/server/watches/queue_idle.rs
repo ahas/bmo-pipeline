@@ -42,7 +42,7 @@ async fn pass(
     vars,
     &crate::support::gates::none(),
     std::path::Path::new("/nonexistent"),
-    &agency_server::peers::node::NoNodeService,
+    &agency_server::peers::machines::NoMachines,
     &front,
   )
   .await
@@ -107,7 +107,7 @@ fn agent(name: &str, role: &str, model: &str) -> RoleAgent {
     rest: false,
     peak_rest: false,
     peak_work_until: None,
-    project_use: true,
+    place_use: true,
     declared: false,
     editable: true,
     fixed: Vec::new(),
@@ -475,7 +475,7 @@ async fn a_checkout_a_hold_stands_on_is_not_free() {
     )
     .await;
 
-  let standing = held(db, &agency_server::peers::node::NoNodeService, vec![open(1, Some("w1"))])
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open(1, Some("w1"))])
     .await
     .unwrap();
 
@@ -502,7 +502,7 @@ async fn a_repository_on_this_machine_counts_as_free_and_the_machine_s_room_is_i
     )
     .await;
 
-  let standing = held(db, &agency_server::peers::node::NoNodeService, vec![]).await.unwrap();
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![]).await.unwrap();
 
   assert!(standing.free_for(Some("grown")) && !standing.free_for(Some("noded")));
 
@@ -516,7 +516,7 @@ async fn a_repository_on_this_machine_counts_as_free_and_the_machine_s_room_is_i
   .await
   .unwrap();
 
-  let standing = held(db, &agency_server::peers::node::NoNodeService, vec![]).await.unwrap();
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![]).await.unwrap();
 
   assert!(
     standing.free_for(Some("grown")),
@@ -1349,7 +1349,7 @@ async fn an_item_naming_an_agent_or_a_role_no_launch_takes_is_told_once_and_at_o
     .await;
   let home = std::path::Path::new("/nonexistent");
 
-  agents_changed(db, &agency_server::peers::node::NoNodeService, &vars, home).await;
+  agents_changed(db, &agency_server::peers::machines::NoMachines, &vars, home).await;
 
   assert_eq!(refused(&peers)[2], ("item-agent-refused:144".to_owned(), json!(-1440)));
 }

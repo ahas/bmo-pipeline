@@ -68,7 +68,7 @@ async fn job(scratch: &Scratch, id: i64, item: i64, worker: &str, state: &str, a
 // The agent as every place that asks reads it, with `open` the item it could take: whether the standing reads it
 // carrying nothing, the idle notice offers it the item, the launch takes it and the agents' route shows it free.
 async fn free_everywhere(db: &DatabaseConnection, agent: &str, open: Open) -> (bool, bool, bool, bool) {
-  let standing = held(db, &agency_server::peers::node::NoNodeService, vec![open]).await.unwrap();
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open]).await.unwrap();
   let idle = idle_agents(&standing).iter().any(|idle| idle.agent.name == agent);
   let launch = agency_server::agent_capacity::carried(db, Some(agent)).await.unwrap().takes_more(agent);
   let route = !agency_server::role_agents::busy(db, "worker")

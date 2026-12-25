@@ -140,7 +140,7 @@ pub fn keep(ground: &Arc<Ground>, front: &Arc<Front>) {
       ground.vars(),
       &ground.peers.gate,
       &ground.roots.data,
-      ground.peers.node.as_ref(),
+      ground.peers.machines.as_ref(),
       &front,
     )
     .await

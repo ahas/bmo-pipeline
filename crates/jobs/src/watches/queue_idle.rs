@@ -78,7 +78,7 @@ pub async fn pass(
   vars: &BTreeMap<String, String>,
   gate: &Arc<dyn Gate>,
   data: &std::path::Path,
-  nodes: &dyn agency_server::peers::node::NodeService,
+  nodes: &dyn agency_server::peers::machines::Machines,
   front: &Arc<agency_server::control::Front>,
 ) -> Result<(), String> {
   let Some(service) = JobService::of(vars) else { return Ok(()) };
@@ -227,7 +227,7 @@ async fn not_looked(
 /// nothing.
 pub async fn agents_changed(
   db: &DatabaseConnection,
-  nodes: &dyn agency_server::peers::node::NodeService,
+  nodes: &dyn agency_server::peers::machines::Machines,
   vars: &BTreeMap<String, String>,
   home: &Path,
 ) {

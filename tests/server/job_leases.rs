@@ -216,7 +216,7 @@ async fn a_running_job_s_item_waits_on_no_free_worker() {
   };
   let standing = agency_jobs::watches::queue_idle::held(
     scratch.db(),
-    &agency_server::peers::node::NoNodeService,
+    &agency_server::peers::machines::NoMachines,
     vec![open(21), open(23), open(30)],
   )
   .await

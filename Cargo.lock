@@ -41,19 +41,17 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bmo-agency-client",
+ "bmo-app-attach",
  "bmo-app-service",
  "bmo-app-transport",
  "bmo-brain-client",
- "bmo-cache-warmer-schedule",
  "bmo-chain",
  "bmo-chat",
  "bmo-gate-client",
  "bmo-job-client",
- "bmo-node-client",
  "bmo-pocket-client",
  "bmo-secret-shapes",
  "brush-parser",
- "cache-siren",
  "chrono",
  "chrono-tz",
  "clap",
@@ -72,6 +70,7 @@ dependencies = [
  "hyper-util",
  "indexmap",
  "inventory",
+ "keepalive-schedule",
  "libc",
  "matchit",
  "node-link",
@@ -99,6 +98,7 @@ dependencies = [
  "toml 0.8.23",
  "tool-call",
  "url",
+ "usage-windows",
  "uuid",
 ]
 
@@ -476,10 +476,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bmo-cache-warmer-schedule"
-version = "0.0.0"
-
-[[package]]
 name = "bmo-chain"
 version = "0.0.0"
 dependencies = [
@@ -540,19 +536,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bmo-node-client"
-version = "0.0.0"
-dependencies = [
- "bmo-app-transport",
- "futures-util",
- "reqwest",
- "schemars",
- "serde",
- "serde_json",
- "sse-stream",
-]
-
-[[package]]
 name = "bmo-pipeline"
 version = "0.0.0"
 dependencies = [
@@ -565,7 +548,6 @@ dependencies = [
  "bmo-gate-client",
  "bmo-job-client",
  "bmo-pipeline",
- "cache-siren",
  "chrono",
  "clap",
  "credential",
@@ -594,6 +576,7 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "tool-call",
+ "usage-windows",
 ]
 
 [[package]]
@@ -694,20 +677,6 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
-
-[[package]]
-name = "cache-siren"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "policy",
- "reqwest",
- "sea-orm",
- "serde",
- "serde_json",
- "store",
- "tokio",
-]
 
 [[package]]
 name = "cached"
@@ -1095,6 +1064,7 @@ name = "deepseek-top-up-tool"
 version = "0.0.0"
 dependencies = [
  "bmo-agency-client",
+ "bmo-app-attach",
  "chrono",
  "credential",
  "futures-util",
@@ -1532,9 +1502,10 @@ dependencies = [
 name = "harness-machine"
 version = "0.0.0"
 dependencies = [
+ "bmo-app-attach",
  "bmo-app-transport",
+ "bmo-chain",
  "credential",
- "dotenvy",
  "libc",
  "policy",
  "regex",
@@ -2074,6 +2045,10 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "keepalive-schedule"
+version = "0.0.0"
 
 [[package]]
 name = "lazy_static"
@@ -4404,6 +4379,20 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "usage-windows"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "policy",
+ "reqwest",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "store",
+ "tokio",
 ]
 
 [[package]]

@@ -860,7 +860,7 @@ async fn a_stage_answered_with_its_own_seat_holds_that_seat_off() {
     .await;
 
   let held_off = async || {
-    agency_jobs::watches::queue_idle::held(db, &agency_server::peers::node::NoNodeService, vec![])
+    agency_jobs::watches::queue_idle::held(db, &agency_server::peers::machines::NoMachines, vec![])
       .await
       .unwrap()
       .held_off

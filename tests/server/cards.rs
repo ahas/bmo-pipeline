@@ -29,7 +29,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
-use harness_machine::card_master::{Master, MasterAddress};
+use harness_machine::card_master::{Cards, Master, MasterAddress};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -179,9 +179,10 @@ async fn stand_in(grant_after: u32, lends: bool, key_file: &str) -> (Master, Sha
 
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-  let address = MasterAddress::read(|name| (name == "AGENCY_ARBITER_URL").then(|| base.clone()))
-    .unwrap()
-    .unwrap();
+  let address = MasterAddress {
+    url: base.parse().unwrap(),
+    token: None,
+  };
 
   (Master::new(address), shared)
 }
@@ -539,11 +540,15 @@ async fn a_run_is_sized_to_the_window_its_card_s_instance_opened_and_refused_whe
   let home = tempfile::tempdir().unwrap();
   let (_, shared) = stand_in(1, false, &key_file(&home)).await;
   let base = shared.lock().unwrap().base.clone();
-  let service = agency_server::Service::new(
+  let mut service = agency_server::Service::new(
     scratch.db().clone(),
-    agency_server::config::Config::read(|name| (name == "AGENCY_ARBITER_URL").then(|| base.clone()))
-      .unwrap(),
+    agency_server::config::Config::read(|_| None).unwrap(),
   );
+
+  service.peers.cards = Cards::At(MasterAddress {
+    url: base.parse().unwrap(),
+    token: None,
+  });
   let ground = agency_server::places::Ground::new(
     &service,
     &harness_providers::Machine::with_env(
@@ -1118,12 +1123,15 @@ async fn a_sends_watch_stops_its_run_once_its_card_is_taken_and_tells_by_whom_on
   let home = tempfile::tempdir().unwrap();
   let (master, shared) = stand_in(1, false, &key_file(&home)).await;
   let base = shared.lock().unwrap().base.clone();
-  let mut config = agency_server::config::Config::read(|_| None).unwrap();
+  let mut service = agency_server::Service::new(
+    scratch.db().clone(),
+    agency_server::config::Config::read(|_| None).unwrap(),
+  );
 
-  config.peers.arbiter =
-    MasterAddress::read(|name| (name == "AGENCY_ARBITER_URL").then(|| base.clone())).unwrap();
-
-  let service = agency_server::Service::new(scratch.db().clone(), config);
+  service.peers.cards = Cards::At(MasterAddress {
+    url: base.parse().unwrap(),
+    token: None,
+  });
   let ground = agency_server::places::Ground::new(
     &service,
     &harness_providers::Machine::with_env(

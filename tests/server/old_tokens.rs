@@ -2,30 +2,22 @@
 //! (docs/api.md, 「Calls agency makes」): a unit still on its old release refuses the key 401 or 403, and the call is
 //! made once more under the old token the deployment names for it. Each distinct path to a unit is run against a
 //! stand-in that writes down the bearer of every request: the receiver's notices and handoffs, the job service's
-//! reads, lease holds and filings, and the arbiter's master. The published clients of the node service, the brain and
-//! the gate stand in `peers`.
+//! reads, lease holds and filings. The published clients of the brain and the gate stand in `peers`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use agency_jobs::control::item_filings::filing_credential;
 use agency_jobs::job_leases::hold_launch;
-use agency_server::Service;
-use agency_server::config::Config;
-use agency_server::control::registry::card_master;
 use agency_server::handoff::{Asking, Cause, Handed, ask, tell};
 use agency_server::outbox::Receiver;
 use agency_server::queue::orderer::JobService;
-use agency_server::verbs::node_service;
 use agency_server::watches::pull_requests::{Delivered, Holder, PullRequest, act};
-use deepseek_top_up_tool::MailService;
-use harness_machine::card_master::{Master, MasterAddress};
 use serde_json::json;
 
 use crate::support::bearers::{Callee, KEY, OLD, carrying, data_root_with_key};
 use crate::support::binary;
-use crate::support::scratch::Scratch;
 
 // The settings of a deployment whose receiver and job service stand at `address`, naming the old token for each
 // beside the key of the data root.
@@ -223,81 +215,6 @@ async fn a_pull_request_filed_from_a_delivery_is_sent_again_under_the_old_token(
 }
 
 #[tokio::test]
-async fn the_arbiter_s_master_is_asked_again_under_the_old_token_by_every_call() {
-  let old = Callee::old(401).await;
-  let master = Master::new(
-    MasterAddress {
-      url: old.address.parse().unwrap(),
-      token: Some(OLD.to_owned()),
-      old_token: None,
-    }
-    .under_key(KEY),
-  );
-
-  assert!(master.demands().await.unwrap().is_empty());
-  master.give_back(3).await.unwrap();
-  assert_eq!(old.bearers(), carrying(&[KEY, OLD, KEY, OLD]));
-
-  let new = Callee::new().await;
-  let master = Master::new(
-    MasterAddress {
-      url: new.address.parse().unwrap(),
-      token: Some(OLD.to_owned()),
-      old_token: None,
-    }
-    .under_key(KEY),
-  );
-
-  master.demands().await.unwrap();
-  assert_eq!(new.bearers(), carrying(&[KEY]));
-
-  let refusing = Callee::accepting(&[], 403).await;
-  let master = Master::new(
-    MasterAddress {
-      url: refusing.address.parse().unwrap(),
-      token: Some(OLD.to_owned()),
-      old_token: None,
-    }
-    .under_key(KEY),
-  );
-
-  assert!(master.demands().await.is_err());
-  assert_eq!(refusing.bearers(), carrying(&[KEY, OLD]), "the refusal stands after two tries");
-
-  // A master the deployment names no token for takes the key alone, and has none to fall back to.
-  let bare = Callee::old(401).await;
-  let master = Master::new(
-    MasterAddress {
-      url: bare.address.parse().unwrap(),
-      token: None,
-      old_token: None,
-    }
-    .under_key(KEY),
-  );
-
-  assert!(master.demands().await.is_err());
-  assert_eq!(bare.bearers(), carrying(&[KEY]));
-}
-
-#[tokio::test]
-async fn the_master_a_registration_s_health_reads_is_asked_under_the_key_with_its_token_behind_it() {
-  let root = data_root_with_key();
-  let callee = Callee::old(401).await;
-  let settings = root.path().join("arbiter.env");
-
-  std::fs::write(&settings, format!("CARD_MASTER_TOKEN={OLD}\n")).unwrap();
-
-  let vars = BTreeMap::from([
-    ("AGENCY_ARBITER_URL".to_owned(), callee.address.clone()),
-    ("AGENCY_ARBITER_TOKEN_FILE".to_owned(), settings.to_string_lossy().into_owned()),
-  ]);
-  let master = card_master(root.path(), |name| vars.get(name).cloned()).unwrap();
-
-  assert!(master.standing("arena").await.unwrap().is_none());
-  assert_eq!(callee.bearers(), carrying(&[KEY, OLD]));
-}
-
-#[tokio::test]
 async fn an_item_is_filed_under_the_key_with_the_shared_or_the_supervisors_token_behind_it() {
   let root = data_root_with_key();
   let callee = Callee::old(401).await;
@@ -421,48 +338,4 @@ async fn the_mcp_server_s_calls_are_made_under_the_key_with_the_control_token_be
   drop(input);
   child.wait().await.unwrap();
   assert_eq!(callee.bearers(), carrying(&[KEY, OLD]), "{answered}");
-}
-
-#[tokio::test]
-async fn a_node_verb_s_node_service_read_from_the_settings_file_is_asked_under_the_key() {
-  // The verb reads the process environment first, which a deployed machine fills with its own node service's
-  // name; a blank value is the verb's word for none, so the test blanks it rather than trusting the runner.
-  // SAFETY: the standard library locks the environment around a write.
-  unsafe { std::env::set_var(agency_server::peers::node::ADDRESS.url, "") };
-
-  let root = data_root_with_key();
-  let callee = Callee::old(401).await;
-  let scratch = Scratch::new().await;
-  let variables = HashMap::<String, String>::new();
-  let service =
-    Service::new(scratch.db().clone(), Config::read(|name| variables.get(name).cloned()).unwrap());
-
-  std::fs::write(
-    root.path().join("env/agency.env"),
-    format!("AGENCY_NODE_URL={}\nAGENCY_NODE_TOKEN={OLD}\n", callee.address),
-  )
-  .unwrap();
-
-  // What the stand-in answers is no node list; the bearers are what is read here.
-  let _ = node_service(root.path(), &service).node_rows().await;
-
-  assert_eq!(callee.bearers(), carrying(&[KEY, OLD]));
-}
-
-#[tokio::test]
-async fn the_top_up_reads_the_mail_under_the_key_with_the_mail_token_behind_it() {
-  let root = data_root_with_key();
-
-  for (callee, asked) in [(Callee::old(401).await, &[KEY, OLD][..]), (Callee::new().await, &[KEY][..])] {
-    let mail = MailService::read(root.path(), |name| match name {
-      "BMO_MAIL_ADDRESS" => Some(callee.address.clone()),
-      "BMO_MAIL_TOKEN" => Some(OLD.to_owned()),
-      "BMO_MAIL_OWNER" => Some("1".to_owned()),
-      _ => None,
-    })
-    .unwrap();
-
-    assert_eq!(mail.account_for("owner@example.com").await, None);
-    assert_eq!(callee.bearers(), carrying(asked));
-  }
 }

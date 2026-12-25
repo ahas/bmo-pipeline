@@ -6,6 +6,7 @@
 //! writes down the bearer of each request and accepts only the credentials it was given.
 
 pub mod access;
+pub mod attached;
 pub mod bearers;
 pub mod binary;
 pub mod common;

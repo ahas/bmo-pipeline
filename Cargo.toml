@@ -140,7 +140,7 @@ axum.workspace = true
 bmo-agency-client.workspace = true
 bmo-gate-client.workspace = true
 bmo-job-client.workspace = true
-cache-siren = { path = "../agency/crates/cache-siren" }
+usage-windows = { path = "../agency/crates/usage-windows" }
 chrono = { workspace = true, features = ["clock"] }
 credential.workspace = true
 deepseek-top-up-tool = { path = "../agency/tools/deepseek_top_up" }

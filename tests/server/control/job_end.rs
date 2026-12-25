@@ -546,7 +546,7 @@ async fn a_test_ground_reaches_no_peer_even_one_it_names() {
     &vars,
     &crate::support::gates::none(),
     std::path::Path::new("/nonexistent"),
-    &agency_server::peers::node::NoNodeService,
+    &agency_server::peers::machines::NoMachines,
     &own,
   )
   .await

@@ -32,7 +32,7 @@ base_libraries = [
   "bmo-agency-client",
   "bmo-gate-client",
   "bmo-job-client",
-  "cache-siren",
+  "usage-windows",
   "credential",
   "deepseek-top-up-tool",
   "harness-machine",

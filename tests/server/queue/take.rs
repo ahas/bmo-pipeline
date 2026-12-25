@@ -64,7 +64,7 @@ fn seat(name: &str, place: Option<&str>) -> RoleAgent {
     rest: false,
     peak_rest: false,
     peak_work_until: None,
-    project_use: true,
+    place_use: true,
     declared: false,
     editable: true,
     fixed: Vec::new(),
@@ -618,7 +618,7 @@ async fn minute_pass(
     vars,
     &crate::support::gates::none(),
     std::path::Path::new("/nonexistent"),
-    &agency_server::peers::node::NoNodeService,
+    &agency_server::peers::machines::NoMachines,
     front,
   )
   .await

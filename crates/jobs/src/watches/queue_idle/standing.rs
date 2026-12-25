@@ -289,7 +289,7 @@ pub async fn for_accounts(db: &DatabaseConnection, open: Vec<Open>) -> Result<Ve
 /// judged by and the alarm's own rows, the open items split by whether their queue gives a lease.
 pub async fn held(
   db: &DatabaseConnection,
-  nodes: &dyn agency_server::peers::node::NodeService,
+  nodes: &dyn agency_server::peers::machines::Machines,
   open: Vec<Open>,
 ) -> Result<Standing, Refusal> {
   // The queue offers each account's seats to its own items alone.

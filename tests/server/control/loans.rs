@@ -15,7 +15,7 @@ use agency_jobs::control::loans::{Borrower, Lending, lend_job, wire_job};
 use agency_jobs::control::work::{launched, publish};
 use agency_server::now_ms;
 use agency_server::peers::Asking;
-use agency_server::peers::node::{NodeRow, NodeService, Standing};
+use agency_server::peers::machines::{Machines, NodeRow, Standing};
 use agency_server::places::loan_branch::standing_branch;
 use agency_server::queue::holds::release_ended;
 use agency_server::queue::workers::workers;
@@ -595,7 +595,7 @@ struct Machine {
   short: Arc<AtomicBool>,
 }
 
-impl NodeService for Machine {
+impl Machines for Machine {
   fn link_up<'a>(&'a self, _node: &'a str) -> Asking<'a, bool> {
     Box::pin(async { Ok(false) })
   }
@@ -631,7 +631,7 @@ async fn a_loan_the_machine_has_no_room_for_waits_as_room() {
   let (_peers, vars) = crate::support::peers::stand().await;
   let mut ground = seeded_with(scratch.db(), home.path(), &vars).await;
   let short = Arc::new(AtomicBool::new(true));
-  ground.peers.node = Arc::new(Machine {
+  ground.peers.machines = Arc::new(Machine {
     short: short.clone(),
   });
   let ground = Arc::new(ground);

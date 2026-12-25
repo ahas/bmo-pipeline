@@ -606,7 +606,7 @@ async fn looked(front: &Arc<Front>) -> Result<(), String> {
   let Some(service) = JobService::of(vars) else { return Ok(()) };
 
   let open = crate::watches::queue_idle::open_items(&service, &ground.db, &ground.roots.home).await?;
-  let mut standing = crate::watches::queue_idle::held(&ground.db, ground.peers.node.as_ref(), open)
+  let mut standing = crate::watches::queue_idle::held(&ground.db, ground.peers.machines.as_ref(), open)
     .await
     .map_err(|why| why.detail)?;
   let reading = agency_server::watches::availability::read(
