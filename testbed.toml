@@ -27,6 +27,7 @@ personal_data_allowed = ["dev@ahas.io"]
 # a base library.
 base_libraries = [
   "agency-server",
+  "agency-testing",
   "agent-host",
   "agent-session",
   "bmo-agency-client",

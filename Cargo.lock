@@ -107,6 +107,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "agency-testing"
+version = "0.0.0"
+dependencies = [
+ "agency-server",
+ "axum",
+ "bmo-app-testing",
+ "bmo-gate-client",
+ "chrono",
+ "harness-providers",
+ "libc",
+ "reqwest",
+ "sea-orm",
+ "serde_json",
+ "sqlx",
+ "store",
+ "tempfile",
+ "tokio",
+ "tool-call",
+ "usage-windows",
+]
+
+[[package]]
 name = "agent-host"
 version = "0.0.0"
 dependencies = [
@@ -522,6 +544,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmo-app-testing"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "bmo-app-transport",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
+]
+
+[[package]]
 name = "bmo-app-transport"
 version = "0.0.0"
 dependencies = [
@@ -611,6 +647,7 @@ version = "0.0.0"
 dependencies = [
  "agency-jobs",
  "agency-server",
+ "agency-testing",
  "agent-host",
  "agent-session",
  "axum",
@@ -640,7 +677,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "shlex",
- "sqlx",
  "store",
  "tempfile",
  "tokio",

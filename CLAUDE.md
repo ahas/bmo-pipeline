@@ -10,4 +10,6 @@
 - Tests stand in the one harness `tests/main.rs`: `bmo-testbed cargo test -p bmo-pipeline --test main <module>::`.
   No test module sits in a source file. A test that needs a server starts `tests/programs/agency-server.rs`, agency's
   server with the pipeline in its process.
+  What the harness shares with agency's is agency's `agency-testing` crate, taken as a development dependency;
+  `tests/support` hands its modules on and holds what is the pipeline's own.
 - Git text is English only.

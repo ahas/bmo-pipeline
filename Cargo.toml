@@ -133,6 +133,7 @@ node-link = { path = "../agency/crates/node-link", optional = true }
 rmcp = { workspace = true, optional = true }
 
 [dev-dependencies]
+agency-testing = { path = "../agency/crates/testing" }
 bmo-pipeline = { path = ".", features = ["test-binaries"] }
 agency-server = { path = "../agency/crates/server" }
 agent-host = { path = "../agency/crates/agent-host" }
@@ -161,7 +162,6 @@ sea-orm.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 shlex.workspace = true
-sqlx.workspace = true
 store = { path = "../agency/crates/store" }
 tempfile.workspace = true
 tool-call = { path = "../agency/crates/tool-call" }
