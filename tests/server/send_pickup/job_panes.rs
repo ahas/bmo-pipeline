@@ -228,6 +228,9 @@ async fn a_job_s_send_sent_is_kept_in_flight_while_it_goes_and_the_pickup_adopts
   std::fs::create_dir_all(config.join("herdr")).unwrap();
 
   let herdr = common::herdr::HerdrModel::stand(config.join("herdr").join("herdr.sock"));
+
+  herdr.types_pastes();
+
   let at = |path: &std::path::Path| path.to_string_lossy().into_owned();
   let machine = Machine::with_env(
     [
@@ -421,6 +424,9 @@ async fn a_job_s_send_in_a_pane_of_its_own_stays_kept_through_every_pass_and_is_
   std::fs::create_dir_all(config.join("herdr")).unwrap();
 
   let herdr = common::herdr::HerdrModel::stand(config.join("herdr").join("herdr.sock"));
+
+  herdr.types_pastes();
+
   let at = |path: &std::path::Path| path.to_string_lossy().into_owned();
   let machine = Machine::with_env(
     [

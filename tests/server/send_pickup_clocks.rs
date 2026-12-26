@@ -548,6 +548,9 @@ async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<S
   let home = tempfile::tempdir().unwrap();
   let socket = home.path().join("herdr.sock");
   let herdr = HerdrModel::stand(socket.clone());
+
+  herdr.types_pastes();
+
   let (_, pane) = herdr.workspace("round", Value::Null, None);
   let ground = {
     let variables: HashMap<String, String> = HashMap::new();

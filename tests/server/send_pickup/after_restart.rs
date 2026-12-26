@@ -151,6 +151,8 @@ async fn a_job_s_send_read_in_its_hooks_place_has_its_pane_of_its_own_closed_onc
   let mut ground = seeded(scratch.db(), home.path()).await;
   let herdr = HerdrModel::stand(home.path().join("herdr.sock"));
 
+  herdr.types_pastes();
+
   ground.herdr = Some(herdr::Herdr::there(herdr.socket.clone()));
 
   let ground = crate::piped::piped(ground);

@@ -277,6 +277,9 @@ async fn stood_in(job: i64, status: &str, shape: Shape) -> Resting {
   std::fs::create_dir_all(config.join("herdr")).unwrap();
 
   let herdr = HerdrModel::stand(config.join("herdr").join("herdr.sock"));
+
+  herdr.types_pastes();
+
   let at = |path: &std::path::Path| path.to_string_lossy().into_owned();
   let machine = Machine::with_env(
     [

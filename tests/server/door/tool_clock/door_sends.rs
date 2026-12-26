@@ -79,6 +79,9 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
   std::fs::create_dir_all(config.join("herdr")).unwrap();
 
   let herdr_model = HerdrModel::stand(config.join("herdr").join("herdr.sock"));
+
+  herdr_model.types_pastes();
+
   let at = |path: &Path| path.to_string_lossy().into_owned();
   let machine = Machine::with_env(
     [
@@ -250,6 +253,9 @@ async fn the_door_cuts_a_job_send_s_in_process_call_and_the_model_gets_a_result(
   std::fs::create_dir_all(config.join("herdr")).unwrap();
 
   let herdr_model = HerdrModel::stand(config.join("herdr").join("herdr.sock"));
+
+  herdr_model.types_pastes();
+
   let at = |path: &Path| path.to_string_lossy().into_owned();
   let machine = Machine::with_env(
     [
@@ -480,6 +486,9 @@ async fn stall_send(stands_still: bool) -> Vec<StallChange> {
   std::fs::create_dir_all(config.join("herdr")).unwrap();
 
   let herdr_model = HerdrModel::stand(config.join("herdr").join("herdr.sock"));
+
+  herdr_model.types_pastes();
+
   let at = |path: &Path| path.to_string_lossy().into_owned();
   let machine = Machine::with_env(
     [
