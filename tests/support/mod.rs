@@ -5,20 +5,15 @@
 //! holds the calls to a stand-in, a stand-in for a place's program and one for the session backend, and a callee that
 //! writes down the bearer of each request and accepts only the credentials it was given.
 
+pub mod access;
 pub mod common;
 pub mod cut;
+pub mod grounds;
 pub mod program;
 pub mod stand_in;
 pub mod tool_host;
 
-pub use agency_testing::{
-  attached, bearers, connections, gates, git, grounds, peers, relations, rows, scratch,
-};
+pub use agency_testing::{attached, bearers, connections, gates, git, peers, relations, rows, scratch};
 pub use agency_testing::{supply, wording};
-
-pub mod access {
-  pub use agency_testing::access::call_as_holder as call;
-  pub use agency_testing::access::*;
-}
 
 agency_testing::harness_binaries!(crate::BINARIES);
