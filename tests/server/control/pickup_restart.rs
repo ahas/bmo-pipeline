@@ -6,8 +6,8 @@
 //! them as it starts, before its routes stand:
 //! - a send whose program never took its words is lost: a research run's is ended failed and its execution
 //!   closed, and a job's is let go and its job launched again from the words it keeps, never reaped;
-//! - a send no job holds that its program took and is still working on is attached to, and cut at the bound of
-//!   an adopted send, since its caller went away with the killed process;
+//! - a send no job holds that its program took is attached to, and ended where it has stood still past its span,
+//!   since its caller went away with the killed process;
 //! - a room's handover owed on a session the room no longer holds is read back and let go.
 
 use std::time::Duration;
@@ -100,7 +100,11 @@ async fn left_in_flight(
   keep(
     scratch.db(),
     &InFlight {
-      session: format!("{agent}@worker"),
+      // A send no job holds is a role session's, on a session of its own.
+      session: match job {
+        Some(_) => format!("{agent}@worker"),
+        None => format!("{agent}@run:1"),
+      },
       run: run.to_owned(),
       key: None,
       agent: agent.to_owned(),
@@ -210,14 +214,16 @@ async fn what_a_killed_process_left_in_flight_is_ended_cut_launched_again_or_let
     )
     .await;
 
-  // A research run's send its program took and still works on, begun past the bound of an adopted send.
+  // A research run's send its program took, begun past the bound of an adopted send and still since.
   let working = home.path().join("research-2.jsonl");
 
   std::fs::write(
     &working,
     format!(
-      "{}\n",
-      json!({ "type": "user", "timestamp": stamp(long_ago + 10), "message": { "content": "the search" } })
+      "{}\n{}\n",
+      json!({ "type": "user", "timestamp": stamp(long_ago + 10), "message": { "content": "the search" } }),
+      json!({ "type": "assistant", "timestamp": stamp(long_ago + 20),
+        "message": { "id": "a", "content": [{ "type": "text", "text": "searching" }] } })
     ),
   )
   .unwrap();
@@ -277,7 +283,7 @@ async fn what_a_killed_process_left_in_flight_is_ended_cut_launched_again_or_let
 
   assert!(!report.unwrap_or_default().contains(REAPED), "the job was not reaped: {state}");
 
-  // The send still working is attached to and cut at the bound of an adopted send: nobody else would end it.
+  // The send is attached to and ended as stalled: nobody else would end it.
   let mut cut = None;
 
   for _ in 0..200 {
@@ -290,9 +296,9 @@ async fn what_a_killed_process_left_in_flight_is_ended_cut_launched_again_or_let
     tokio::time::sleep(Duration::from_millis(25)).await;
   }
 
-  let cut = cut.expect("the adopted send was ended");
+  let cut = cut.expect("the attached send was ended");
 
-  assert!(cut.contains(&format!("{}-minute bound", bound / 60_000)), "{cut}");
+  assert!(cut.contains("stalled"), "{cut}");
   assert!(!kept(scratch.db(), "research-2").await);
   assert!(program.alive(), "the send's program was never this process's to end");
 

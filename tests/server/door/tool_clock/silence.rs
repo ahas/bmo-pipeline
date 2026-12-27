@@ -292,6 +292,8 @@ async fn a_call_polling_the_log_of_the_job_s_own_work_is_asked_about_only_once_t
 fn stalling() -> Progress {
   Progress::new(StallClock {
     after_ms: 2_000,
+    end_at_rest_ms: i64::MAX / 4,
+    end_working_ms: i64::MAX / 4,
     idle_cpu_percent: 30,
     recent: 16,
     lines: 5,
