@@ -19,8 +19,8 @@ pub struct Ask {
   pub why: Option<String>,
   pub told_at: i64,
   pub outcome: Option<String>,
-  /// The moment the item last changed when a `start` answer was kept: the answer lapses where it moves, and the
-  /// item is asked about again.
+  /// The moment the item last changed, as a kept `start` answer holds it: taken as the answer was kept and moved on
+  /// by each try that did not start. The answer lapses where the item's moment differs, and it is asked about again.
   pub item_changed: Option<i64>,
 }
 

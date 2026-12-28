@@ -367,6 +367,15 @@ async fn started(
   // the lease this try holds.
   let _answering = ANSWERING.lock().await;
 
+  // A look may have taken the ask back while this answer waited for another's try.
+  if by_question(db, ask.question)
+    .await
+    .map_err(|why| why.detail)?
+    .is_none_or(|ask| ask.state != "open")
+  {
+    return Ok(false);
+  }
+
   let Some(item) = service.item(ask.item).await? else {
     return refused(db, vars, service, ask, "the item is gone", now).await;
   };
