@@ -21,6 +21,8 @@ fn ask(labels: &[(&str, &str)]) -> ItemFilingAsk {
     agent_name: "chat-agent".to_owned(),
     room: None,
     messages: vec![],
+    session: None,
+    separate: false,
     title: "Mend the guard".to_owned(),
     goal: "The guard refuses a good command again, once.".to_owned(),
     background: None,

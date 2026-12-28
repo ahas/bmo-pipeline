@@ -117,6 +117,8 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
           agent_name: agent,
           room,
           messages,
+          session: None,
+          separate: item.separate,
           title: item.title,
           goal: item.goal,
           background: item.background,
