@@ -578,7 +578,7 @@ async fn report_before(
 
   let stage = pipeline_graph::stage_of(pipeline, &before.key, standing.stages.len()).unwrap_or_default();
 
-  job_review::last_report(ground, id, standing.item, stage).await
+  job_review::last_report(ground, id, standing, stage).await
 }
 
 // The end of the send of the branch at `key`: its report written under its stage, its node ended as its word says,
@@ -1250,7 +1250,7 @@ async fn gathered(
       None => {
         let stage = pipeline_graph::stage_of(&pipeline, &node.key, count).unwrap_or_default();
 
-        job_review::last_report(ground, id, standing.item, stage).await?
+        job_review::last_report(ground, id, standing, stage).await?
       }
     };
 

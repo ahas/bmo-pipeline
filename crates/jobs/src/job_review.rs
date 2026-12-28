@@ -3,6 +3,7 @@
 //! stage runs on to the next on its send's word that it is done, or the verifier rules on the change itself; every
 //! move written onto the item's review in the job service.
 
+mod account;
 mod checks;
 mod diffs;
 mod heads;

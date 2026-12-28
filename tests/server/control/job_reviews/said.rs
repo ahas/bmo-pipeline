@@ -690,6 +690,107 @@ async fn an_answer_mending_one_step_is_handed_on_with_the_plan() {
   assert!(sent.contains(PLAN) && sent.contains("2. Test it in bash."), "{sent}");
 }
 
+const HEARD: &str = "Words said into this job's send while it ran:\n- Mind the second case.";
+const INTERIM: &str = "The check is still running; I wait for it.";
+const WHOLE: &str = "The guard is mended in guard.rs and its test refuses the bad command; the whole suite passed.";
+
+// What one send of the implementation ends with: whether it answers a question, its words, and whether it said
+// with `bmo job done` that the work is done.
+struct Ending<'a>(bool, &'a str, bool);
+
+// The implementation's sends one after another, each after the first opened as a question's or a rework's send
+// leaves the row, the last one passed: what the verification is sent and what the job keeps as its report.
+async fn implemented(sends: &[Ending<'_>]) -> (String, String) {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+    .await
+    .unwrap();
+  peers.lock().unwrap().items.insert(94, item(94, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-54", 54, 94, &fixed_plan(), 2).await;
+
+  for (at, Ending(answers, words, done)) in sends.iter().enumerate() {
+    if at > 0 {
+      let step = if *answers { "question" } else { "work" };
+
+      scratch
+        .run(
+          r#"UPDATE "jobs" SET "state" = 'running', "review_step" = $1,
+               "review_check" = CASE WHEN $1 = 'question' THEN "review_check" END WHERE "id" = 54"#,
+          vec![step.into()],
+        )
+        .await;
+    }
+
+    if *done {
+      said_done(&ground, 54, &[]).await;
+    }
+
+    // Carried by nobody, so a report that says it is done is examined rather than run on.
+    agency_jobs::job_review::reported(&ground, 54, words, None, false).await;
+  }
+
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  assert_eq!(stands(&scratch, 54).await["stage"], json!(3), "the implementation was passed");
+
+  let sent = owed_send(&scratch, 54).await[1].as_str().unwrap_or_default().to_owned();
+  let kept = store::one(scratch.db(), r#"SELECT "report" FROM "jobs" WHERE "id" = 54"#, vec![])
+    .await
+    .unwrap()
+    .and_then(|row| row.try_get::<Option<String>>("", "report").ok().flatten())
+    .unwrap_or_default();
+
+  (sent, kept)
+}
+
+fn once(text: &str, part: &str) -> bool {
+  text.matches(part).count() == 1
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_answer_takes_the_interim_report_s_place_and_keeps_the_words_said() {
+  let interim = format!("{INTERIM}\n\n{HEARD}");
+  let (sent, kept) = implemented(&[Ending(false, &interim, false), Ending(true, WHOLE, true)]).await;
+
+  for text in [&sent, &kept] {
+    assert!(once(text, WHOLE) && once(text, "Mind the second case.") && !text.contains(INTERIM), "{text}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_answer_stands_beside_the_whole_report() {
+  let (sent, _) =
+    implemented(&[Ending(false, WHOLE, false), Ending(true, "Nothing is left.", true)]).await;
+
+  assert!(once(&sent, WHOLE) && once(&sent, "Nothing is left."), "{sent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_answer_does_not_displace_a_report_said_to_be_done() {
+  let answer = "Yes: the second case is covered by the test that refuses the bad command, run in bash.";
+  let (sent, _) = implemented(&[Ending(false, WHOLE, true), Ending(true, answer, true)]).await;
+
+  assert!(once(&sent, WHOLE) && once(&sent, answer), "{sent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_after_a_sending_back_keeps_the_words_said_before_it() {
+  let interim = format!("{INTERIM}\n\n{HEARD}");
+  let again = "Still waiting.\n\nWords said into this job's send while it ran:\n- And the third one.";
+  let (sent, _) = implemented(&[
+    Ending(false, &interim, false),
+    Ending(true, again, false),
+    Ending(false, WHOLE, true),
+  ])
+  .await;
+
+  assert!(once(&sent, WHOLE) && !sent.contains(INTERIM) && !sent.contains("Still waiting."), "{sent}");
+  assert!(once(&sent, "Mind the second case.") && once(&sent, "And the third one."), "{sent}");
+}
+
 // Numbered lines in the words said into the send are no plan of the investigation's.
 #[tokio::test(flavor = "multi_thread")]
 async fn numbered_words_said_into_the_send_are_no_plan() {

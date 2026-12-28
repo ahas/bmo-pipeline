@@ -1,4 +1,5 @@
-use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, with_live_checks};
+use super::account::settled_report;
+use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, told_done, with_live_checks};
 use super::heads::{held_checkouts, held_heads, tell_heads};
 use super::plan::{settled_plan, settles_plan};
 use super::questions::put_blocked;
@@ -7,7 +8,7 @@ use super::run_on::{Handover, Ran, RanOut, forked, ran_out, runs_on, uncommitted
 use super::said::{Said, heard_said};
 use super::standing::{Standing, standing};
 use super::verify::{told_with, verifier_failed, verifier_passed};
-use super::words::token_values;
+use super::words::{last_report, token_values};
 use super::{QUESTION, WAIT_BEGINS};
 use crate::control::work::{SPENT_ADDED, job, publish};
 use crate::job_branches;
@@ -45,11 +46,16 @@ pub async fn reported(
   // Where the report ends at a review node: the stage that ended, whose entry the report is written under, and the
   // review stage the row moves to.
   let mut review: Option<Standing> = None;
-  // What this send's words leave to be handed on: of the investigation, the plan settled over all of them.
+  // What this send's words leave to be handed on: of the investigation, the plan settled over all of them, else the
+  // account of the stage.
   let investigating = settles_plan(&standing);
-  let plan = match investigating {
-    true => settled_plan(&standing, words),
-    false => words.to_owned(),
+  // A report said to be done is whole, so an answer to a question about it stands beside it.
+  let beside = asked && told_done(&standing);
+  let merges = asked || (standing.stage.is_some() && standing.step.as_deref() != Some(CLOSE));
+  let plan = match (investigating, merges) {
+    (true, _) => settled_plan(&standing, words),
+    (false, true) => settled_report(&report_before(ground, id, &standing).await, words, beside),
+    (false, false) => words.to_owned(),
   };
 
   if !asked && blocked.is_some() {
@@ -64,11 +70,9 @@ pub async fn reported(
 
     standing.check = Some(JOB_REVIEW.check.name.clone());
     standing.words = Some(told_with(&plan, &standing.found));
-  } else if investigating {
-    standing.words = Some(plan);
+  } else {
+    standing.words = Some(plan.clone());
   }
-
-  let report = if asked { standing.words.clone() } else { Some(words.to_owned()) };
   // The checks owed once the change is live ride the final report to the orderer: the close's own word names none,
   // so those the work named as its stage ran on, kept on the job, are what agency's review reads of it
   // (docs/job-review.md, 「The worker's word that the work is done」).
@@ -92,7 +96,7 @@ pub async fn reported(
     vec![
       standing.check.clone().into(),
       standing.words.clone().into(),
-      report.into(),
+      plan.into(),
       spent.as_ref().map_or(0, Spent::total).into(),
       Option::<i64>::None.into(),
       id.into(),
@@ -126,7 +130,10 @@ pub async fn reported(
     if asked { "an answer" } else { "a report" },
     standing.round
   );
-  let mut labels = json!({});
+  let mut labels = match beside {
+    true => json!({ "beside": "report" }),
+    false => json!({}),
+  };
   let heads = held_heads(db, id, &standing).await;
 
   tell_heads(&mut labels, heads);
@@ -173,6 +180,23 @@ pub async fn reported(
   }
 
   None
+}
+
+// The report of the stage that the send's words follow: the words under review, else, of a job that took another
+// up, the account the record keeps of the stage.
+async fn report_before(ground: &Ground, id: i64, standing: &Standing) -> String {
+  if let Some(words) = &standing.words {
+    return words.clone();
+  }
+
+  let (Some(stage), Some(_)) = (standing.stage, standing.resumed_from) else {
+    return String::new();
+  };
+
+  last_report(ground, id, standing, stage).await.unwrap_or_else(|why| {
+    eprintln!("job {id}: the report before this one was not read: {why}");
+    String::new()
+  })
 }
 
 // What a report that is not yet owed its check comes to: `Break` where the send ends here, with the next send it
@@ -249,7 +273,7 @@ async fn run_on_or_owed(
           ground,
           id,
           standing,
-          words,
+          (plan, words),
           spent,
           next,
           &stages,

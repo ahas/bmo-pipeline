@@ -1,6 +1,9 @@
+use super::account::recorded_report;
 use super::diffs::changed_diff;
 use super::plan::{asked_on, handed_step, part_asked, stage_key};
-use super::record::{orderer_said, plan_of, service_of, step_of, unmended_sendings};
+use super::record::{
+  chain_entries, job_chain, orderer_said, plan_of, service_of, step_of, unmended_sendings,
+};
 use super::said::forget_said;
 use super::standing::{Standing, standing};
 use super::verify::verification_content;
@@ -168,7 +171,7 @@ pub(super) async fn opening(
       }
       key => {
         let from = standing.resumed_from.unwrap_or(id);
-        let report = last_report(ground, from, standing.item, stage - 1).await?;
+        let report = last_report(ground, from, standing, stage - 1).await?;
 
         if key == Some("verification") {
           verification_content(ground, id, from, standing, stage, &report).await?
@@ -244,27 +247,21 @@ pub(super) async fn opening(
   })
 }
 
-// The last report the job's review recorded under `stage`, read from the job service; empty where none is kept or the
-// deployment names no job service, an error where the record cannot be read.
-pub(crate) async fn last_report(ground: &Ground, id: i64, item: i64, stage: i64) -> Result<String, String> {
+// The account of `stage` the review kept, read from the job service along every job `id` took the work up from;
+// empty where none is kept or the deployment names no job service, an error where the record cannot be read.
+pub(crate) async fn last_report(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  stage: i64,
+) -> Result<String, String> {
   let Some(service) = service_of(ground.vars()) else {
     return Ok(String::new());
   };
-  let page = reviews_of(&service, item, id)
-    .await
-    .map_err(|why| format!("item {item}: the reports its job's review kept could not be read: {why}"))?;
+  let chain = job_chain(ground, id).await?;
+  let entries = chain_entries(&service, standing.item, &chain).await?;
 
-  Ok(
-    page["items"]
-      .as_array()
-      .and_then(|entries| {
-        entries
-          .iter()
-          .rfind(|entry| entry["kind"] == "report" && entry["stage"].as_i64() == Some(stage))
-          .and_then(|entry| entry["body"].as_str().map(str::to_owned))
-      })
-      .unwrap_or_default(),
-  )
+  Ok(recorded_report(standing, &entries, stage))
 }
 
 /// What an item says of the work around it, each under its own heading: its background, and what the supervisor

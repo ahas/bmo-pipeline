@@ -353,7 +353,7 @@ pub(super) async fn ran_out(
   ground: &Ground,
   id: i64,
   standing: &Standing,
-  words: &str,
+  (report, words): (&str, &str),
   spent: Option<Spent>,
   next: i64,
   stages: &[String],
@@ -396,7 +396,7 @@ pub(super) async fn ran_out(
     next.into(),
     sent.clone().into(),
     spent.as_ref().map_or(0, Spent::total).into(),
-    words.to_owned().into(),
+    report.to_owned().into(),
     id.into(),
     input,
     output,
@@ -501,7 +501,7 @@ pub(super) async fn forked(
   let left = standing.clone();
   let checks = Some(named_checks(said));
 
-  match job_branches::fork(ground, id, &mut standing, (stages, nodes), (words, plan), spent, checks).await {
+  match job_branches::fork(ground, id, &mut standing, (stages, nodes), (plan, plan), spent, checks).await {
     // A job stopped while its send's end was being heard forks nothing.
     Ok(false) => return None,
     Ok(true) => {}

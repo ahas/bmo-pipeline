@@ -620,21 +620,26 @@ pub fn told_key(job: i64) -> String {
   format!("job_words_told:{job}")
 }
 
-const SAID_HEADING: &str = "Words said into this job's send while it ran:";
+pub(crate) const SAID_HEADING: &str = "Words said into this job's send while it ran:";
 
 /// A report as it stands before the words said into its send.
 pub(crate) fn before_said(report: &str) -> &str {
+  split_said(report).0
+}
+
+/// A report parted into what stands before the words said into its send and those words, where it holds any.
+pub(crate) fn split_said(report: &str) -> (&str, Option<&str>) {
   let mut at = 0;
 
   for line in report.split_inclusive('\n') {
     if line.trim_end() == SAID_HEADING {
-      return &report[..at];
+      return (&report[..at], Some(report[at + line.len()..].trim_end()));
     }
 
     at += line.len();
   }
 
-  report
+  (report, None)
 }
 
 // The words said into the job that no report of it told yet, and the last line among them.

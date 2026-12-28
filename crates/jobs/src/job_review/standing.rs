@@ -37,6 +37,8 @@ pub(crate) struct Standing {
   pub(crate) question: Option<i64>,
   pub(crate) parked: bool,
   pub(crate) words: Option<String>,
+  /// What the check under way is told of, as the row keeps it.
+  pub(super) told: Option<String>,
   pub(crate) session: Option<Resumed>,
   pub(crate) step: Option<String>,
   pub(crate) waits: Option<String>,
@@ -92,7 +94,7 @@ pub fn pipeline_kept(review_nodes: Option<String>) -> Result<Arc<Pipeline>, Stri
 
 const STANDING: &str = r#"SELECT "item_id", "worker_name", "state", "review_stages", "review_stage",
   "review_nodes", "review_round", "review_check", "rejections", "review_question", "review_parked",
-  "review_words", "review_session", "review_step", "review_waits", "assignment_id", "prompt", "review_parts",
+  "review_words", "review_told", "review_session", "review_step", "review_waits", "assignment_id", "prompt", "review_parts",
   "review_part_repositories", "review_finding", "resumed_from", "review_live_checks"
   FROM "jobs" WHERE "id" = $1"#;
 
@@ -132,6 +134,7 @@ pub(crate) async fn standing(db: &DatabaseConnection, id: i64) -> Result<Standin
     question: row.try_get("", "review_question")?,
     parked: row.try_get("", "review_parked")?,
     words: text("review_words"),
+    told: text("review_told"),
     session,
     step: text("review_step"),
     waits: text("review_waits"),

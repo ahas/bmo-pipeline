@@ -111,6 +111,64 @@ async fn a_resumed_verification_is_given_the_stopped_job_s_last_implementation_r
   assert!(opening.contains("work.txt"), "the change's diff is handed over: {opening}");
 }
 
+// A verification resumed is given the account of the implementation: where an answer followed the report, the answer
+// and the words said before it, and not the interim report.
+#[tokio::test]
+async fn a_resumed_verification_is_given_the_answer_that_followed_an_interim_report() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 140, 141, 141, 3).await;
+  work_ahead(&checkout_of(&scratch, home.path(), "worker-r", false, false).await, "work/141");
+
+  let interim = "I wait for the check.\n\nWords said into this job's send while it ran:\n- Mind the second case.";
+  let answer = "The guard is mended in guard.rs and its test refuses the bad command; the whole suite passed.";
+
+  push_review(&peers, 141, 140, "report", 2, "worker-r", json!({}), interim);
+  push_review(&peers, 141, 140, "question", 2, "bmo", json!({}), "Did the check pass?");
+  push_review(&peers, 141, 140, "answer", 2, "worker-r", json!({}), answer);
+
+  let opening = agency_jobs::job_review::opened(&ground, 141).await.expect("the review opens");
+
+  assert!(opening.contains(answer) && opening.contains("Mind the second case."), "{opening}");
+  assert!(!opening.contains("I wait for the check."), "{opening}");
+}
+
+// The account is read along every job the work was taken up by, not only the one just before.
+#[tokio::test]
+async fn a_verification_resumed_twice_is_given_the_first_job_s_implementation_report() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+
+  stopped_and_resumed(&scratch, 142, 143, 142, 3).await;
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent", "resumed_from")
+         VALUES (144, 142, 0, 'harness', 144, 'worker-r', 'starting', $1, '# Mend the guard', 'worker-01', 143)"#,
+      vec![now_ms().into()],
+    )
+    .await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'stopped', "review_stages" = (SELECT "review_stages" FROM "jobs"
+           WHERE "id" = 142), "review_stage" = 3, "review_finding" = 'The guard reads the old field.'
+         WHERE "id" = 143"#,
+      vec![],
+    )
+    .await;
+  work_ahead(&checkout_of(&scratch, home.path(), "worker-r", false, false).await, "work/142");
+  push_review(&peers, 142, 142, "report", 2, "worker-r", json!({}), "The first job mended the guard.");
+
+  let opening = agency_jobs::job_review::opened(&ground, 144).await.expect("the review opens");
+
+  assert!(opening.contains("The first job mended the guard."), "{opening}");
+}
+
 // A job past its verification keeps no stage: resumed, it opens on the verification again, and the checks its stages
 // named as owed once the change is live go with it.
 #[tokio::test]

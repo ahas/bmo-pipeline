@@ -708,7 +708,7 @@ async fn a_rework_saying_the_plan_stands_hands_on_the_plan_before_it() {
   .unwrap();
 
   assert!(row.try_get::<String>("", "f").unwrap().starts_with(plan));
-  assert_eq!(row.try_get::<String>("", "r").unwrap(), "The plan stands.");
+  assert!(row.try_get::<String>("", "r").unwrap().starts_with(plan));
 }
 
 const PATH_ONLY: &str = "The plan is ready for your comments in /srv/plans/plan-for-review.md.";
