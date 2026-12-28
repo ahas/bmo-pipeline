@@ -57,7 +57,7 @@ use agency_server::control::Front;
 use agency_server::outbox::Receiver;
 use agency_server::queue::orderer::JobService;
 use agency_server::role_agents::RoleAgent;
-use answers::{carried_out, withdraw};
+use answers::{carried_out, still_kept_for, withdraw};
 use asks::{asked, asked_stage, tell, tell_stage};
 use ends::{ends_over, stages_over};
 use failures::{Failure, Step, kept_failures};
@@ -67,6 +67,7 @@ use sea_orm::DatabaseConnection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use store::all;
+use tokio::sync::Mutex;
 
 /// The label an item carries what a `wait` answer named it waits for, beside its `waiting-why` reason.
 pub const WAITING_FOR_LABEL: &str = "waiting-for";
@@ -112,6 +113,10 @@ pub const CODE_AGENTS_ASKING: &str = "agents_asking";
 /// The settings key prefix each failed item's record is kept under, by its number: the road of the take that
 /// failed it, the sentence said of it, and the moment it was kept.
 pub const FAILED_PREFIX: &str = "queue_take_failed:";
+
+// Held over a try to launch on an answer and over taking such an answer back: the try's own lease moves the item,
+// which another look would otherwise read as somebody else's change.
+static ANSWERING: Mutex<()> = Mutex::const_new(());
 
 /// The state an ask whose `start` answer waits for the machine's room or a free checkout stands in.
 pub const PENDING: &str = "pending";
@@ -260,16 +265,17 @@ async fn item_ask_tended(
   // A kept answer holds only while the item stands as it did when the answer was given and the seat still
   // waits to carry it: an item changed or put on hold, or a seat resting, switched off, or given another job, is
   // asked about again.
-  let lapsed = ask.state == PENDING
-    && (item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default())
-      || seat.is_some_and(|seat| seat.rest || !seat.enabled)
+  let changed = ask.state == PENDING
+    && item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default());
+  let unable = ask.state == PENDING
+    && (seat.is_some_and(|seat| seat.rest || !seat.enabled)
       || standing.carrying.contains(&ask.agent)
       || promised.contains(&ask.agent));
 
   // A seat whose peak hours began takes nothing, so what it asked and what was answered is taken back.
   let peaking = standing.peak.contains_key(&ask.agent);
 
-  if !moved && !gone && !lapsed && !peaking {
+  if !moved && !gone && !changed && !unable && !peaking {
     if ask.state == PENDING {
       return Tended::Kept;
     } else if ask.state == "open" {
@@ -300,6 +306,39 @@ async fn item_ask_tended(
     }
 
     return Tended::Left;
+  }
+
+  let mut _answering = None;
+
+  // An answer may be on its way to a launch: taking it back waits for that try, and goes by the ask as the try
+  // left it.
+  if ask.state == PENDING || ask.decision.is_some() {
+    _answering = Some(ANSWERING.lock().await);
+
+    let current = match by_question(db, ask.question).await {
+      Ok(Some(current)) if current.state == ask.state => current,
+      Ok(_) => return Tended::Left,
+      Err(why) => {
+        eprintln!("queue: item #{}'s ask was not read again: {}", ask.item, why.detail);
+
+        return Tended::Left;
+      }
+    };
+
+    // Where the look's reading of the item is all that speaks against a kept answer, the item read now decides,
+    // since that reading may be older than the try or caught the item under its lease.
+    let by_the_item = !unable
+      && !peaking
+      && !(gone && !moved && !changed)
+      && !standing.paused.iter().any(|paused| paused.id == ask.item);
+
+    if current.state == PENDING
+      && by_the_item
+      && let Some(seat) = seat
+      && still_kept_for(db, service, seat, &current).await
+    {
+      return Tended::Left;
+    }
   }
 
   let said = if peaking {

@@ -215,7 +215,12 @@ async fn a_kept_answer_is_carried_out_on_the_take_s_own_next_look() {
   .await
   .unwrap();
 
-  take::pass(db, &vars, &front, &standing(vec![item(46, GLOBAL_PLACE)], vec![coder]), now_ms())
+  let listed = Open {
+    changed_at: peers.changed_at(46),
+    ..item(46, GLOBAL_PLACE)
+  };
+
+  take::pass(db, &vars, &front, &standing(vec![listed], vec![coder]), now_ms())
     .await
     .expect("the take ran");
 
@@ -276,11 +281,17 @@ async fn a_kept_answer_lapses_where_the_item_or_the_seat_moves() {
   for (slot, name) in names.iter().enumerate() {
     let number = 51 + slot as i64;
 
-    peers.set(number, json!({ "id": number, "state": "open", "queueName": GLOBAL_PLACE }));
+    // Item #51 changed since its answer was kept; item #55 is no longer open to be taken at all.
+    let state = if number == 55 { "held" } else { "open" };
+    let changed = if number == 51 { 900 } else { 0 };
+
+    peers.set(
+      number,
+      json!({ "id": number, "state": state, "queueName": GLOBAL_PLACE, "changedAt": changed }),
+    );
     stand_kept(&scratch, number, name, 950 + number, 0).await;
   }
 
-  // Item #51 changed since its answer was kept; item #55 is no longer open to be taken at all.
   let mut moved = named(51, "coder-move");
   moved.changed_at = 900;
   let mut read = standing(
@@ -488,4 +499,166 @@ async fn the_short_look_carries_out_its_own_answered_ask_once_and_the_event_road
     1,
     "the wait was written once, by whichever road reached it",
   );
+}
+
+// An answer kept for item #46 on a seat whose every try the machine's room stops, while the standing a look reads
+// still shows room.
+struct Held {
+  peers: Peers,
+  vars: BTreeMap<String, String>,
+  scratch: Scratch,
+  _home: tempfile::TempDir,
+  _relations: crate::support::relations::Stub,
+  front: Arc<agency_server::control::Front>,
+  ask: Ask,
+}
+
+impl Held {
+  async fn new() -> Self {
+    let peers = Peers::default();
+    let vars = stand(&peers).await;
+    let scratch = Scratch::new().await;
+    let db = scratch.db();
+    let home = tempfile::TempDir::new().unwrap();
+    let relations = crate::support::relations::Stub::on(db, &home.path().join("data")).await;
+    let front = crate::support::grounds::front_seeded(db, home.path()).await;
+
+    seat_row(&scratch, "coder-a", true).await;
+    repository(db, "w1", "/checkouts/w1", &[("owner_account", ACCOUNT.into())]).await;
+    supports(db, "w1", 1).await;
+    scratch
+      .run(
+        r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at", "changed_at")
+           VALUES (1, 70, 'harness', 'w1', 'held', 0, 0)"#,
+        vec![],
+      )
+      .await;
+    tell_launch_held(
+      db,
+      &LaunchHeld {
+        at: 1,
+        held: vec!["available memory 2GB < 4GB".to_owned()],
+      },
+    )
+    .await
+    .unwrap();
+    peers.set(
+      46,
+      json!({ "id": 46, "title": "Mend", "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1",
+              "labels": {} }),
+    );
+
+    let ask = stand_an_ask(&scratch, 46, "coder-a", 906).await;
+    let service = JobService::of(&vars).expect("the job service");
+
+    take::answered(db, &vars, &front, &service, ask.question, START, None)
+      .await
+      .expect("the answer was read");
+
+    Self {
+      peers,
+      vars,
+      scratch,
+      _home: home,
+      _relations: relations,
+      front,
+      ask,
+    }
+  }
+
+  async fn look(&self, open: Vec<Open>) {
+    self.looked(standing(open, vec![seat("coder-a", Some(GLOBAL_PLACE))])).await;
+  }
+
+  async fn looked(&self, read: Standing) {
+    take::pass(self.scratch.db(), &self.vars, &self.front, &read, now_ms())
+      .await
+      .expect("the take ran");
+  }
+
+  // The item as a look that reads the queue now lists it.
+  fn listed(&self) -> Open {
+    Open {
+      changed_at: self.peers.changed_at(46),
+      ..item(46, GLOBAL_PLACE)
+    }
+  }
+
+  async fn kept(&self) -> Ask {
+    take::by_question(self.scratch.db(), self.ask.question)
+      .await
+      .expect("read")
+      .expect("the ask")
+  }
+
+  fn tries(&self) -> usize {
+    self.peers.bodies("POST /leases").len()
+  }
+}
+
+#[tokio::test]
+async fn a_kept_answer_outlives_the_tries_the_machine_stops() {
+  let held = Held::new().await;
+
+  for tried in 2..5 {
+    held.look(vec![held.listed()]).await;
+
+    let kept = held.kept().await;
+
+    assert_eq!(held.tries(), tried, "each look tries the launch again");
+    assert_eq!(
+      (kept.state.as_str(), kept.item_changed),
+      (take::PENDING, Some(held.peers.changed_at(46))),
+      "{kept:?}"
+    );
+  }
+
+  assert_eq!(held.peers.bodies("POST /questions").len(), 0, "the supervisor is asked once");
+}
+
+#[tokio::test]
+async fn a_change_made_while_a_try_holds_the_item_lapses_the_kept_answer() {
+  let held = Held::new().await;
+
+  held.peers.rename_in_lease();
+  held.look(vec![held.listed()]).await;
+  held.look(vec![held.listed()]).await;
+
+  assert_eq!(held.kept().await.state, "withdrawn");
+  assert_eq!(held.tries(), 2, "nothing is tried on the changed item");
+}
+
+#[tokio::test]
+async fn a_kept_answer_launches_nothing_on_an_item_changed_since_the_look_read_it() {
+  let held = Held::new().await;
+  let listed = held.listed();
+
+  held.peers.change(46, |item| item["title"] = json!("renamed"));
+  held.look(vec![listed]).await;
+
+  assert_eq!(held.tries(), 1);
+}
+
+// A look's list may be older than the last try, or read while the try held the item and so lack it.
+#[tokio::test]
+async fn a_look_s_stale_list_takes_no_kept_answer_back_but_a_paused_queue_does() {
+  let held = Held::new().await;
+  let stale = Open {
+    changed_at: 0,
+    ..held.listed()
+  };
+
+  for list in [vec![], vec![stale]] {
+    held.look(list).await;
+
+    assert_eq!(held.kept().await.state, take::PENDING);
+  }
+
+  assert_eq!(held.tries(), 1, "a stale reading launches nothing");
+
+  let mut paused = standing(vec![], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  paused.paused = vec![held.listed()];
+  held.looked(paused).await;
+
+  assert_eq!(held.kept().await.state, "withdrawn");
 }

@@ -151,11 +151,32 @@ struct Peers {
   /// Where the first two questions meet before either is answered, so two looks that ask at once both hold their
   /// question when the store is written.
   asks_meet: Option<Arc<tokio::sync::Barrier>>,
+  /// The item the standing lease holds.
+  leased: Arc<Mutex<Option<i64>>>,
+  /// Whether somebody renames the item while it is leased.
+  renamed_in_lease: Arc<Mutex<bool>>,
 }
 
 impl Peers {
   fn set(&self, number: i64, item: Value) {
     self.items.lock().unwrap().insert(number, item);
+  }
+
+  fn changed_at(&self, id: i64) -> i64 {
+    self.items.lock().unwrap()[&id]["changedAt"].as_i64().unwrap_or_default()
+  }
+
+  // Somebody else's change of the item, or the lease's own: the moment of it moves with it.
+  fn change(&self, id: i64, change: impl FnOnce(&mut Value)) {
+    if let Some(item) = self.items.lock().unwrap().get_mut(&id) {
+      change(item);
+      item["changedAt"] = json!(item["changedAt"].as_i64().unwrap_or_default() + 1);
+    }
+  }
+
+  /// Somebody renaming the item each time it is leased from now on.
+  fn rename_in_lease(&self) {
+    *self.renamed_in_lease.lock().unwrap() = true;
   }
 
   /// The service answering every queue read with 500 while `on` holds, and answering again once it does not.
@@ -397,6 +418,14 @@ async fn served(State(peers): State<Peers>, request: Request) -> Response {
       (StatusCode::CREATED, axum::Json(json!({ "id": *next }))).into_response()
     }
     (axum::http::Method::POST, "/leases") => {
+      let id = body["itemId"].as_i64().unwrap_or_default();
+
+      *peers.leased.lock().unwrap() = Some(id);
+      peers.change(id, |item| {
+        item["state"] = json!("leased");
+        item["leaseId"] = json!(77);
+      });
+
       (StatusCode::CREATED, axum::Json(json!({ "id": 77 }))).into_response()
     }
     (axum::http::Method::POST, "/instructions") => axum::Json(json!({ "id": 1 })).into_response(),
@@ -539,6 +568,20 @@ async fn served(State(peers): State<Peers>, request: Request) -> Response {
       axum::Json(json!({ "id": id })).into_response()
     }
     (axum::http::Method::DELETE, _) if path.starts_with("/leases/") => {
+      let renamed = *peers.renamed_in_lease.lock().unwrap();
+
+      if let Some(id) = peers.leased.lock().unwrap().take() {
+        peers.change(id, |item| {
+          item["state"] = json!("open");
+          item["leaseId"] = Value::Null;
+          item["labels"]["wait-reason"] = json!("lease-released");
+
+          if renamed {
+            item["title"] = json!("renamed");
+          }
+        });
+      }
+
       axum::Json(json!({})).into_response()
     }
     (axum::http::Method::GET, _) if path.ends_with("/private-room") => {

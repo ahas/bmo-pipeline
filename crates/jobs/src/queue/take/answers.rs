@@ -1,9 +1,9 @@
 use super::ask::{Ask, by_question, carried, held_on, kept_answer, let_go, settled};
 use super::ends::{Named, wait_come};
 use super::held_text::{Wait, kept, waiting_whole, waits_of};
-use super::launch::{checkout_repositories, launched, repository_of, running};
+use super::launch::{changed_by_try, checkout_repositories, launched, repository_of, running};
 use super::matching::stage_wait_set;
-use super::{ASK_REFUSED_OWED, START, WAIT, WAITING_FOR_LABEL, outcome};
+use super::{ANSWERING, ASK_REFUSED_OWED, PENDING, START, WAIT, WAITING_FOR_LABEL, outcome};
 use crate::agency;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL, for_accounts, open_of, serves};
@@ -32,6 +32,16 @@ pub(super) async fn carried_out(
   standing: &Standing,
   now: i64,
 ) -> Result<(), String> {
+  let _answering = ANSWERING.lock().await;
+  // Read again under the lock: another look may have carried this answer or taken it back since.
+  let Some(ask) = by_question(db, ask.question)
+    .await
+    .map_err(|why| why.detail)?
+    .filter(|ask| ask.state == PENDING)
+  else {
+    return Ok(());
+  };
+
   // Its seat went between this look's reading and this answer: the next look takes the ask back with it.
   let Some(seat) = agency_server::role_agents::named(db, &ask.agent).await.map_err(|why| why.detail)?
   else {
@@ -43,6 +53,11 @@ pub(super) async fn carried_out(
   // The item was taken, changed state or was put on hold since this look read the queue: nothing is launched on a
   // kept answer that no longer stands, and the next look takes the ask back, after which it is asked about again.
   if item["state"] != "open" || !still_serves(db, &seat, &item).await? {
+    return Ok(());
+  }
+
+  // Changed since this look read the queue: the answer was given for the item as it stood before.
+  if item["changedAt"].as_i64().unwrap_or_default() != ask.item_changed.unwrap_or_default() {
     return Ok(());
   }
 
@@ -62,11 +77,13 @@ pub(super) async fn carried_out(
       );
     }
     Err(stop) if stop.will_pass() => {
-      held_on(db, ask.id, &stop.said).await.map_err(|why| why.detail)?;
+      let changed = changed_by_try(service, &item).await;
+
+      held_on(db, ask.id, &stop.said, changed).await.map_err(|why| why.detail)?;
       println!("queue: item #{} is kept a while longer: {}", ask.item, stop.said);
     }
     Err(stop) => {
-      refused(db, vars, service, ask, &stop.said, now).await?;
+      refused(db, vars, service, &ask, &stop.said, now).await?;
     }
   }
 
@@ -346,6 +363,10 @@ async fn started(
     return refused(db, vars, service, ask, "the seat is switched off", now).await;
   }
 
+  // Held from before the item is read until what the try came to is kept, so no look takes the ask back over
+  // the lease this try holds.
+  let _answering = ANSWERING.lock().await;
+
   let Some(item) = service.item(ask.item).await? else {
     return refused(db, vars, service, ask, "the item is gone", now).await;
   };
@@ -370,15 +391,41 @@ async fn started(
     // The supervisor is asked once, not once for every look the machine takes (docs/agent-control.md, 「A kept
     // answer is carried out when the block has passed」).
     Err(stop) if stop.will_pass() => {
-      kept_answer(db, ask.id, &stop.said, item["changedAt"].as_i64().unwrap_or_default(), now)
-        .await
-        .map_err(|why| why.detail)?;
+      let changed = changed_by_try(service, &item).await;
+
+      kept_answer(db, ask.id, &stop.said, changed, now).await.map_err(|why| why.detail)?;
       println!("queue: item #{} is kept on the supervisor's answer: {}", ask.item, stop.said);
 
       Ok(true)
     }
     Err(stop) => refused(db, vars, service, ask, &stop.said, now).await,
   }
+}
+
+/// Whether the item, read now, still stands as the answer `ask` keeps was given for: what a look whose own reading
+/// of the queue says otherwise asks before it takes the answer back. A read that fails keeps the answer.
+pub(super) async fn still_kept_for(
+  db: &DatabaseConnection,
+  service: &JobService,
+  seat: &RoleAgent,
+  ask: &Ask,
+) -> bool {
+  let stands = async {
+    let Some(item) = service.item(ask.item).await? else { return Ok(false) };
+
+    Ok::<bool, String>(
+      item["state"] == "open"
+        && item["queueName"] == ask.place.as_str()
+        && item["changedAt"].as_i64().unwrap_or_default() == ask.item_changed.unwrap_or_default()
+        && still_serves(db, seat, &item).await?,
+    )
+  };
+
+  stands.await.unwrap_or_else(|why| {
+    eprintln!("queue: item #{} was not read before its kept answer was taken back: {why}", ask.item);
+
+    true
+  })
 }
 
 /// Whether `seat` still stands where the queue offers it `item`, both read as they are now: what an answer `start`

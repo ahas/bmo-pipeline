@@ -217,16 +217,18 @@ pub(super) async fn kept_answer(
   Ok(())
 }
 
-/// The kept answer still holds: its block has not passed, and the sentence says what stands in the way.
+/// The kept answer still holds: its block has not passed, and the sentence says what stands in the way; the moment
+/// the item last changed is the one the try left it at.
 pub(super) async fn held_on(
   db: &impl ConnectionTrait,
   ask: i64,
   said: &str,
+  item_changed: i64,
 ) -> Result<(), agency_server::Refusal> {
   run(
     db,
-    r#"UPDATE "queue_asks" SET "why" = $2 WHERE "id" = $1 AND "state" = 'pending'"#,
-    vec![ask.into(), said.into()],
+    r#"UPDATE "queue_asks" SET "why" = $2, "item_changed" = $3 WHERE "id" = $1 AND "state" = 'pending'"#,
+    vec![ask.into(), said.into(), item_changed.into()],
   )
   .await?;
 

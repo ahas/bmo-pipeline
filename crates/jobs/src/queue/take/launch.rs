@@ -1,5 +1,6 @@
 use super::matching::job_item;
 use super::{CODE_CHECKOUT, CODE_ROOM, LEASE_TTL_MS};
+use crate::job_end::WAIT_REASON_LABEL;
 use agency_server::control::Front;
 use agency_server::queue::orderer::JobService;
 use agency_server::role_agents::RoleAgent;
@@ -93,6 +94,42 @@ pub(super) async fn launched(
   }
 
   Ok(())
+}
+
+/// The moment a kept answer holds its item at after a try that did not start, `before` being the item as the try
+/// read it. The try's lease and its giving back move the item themselves, so it is read again: where nothing but
+/// what those two write differs, its new moment; else the earlier one, so the answer lapses.
+pub(super) async fn changed_by_try(service: &JobService, before: &Value) -> i64 {
+  let was = before["changedAt"].as_i64().unwrap_or_default();
+  let Some(id) = before["id"].as_i64() else { return was };
+
+  match service.item(id).await {
+    Ok(Some(after)) if beside_lease(&after) == beside_lease(before) => {
+      after["changedAt"].as_i64().unwrap_or_default()
+    }
+    Ok(_) => was,
+    Err(why) => {
+      eprintln!("queue: item #{id} was not read after its launch was tried: {why}");
+
+      was
+    }
+  }
+}
+
+// The item without what a lease and its giving back write on it.
+fn beside_lease(item: &Value) -> Value {
+  let mut rest = item.clone();
+
+  if let Some(members) = rest.as_object_mut() {
+    members.remove("changedAt");
+    members.remove("leaseId");
+  }
+
+  if let Some(labels) = rest["labels"].as_object_mut() {
+    labels.remove(WAIT_REASON_LABEL);
+  }
+
+  rest
 }
 
 /// A launch that did not start: the sentence that says what stopped it, and the code the boundary answered by
