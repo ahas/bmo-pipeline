@@ -4,8 +4,19 @@
 
 use agency_jobs::control::item_rewrites::{save_of, unsaid};
 use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use bmo_agency_client::{ConversationPiece, ItemRewriteAsk};
 use policy::job_review::JOB_REVIEW;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
+
+use crate::support::access::{front, rows, send};
+use crate::support::grounds::seeded_with;
+use crate::support::relations::Stub;
+use crate::support::scratch::Scratch;
 
 fn ask(named: &[(&str, &str)]) -> ItemRewriteAsk {
   let words = |key: &str| named.iter().find(|(at, _)| *at == key).map(|(_, said)| (*said).to_owned());
@@ -50,7 +61,63 @@ fn its_words_and_its_send_s_messages_are_one_save_and_what_it_leaves_out_stands(
 
   let bare = save_of("chat-agent", &ask(&[]), &[]);
 
-  assert_eq!(bare, serde_json::json!({ "actorName": "chat-agent" }), "only the actor is said: {bare}");
+  assert_eq!(bare, json!({ "actorName": "chat-agent" }), "only the actor is said: {bare}");
+}
+
+// An item asked in a room other than its queue's takes a rewrite of its own words and none of the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewrite_of_an_item_asked_elsewhere_saves_its_words_and_no_conversation() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let jobs = format!("http://{}", listener.local_addr().unwrap());
+  let saved: Arc<Mutex<Vec<Value>>> = Arc::default();
+  let heard = saved.clone();
+  let app = Router::new()
+    .route(
+      "/items/{id}",
+      get(|| async { Json(json!({ "id": 52, "labels": { "asked-in": "-7" } })) }),
+    )
+    .route(
+      "/items/{id}/rewrites",
+      post(move |Json(body): Json<Value>| {
+        heard.lock().unwrap().push(body);
+
+        async { Json(json!({ "title": "t", "goal": "g2", "conversation": [] })) }
+      }),
+    );
+
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+  let vars = BTreeMap::from([
+    ("BMO_JOB_URL".to_owned(), jobs),
+    ("BMO_JOB_CHAT_TOKEN".to_owned(), "chat-token".to_owned()),
+  ]);
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let _relations = Stub::on(scratch.db(), &home.path().join("data")).await;
+
+  rows(&scratch, home.path()).await;
+
+  let port = front(ground.clone()).await;
+  let rewrite = async |words: Value| {
+    let mut body = json!({ "agentName": "sup-seven", "itemId": 52, "room": -7,
+      "conversation": [{ "speakerName": "tester", "text": "words of the room" }] });
+
+    body.as_object_mut().unwrap().extend(words.as_object().unwrap().clone());
+
+    send(port, reqwest::Method::POST, "/item-rewrites", None, None, body).await
+  };
+
+  let (status, answer) = rewrite(json!({})).await;
+
+  assert_eq!((status, &answer["code"]), (400, &json!("bad-request")), "{answer}");
+  assert!(saved.lock().unwrap().is_empty(), "nothing was saved");
+
+  let (status, answer) = rewrite(json!({ "goal": "g2" })).await;
+
+  assert_eq!(status, 200, "{answer}");
+  assert!(answer["wordsRefused"].as_str().unwrap().contains("background"), "{answer}");
+  assert_eq!(*saved.lock().unwrap(), [json!({ "actorName": "sup-seven", "goal": "g2" })]);
 }
 
 #[test]

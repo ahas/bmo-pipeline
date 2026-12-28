@@ -32,12 +32,15 @@ Files an item in the job service. It is raised as the account owner's own word a
   Your run holds the messages it started on and those pushed into it since; name the ones this item answers whenever
   it holds more than one, and the item's conversation is those messages and no other. Left out where the run holds
   one, which is then the one. A run holding several, with none named, is refused rather than guessed at.
-- `queueName` (required): the queue it is filed in. In a room whose owning service answers a queue of its own, the
-  item goes to that queue and scope, whatever `queueName` names.
+- `queueName` (required): the queue it is filed in. Where a queue's owner answers for the room, or for the project
+  holding the repository, the item goes to that queue and scope, whatever `queueName` names.
 - `repository`: the repository the work is in, exactly as `bmo repository list` names it, so only that
   repository's worker takes it. Leave it out for host work. One change that reaches two or more repositories is
   one item: `repository` the one it runs in (the umbrella repository where it has no home of its own), and the
   label `repositories` naming every repository it reaches, comma-separated.
+- `project`: usually left out, since work in a repository one project holds goes to that project's queue from any
+  room. Name the project's id where several hold the repository, or for a project's work in no repository; `none`
+  says the work is no project's. A filing from no room takes no id.
 - `labels`: strings. Name the first stage's agent or model with `agent=<name>` or `model=<model>`; name a later
   stage's seat with `agent-<stage>=<name>` or `model-<stage>=<model>`, its stage key under
   `policy/job-review.toml` (`investigation`, `implementation`, `verification`). The plan's stages run as the scout,
@@ -56,10 +59,14 @@ Files an item in the job service. It is raised as the account owner's own word a
 bmo use agency/file_item --json '{"queueName": "<queue>", "title": "<title>", "goal": "<what the work is to reach>", "background": "<what stands around it>", "repository": "<repository>", "labels": {"model": "<model>"}}'
 ```
 
-Answer: `{"id", "state", "scope", "labels", "conversation", "raisedFrom", "wordsRefused"}`. `conversation` is the
+Answer: `{"id", "state", "scope", "labels", "conversation", "raisedFrom", "wordsRefused", "placed"}`. `conversation` is the
 pieces the item now holds, as they were written; `raisedFrom` is null where it holds any, and the one piece the item
 was raised from — your own filing — where it holds none; `wordsRefused` is null, or the sentence saying why the
 messages named in `answering` could not be read (file again naming the pieces yourself where the words matter).
+`placed` is null, or the sentence saying where the item went from a room that is not its queue's own: tell that room
+in one line. Such an item takes none of the room's words, `conversation` pieces of your own included, and
+`wordsRefused` says so: do not file it again; write what the work needs of them in your own words in `background`,
+here or by `rewrite_item`.
 
 ## agency/rewrite_item
 
@@ -80,6 +87,8 @@ condition is added to work already filed — that is what moves the goal, not a 
   were given. Name them whenever your run holds more than one message; only those are added to the item's
   conversation. Left out where the run holds one, which is then the one.
 - Name at least one of `goal`, `background` and `conversation`.
+- An item filed with `placed` takes no words of a conversation: a rewrite saves the rest and says so in
+  `wordsRefused`, and one naming no `goal`, `background` or `found` is refused as `bad-request`.
 
 ```
 bmo use agency/rewrite_item --json '{"itemId": <id>, "goal": "<what the work is now to reach>"}'
@@ -170,6 +179,9 @@ why.
 | `no-plan` | The item `plan-from` names gives no plan, for the reason the sentence says: file again once its investigation has finished, name the right item, or leave the label off so this one is investigated. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |
 | `foreign-repository` | The repository belongs to another account or unit, and your work may not run in it; tell the asker so. |
+| `project-ambiguous` | Several projects hold the repository: ask which where you cannot tell, and file again with its id in `project`, or `none`. |
+| `not-in-project` | The project holds only some of the repositories: add the missing one as the sentence says, or file with `project` `none`. |
+| `room-of-project` | A project room files its own project's work: leave `project` out, or file from a room outside the project. |
 | `too-many-checkouts` | Name fewer repositories in `repositories`, or split the work into items tied by a `series=<name>` label. |
 | `agent-unnamed` | Add `agent=<name>`, or `model=<model>` with `role=<role>`, from the agents the sentence lists. |
 | `no-seat-in-place` | The item's queue holds no seat of the stage's role that could take it; a seat of that role has to be placed on the queue. |

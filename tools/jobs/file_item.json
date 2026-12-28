@@ -63,7 +63,7 @@
           }
         }
       },
-      "description": "The words the item was asked in. Leave it out: agency writes the messages named in `answering`, each with who said it and when, as they were said. Name it only for words standing in no message of those."
+      "description": "The words the item was asked in. Leave it out: agency writes the messages named in `answering`, each with who said it and when, as they were said. Name it only for words standing in no message of those. An item placed in a project's queue from another room carries none, so say in `background` what the work needs of them."
     },
     "answering": {
       "type": "array",
@@ -75,7 +75,7 @@
     },
     "queueName": {
       "type": "string",
-      "description": "The queue it is filed in, unless the room's owning service answers a queue and scope of its own."
+      "description": "The queue it is filed in, unless a queue's owner answers a queue and scope of its own: the room's, or that of the project holding the repository."
     },
     "repository": {
       "type": [
@@ -83,6 +83,13 @@
         "null"
       ],
       "description": "The repository the work is in, by its internal name, so only that repository's worker takes it;\nleft out for host work, which is in no repository. One change that reaches two or more repositories is one\nitem: its repository the one it runs in, an umbrella where it has no home of its own, and its label\n`repositories` naming every repository it reaches, comma-separated."
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Usually left out: work in a repository one project holds goes to that project's queue by itself. Name the project's id to choose where several hold the repository, or `none` to say the work is no project's."
     },
     "priority": {
       "type": [

@@ -5,7 +5,8 @@
 //! carries were read off the run record agency wrote for the calling program, so what the item says of where it
 //! was asked, who asked and in what words is agency's record and none of it the model's to write. The model
 //! writes the item's goal and, where it says them, its background and what it found, and never a `brief`; the
-//! repository it names goes where a launch reads it, the item's `assigneeName`.
+//! repository it names goes where a launch reads it, the item's `assigneeName`. An item a queue's owner places
+//! from a room that is not the queue's own takes none of that room's words, and its `asked-in` label names the room.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +22,7 @@ use agency_server::peers::named::address;
 use agency_server::peers::named::service_credential;
 use agency_server::peers::named::token;
 use agency_server::places::Ground;
-use agency_server::queue::orderer::{ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE};
+use agency_server::queue::orderer::{ASKED_IN, ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE};
 use agency_server::queue::room_queue::{RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
 use agency_server::repositories::named_by;
 
@@ -30,6 +31,19 @@ use crate::given_plan::PLAN_LABEL;
 
 /// The label naming the account whose supervisor filed the item, agency's alone.
 pub const ACCOUNT: &str = "account";
+
+/// The project a filing names to say its work is no project's.
+const NO_PROJECT: &str = "none";
+
+/// Why the words named are left out of an item whose queue and scope are another room's than it was asked in,
+/// whose readers are not that room's members; none where none were named.
+pub(crate) fn withheld(named: &[ConversationPiece], messages: &[i64]) -> Option<String> {
+  (!named.is_empty() || !messages.is_empty()).then(|| {
+    "the item is in a queue other than that of the room it was asked in, so it takes none of that room's words: \
+     write what the work needs of them in `goal` or `background`"
+      .to_owned()
+  })
+}
 
 /// A name the ask gives, trimmed; none where it is left out or blank.
 fn given(name: Option<&String>) -> Option<&str> {
@@ -51,10 +65,10 @@ pub fn assignee_of(ask: &ItemFilingAsk) -> Result<Option<&str>, String> {
 /// The item the job service is asked to raise: the ask as it came with its own words — the goal, the background
 /// where it names one, and `conversation` as the caller or the send's messages gave them — its queue the `place`
 /// the room's owner answered or the ask's own, and its scope that place's or the room the ask names, left out
-/// where neither gives one; its `account` and `ordered-by` labels agency's alone, and its `assigneeName` the
-/// repository it names. A `brief` is written nowhere: an item raised from now holds three texts of its own, and
-/// the words that asked for it are the conversation, not a summary of them (`docs/api.md`, 「assignments and
-/// jobs」). `ordered-by` is the asking agent's name; the route takes it off where that agent is no supervisor.
+/// where neither gives one; its `account`, `ordered-by` and `asked-in` labels agency's alone, `asked-in` naming
+/// the ask's room where the place says the item went elsewhere, and its `assigneeName` the repository it names. A
+/// `brief` is written nowhere: an item raised from now holds three texts of its own, and the words that asked for
+/// it are the conversation, not a summary of them (`docs/api.md`, 「assignments and jobs」). `ordered-by` is the asking agent's name; the route takes it off where that agent is no supervisor.
 pub fn item_of(
   ask: &ItemFilingAsk,
   conversation: &[ConversationPiece],
@@ -64,7 +78,7 @@ pub fn item_of(
   let mut labels: BTreeMap<String, String> = ask
     .labels
     .iter()
-    .filter(|(key, _)| !matches!(key.as_str(), ACCOUNT | ORDERED_BY))
+    .filter(|(key, _)| !matches!(key.as_str(), ACCOUNT | ORDERED_BY | ASKED_IN))
     .map(|(k, v)| (k.clone(), v.clone()))
     .collect();
 
@@ -72,6 +86,12 @@ pub fn item_of(
 
   if !agent.is_empty() {
     labels.insert(ORDERED_BY.to_owned(), agent.to_owned());
+  }
+
+  if let Some(room) = ask.room
+    && place.is_some_and(|place| place.placed.is_some())
+  {
+    labels.insert(ASKED_IN.to_owned(), room.to_string());
   }
 
   let mut item = json!({
@@ -269,19 +289,17 @@ impl Route for FileItem {
 
     crate::control::room_bound::filing(call.ground(), &ask.agent_name, ask.room, &labels).await?;
 
-    // The words the item was asked in are read before it is raised, so the item stands with them or is filed
-    // without them saying why they did not come.
-    let (conversation, words_refused) =
-      asked_words(call.ground().vars(), &ask.conversation, ask.room, &ask.messages).await;
-    let raised_from = conversation.is_empty().then(|| ConversationPiece {
-      message_id: None,
-      speaker_name: ask.agent_name.clone(),
-      at: Some(agency_server::now_ms()),
-      text: ask.goal.clone(),
-    });
     let unfit = |why: String| {
       Refused::new(StatusCode::BAD_REQUEST, format!("an item's filing: {why}")).with_code("bad-request")
     };
+    let project = given(ask.project.as_ref());
+
+    if ask.room.is_none() && project.is_some_and(|project| project != NO_PROJECT) {
+      return Err(unfit(
+        "`project` chooses a queue for a room's filing, and this one names no room".to_owned(),
+      ));
+    }
+
     let goes_to = assignee_of(&ask).map_err(unfit)?;
 
     if let Some(repository) = given(ask.repository.as_ref())
@@ -326,8 +344,8 @@ impl Route for FileItem {
     }
 
     let upstream = |why: String| Refused::new(StatusCode::BAD_GATEWAY, why).with_code("upstream-failed");
-    // Which queue a filing's room belongs to is the room's owner's to answer; a filing naming no room asks
-    // no queue hook and is raised without a scope.
+    // Which queue a filing belongs to is its owner's to answer; a filing naming no room asks no queue hook and
+    // is raised without a scope.
     let place = match ask.room {
       Some(room) => {
         let asked = RoomQueueAsk {
@@ -335,6 +353,9 @@ impl Route for FileItem {
           account,
           repository: goes_to.map(str::to_owned),
           repositories: lent.clone(),
+          by_repository: true,
+          project: project.map(str::to_owned),
+          bound_room: supervisor.as_ref().and_then(|supervisor| supervisor.bound_room),
         };
 
         match call.ground().hooks.ask::<RoomQueue>(asked).await {
@@ -356,6 +377,20 @@ impl Route for FileItem {
       }
       None => None,
     };
+    let placed = place.as_ref().and_then(|place| place.placed.clone());
+    // The words the item was asked in are read before it is raised, so the item stands with them or is filed
+    // without them saying why they did not come.
+    let (conversation, words_refused) = if placed.is_some() {
+      (vec![], withheld(&ask.conversation, &ask.messages))
+    } else {
+      asked_words(call.ground().vars(), &ask.conversation, ask.room, &ask.messages).await
+    };
+    let raised_from = conversation.is_empty().then(|| ConversationPiece {
+      message_id: None,
+      speaker_name: ask.agent_name.clone(),
+      at: Some(agency_server::now_ms()),
+      text: ask.goal.clone(),
+    });
     let item = item_of(&ask, &conversation, place.as_ref()).map_err(unfit)?;
     let mut item = with_account(item, account);
 
@@ -424,6 +459,7 @@ impl Route for FileItem {
       conversation,
       raised_from,
       words_refused,
+      placed,
     };
 
     Ok(answer(StatusCode::CREATED, serde_json::to_value(filed).unwrap_or_default()))

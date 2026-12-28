@@ -122,7 +122,9 @@ async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
   write_run(place.path(), json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_MESSAGES": "41,42" }));
 
   let held = held_in(place.path());
-  let item = filing(json!([41, 42]));
+  let mut item = filing(json!([41, 42]));
+
+  item["project"] = json!("3");
 
   let nobody = call_with(&control, &Session::default(), &full_name("file_item"), item.clone()).await;
 
@@ -170,6 +172,7 @@ async fn each_entry_asks_its_route_for_the_supervisor_the_record_is_held_by() {
   // The filing and the instruction carry the room and the messages of their place's run record that they name; a
   // stop, a move and a review name neither.
   assert_eq!((&asked[0].1["room"], &asked[0].1["messages"]), (&json!(-9), &json!([41, 42])));
+  assert_eq!(asked[0].1["project"], "3");
   assert_eq!((&asked[3].1["room"], &asked[3].1["messages"]), (&json!(-9), &json!([42])));
   assert!(
     asked[2].1.get("room").is_none() && asked[2].1.get("messages").is_none(),
