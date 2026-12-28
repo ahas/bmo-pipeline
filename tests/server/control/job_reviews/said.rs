@@ -733,17 +733,18 @@ async fn implemented(sends: &[Ending<'_>]) -> (String, String) {
     agency_jobs::job_review::reported(&ground, 54, words, None, false).await;
   }
 
-  agency_jobs::job_review::self_review(ground.clone(), None).await;
-
-  assert_eq!(stands(&scratch, 54).await["stage"], json!(3), "the implementation was passed");
-
-  let sent = owed_send(&scratch, 54).await[1].as_str().unwrap_or_default().to_owned();
+  // Read before the pass: its next send has no place to go out on, and that failure ends the job over its report.
   let kept = store::one(scratch.db(), r#"SELECT "report" FROM "jobs" WHERE "id" = 54"#, vec![])
     .await
     .unwrap()
     .and_then(|row| row.try_get::<Option<String>>("", "report").ok().flatten())
     .unwrap_or_default();
 
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  assert_eq!(stands(&scratch, 54).await["stage"], json!(3), "the implementation was passed");
+
+  let sent = owed_send(&scratch, 54).await[1].as_str().unwrap_or_default().to_owned();
   (sent, kept)
 }
 
