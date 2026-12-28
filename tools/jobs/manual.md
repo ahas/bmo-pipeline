@@ -3,6 +3,7 @@
 Each call acts for the supervisor this session is held by; no argument names another agent. A filing and a further
 instruction carry the room and the messages named in `answering`, read off the run record agency wrote for the
 place, with the words pushed into that run since it started, so the item says where and in what words it was asked.
+A call that answers none of them says so with `answersNone`.
 
 ## agency/file_item
 
@@ -31,7 +32,11 @@ Files an item in the job service. It is raised as the account owner's own word a
 - `answering`: the numbers of the messages this item answers, as they stand at the head of each line you were given.
   Your run holds the messages it started on and those pushed into it since; name the ones this item answers whenever
   it holds more than one, and the item's conversation is those messages and no other. Left out where the run holds
-  one, which is then the one. A run holding several, with none named, is refused rather than guessed at.
+  one, which is then the one. A run holding several, with none named and no `answersNone`, is refused rather than
+  guessed at.
+- `answersNone`: true where the item answers none of the messages your run holds, such as a request handed over from
+  a live talk or a fault you found yourself. No message is added, however many the run holds; name no `answering`
+  with it.
 - `queueName` (required): the queue it is filed in. Where a queue's owner answers for the room, or for the project
   holding the repository, the item goes to that queue and scope, whatever `queueName` names.
 - `repository`: the repository the work is in, exactly as `bmo repository list` names it, so only that
@@ -71,8 +76,9 @@ here or by `rewrite_item`.
 ## agency/rewrite_item
 
 Puts a further instruction on an item filed already: one save rewrites the item's own words, adds the words this
-instruction was said in to its conversation. Use it when a
-condition is added to work already filed — that is what moves the goal, not a note.
+instruction was said in to its conversation and takes out the entries named. Use it when a condition is added to
+work already filed — that is what moves the goal, not a note — or when a message of another matter stands in the
+item's conversation.
 
 - `itemId` (required): the item.
 - `goal`: what the work is now to reach. Left out, the goal stands; it is never cleared. Rewrite it so it reads as
@@ -86,12 +92,20 @@ condition is added to work already filed — that is what moves the goal, not a 
 - `answering`: the numbers of the messages this instruction was said in, as they stand at the head of each line you
   were given. Name them whenever your run holds more than one message; only those are added to the item's
   conversation. Left out where the run holds one, which is then the one.
-- Name at least one of `goal`, `background` and `conversation`.
+- `answersNone`: true where this instruction was said in none of the messages your run holds; no message is added.
+  Name no `answering` with it.
+- `removing`: the entries to take out of the conversation, each `{"messageId", "at"}`. Name `at`, the entry's epoch
+  milliseconds, only where entries of different times carry the number. A call naming these and no other change
+  adds no message unless `answering` names one.
+- A message you did not name in `answering` is added only where it was said in the item's own room or one linked to
+  it; otherwise the rest is saved and `wordsRefused` says why.
+- Name at least one of `goal`, `background`, `found`, `conversation` and `removing`.
 - An item filed with `placed` takes no words of a conversation: a rewrite saves the rest and says so in
-  `wordsRefused`, and one naming no `goal`, `background` or `found` is refused as `bad-request`.
+  `wordsRefused`, and one naming no `goal`, `background`, `found` or `removing` is refused as `bad-request`.
 
 ```
 bmo use agency/rewrite_item --json '{"itemId": <id>, "goal": "<what the work is now to reach>"}'
+bmo use agency/rewrite_item --json '{"itemId": <id>, "removing": [{"messageId": <number>}]}'
 ```
 
 Answer: `{"item", "title", "goal", "background", "conversation", "runningWork", "wordsRefused", "owes"}`.
@@ -174,7 +188,7 @@ why.
 | Refusal | What to do |
 |---|---|
 | `this session is held by no supervisor` | Call from a supervisor's session; nothing was filed, stopped or reviewed. |
-| `Your run holds the messages ...` | Name the messages this call answers, each one of those the sentence lists, in `answering`, and call again. |
+| `Your run holds the messages ...` | Name the messages this call answers, each one of those the sentence lists, in `answering`, or set `answersNone` where it answers none, and call again. |
 | `bad-request` | Fix the argument the sentence names and call again. |
 | `no-plan` | The item `plan-from` names gives no plan, for the reason the sentence says: file again once its investigation has finished, name the right item, or leave the label off so this one is investigated. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |

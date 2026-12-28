@@ -109,7 +109,7 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
     Some("file_item") => match read::<FileItem>(arguments) {
       Ok(item) => {
         let (room, held) = answered_send(session);
-        let messages = match chosen_messages(held, &item.answering) {
+        let messages = match chosen_messages(held, &item.answering, item.answers_none) {
           Ok(messages) => messages,
           Err(refused) => return refused,
         };
@@ -139,7 +139,15 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
     Some("rewrite_item") => match read::<ItemRewrite>(arguments) {
       Ok(rewrite) => {
         let (room, held) = answered_send(session);
-        let messages = match chosen_messages(held, &rewrite.answering) {
+        // A call that only takes entries out was asked for in words that are no part of the item.
+        let only_removing = !rewrite.removing.is_empty()
+          && rewrite.answering.is_empty()
+          && rewrite.goal.is_none()
+          && rewrite.background.is_none()
+          && rewrite.found.is_none()
+          && rewrite.conversation.is_empty();
+        let answers_none = rewrite.answers_none || only_removing;
+        let messages = match chosen_messages(held, &rewrite.answering, answers_none) {
           Ok(messages) => messages,
           Err(refused) => return refused,
         };
@@ -147,11 +155,13 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
           agent_name: agent,
           room,
           messages,
+          named: !rewrite.answering.is_empty(),
           item_id: rewrite.item_id,
           goal: rewrite.goal,
           background: rewrite.background,
           found: rewrite.found,
           conversation: rewrite.conversation,
+          removing: rewrite.removing,
         };
 
         relayed(&client, "item-rewrites", &ask).await
@@ -249,17 +259,27 @@ fn pushed_messages(session: &Session) -> Vec<i64> {
   if noted.run == run { noted.messages } else { vec![] }
 }
 
-// The messages a filing or an instruction answers: those the call names, each one of the run's own, or the run's
-// one message where it names none. A run holding several, with none named, is refused rather than guessed at, as
-// agency's own server refuses it (agency's `crates/server/src/mcp.rs`), in the same words.
-fn chosen_messages(held: Vec<i64>, answering: &[i64]) -> Result<Vec<i64>, Answer> {
+// The messages a filing or an instruction answers: none where the call says it answers none, else those it names,
+// each one of the run's own, or the run's one message where it names none. A run holding several, with none named,
+// is refused rather than guessed at, as agency's own server refuses it (agency's `crates/server/src/mcp.rs`), in
+// the same words.
+fn chosen_messages(held: Vec<i64>, answering: &[i64], answers_none: bool) -> Result<Vec<i64>, Answer> {
+  if answers_none {
+    return match answering {
+      [] => Ok(vec![]),
+      _ => Err(Answer::failure(
+        "`answersNone` says the call answers no message, so name none in `answering`, or leave `answersNone` out.",
+      )),
+    };
+  }
+
   let numbers = || held.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
 
   if answering.is_empty() {
     return match held.len() {
       0 | 1 => Ok(held),
       _ => Err(Answer::failure(format!(
-        "Your run holds the messages {}. Name the ones this call answers in `answering`.",
+        "Your run holds the messages {}. Name the ones this call answers in `answering`, or set `answersNone` where it answers none.",
         numbers()
       ))),
     };

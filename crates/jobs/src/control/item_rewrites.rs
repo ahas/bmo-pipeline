@@ -1,11 +1,14 @@
 //! A further instruction put on an item filed already (docs/api.md, 「assignments and jobs」): its own words
 //! rewritten and the words of the send the instruction arrived in added to its conversation, asked of the job service
-//! once. The words a rewrite takes out of the item become one row of its history there, answered
+//! once. The texts a rewrite replaces become one row of the item's history there, answered
 //! where no job is launched from, and the save stops nothing that runs: what it leaves to the orderer's judgement
-//! is answered with it. An item asked in a room that is not its queue's own takes no words of a send.
+//! is answered with it. An item asked in a room that is not its queue's own takes no words of a send, and a message
+//! the call did not name is taken only from the item's own room or one linked to it.
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
+use std::collections::BTreeMap;
+
 use bmo_agency_client::{ConversationPiece, ItemRewriteAsk, ItemRewritten};
 use policy::fill_marks;
 use policy::job_review::JOB_REVIEW;
@@ -13,14 +16,15 @@ use serde_json::{Value, json};
 
 use crate::control::item_filings::{asked_words, withheld};
 use agency_server::control::{Call, Refused, Route, answer};
-use agency_server::queue::orderer::{ASKED_IN, JobService};
+use agency_server::outbox::Receiver;
+use agency_server::queue::orderer::{ASKED_IN, JobService, own_room_of};
 
 /// Why a rewrite naming none of an item's own words is refused: it would save the item exactly as it stands.
 pub fn unsaid(item: i64) -> Refused {
   Refused::new(
     StatusCode::BAD_REQUEST,
     format!(
-      "item #{item}'s instruction: name the goal, the background or what was found that it rewrites; naming nothing saves the item as it stands."
+      "item #{item}'s instruction: name the goal, the background or what was found that it rewrites, or the entries `removing` takes out; naming nothing saves the item as it stands."
     ),
   )
   .with_code("bad-request")
@@ -35,6 +39,28 @@ fn words_alone(item: i64) -> Refused {
     ),
   )
   .with_code("bad-request")
+}
+
+/// Why the run's message the call did not name is left out: it was said in `room`, which is neither the item's own
+/// room nor linked to it, or which could not be shown to be. None where it was said in one of the two.
+async fn said_elsewhere(vars: &BTreeMap<String, String>, item: &Value, room: i64) -> Option<String> {
+  let why = match own_room_of(item) {
+    None => "the item names no room of its own".to_owned(),
+    Some(own) if own == room => return None,
+    Some(own) => match Receiver::of(vars) {
+      None => "no receiver is named to read whether its room is linked to the item's".to_owned(),
+      Some(receiver) => match receiver.program_room(room).await {
+        Ok(Some(linked)) if linked == own => return None,
+        Ok(_) => "it was said in a room that is neither the item's nor linked to it".to_owned(),
+        Err(why) => format!("whether its room is linked to the item's could not be read: {why}"),
+      },
+    },
+  };
+
+  Some(format!(
+    "the message was not added to the item: {why}. Where it is what asked for this instruction, call again with \
+     the `goal`, `background` or `found` it changes and its number in `answering`."
+  ))
 }
 
 fn upstream(why: String) -> Refused {
@@ -90,6 +116,10 @@ pub fn save_of(actor: &str, ask: &ItemRewriteAsk, pieces: &[ConversationPiece]) 
     body["conversation"] = json!(pieces);
   }
 
+  if !ask.removing.is_empty() {
+    body["removing"] = json!(ask.removing);
+  }
+
   body
 }
 
@@ -105,8 +135,10 @@ impl Route for RewriteItem {
       Refused::new(StatusCode::BAD_REQUEST, format!("an item's further instruction: {why}"))
         .with_code("bad-request")
     })?;
-    if ask.goal.is_none() && ask.background.is_none() && ask.found.is_none() && ask.conversation.is_empty()
-    {
+    let no_words_of_its_own =
+      ask.goal.is_none() && ask.background.is_none() && ask.found.is_none() && ask.removing.is_empty();
+
+    if no_words_of_its_own && ask.conversation.is_empty() {
       return Err(unsaid(ask.item_id));
     }
 
@@ -125,8 +157,7 @@ impl Route for RewriteItem {
       |why: String| upstream(format!("item #{}'s instruction was not saved: {why}", ask.item_id));
     // An item the service holds none of is left to the save to refuse.
     let held = service.item(ask.item_id).await.map_err(unsaved)?;
-    let asked_elsewhere = held.is_some_and(|item| !item["labels"][ASKED_IN].is_null());
-    let no_words_of_its_own = ask.goal.is_none() && ask.background.is_none() && ask.found.is_none();
+    let asked_elsewhere = held.as_ref().is_some_and(|item| !item["labels"][ASKED_IN].is_null());
 
     if asked_elsewhere && no_words_of_its_own {
       return Err(words_alone(ask.item_id));
@@ -134,8 +165,15 @@ impl Route for RewriteItem {
 
     // The words of this instruction's send are read before the save is asked, so the item takes them with the
     // rewrite rather than a later reader guessing which send asked for it.
+    let unnamed = ask.conversation.is_empty() && !ask.messages.is_empty() && !ask.named;
+    let stray = match (held.as_ref(), ask.room) {
+      (Some(item), Some(room)) if unnamed && !asked_elsewhere => said_elsewhere(vars, item, room).await,
+      _ => None,
+    };
     let (pieces, words_refused) = if asked_elsewhere {
       (vec![], withheld(&ask.conversation, &ask.messages))
+    } else if stray.is_some() {
+      (vec![], stray)
     } else {
       asked_words(vars, &ask.conversation, ask.room, &ask.messages).await
     };

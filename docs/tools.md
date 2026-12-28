@@ -14,7 +14,8 @@
   the room and the numbers of the messages their run holds off that place's run record, the variables agency wrote
   there, and off the note agency writes beside it of the words pushed into the run since it started (`pushed.json`),
   and carry in the ask those the call names in `answering` — its one message where the run holds one and it names
-  none, and a run holding several with none named is refused, as agency's own server refuses it. So what the item
+  none, none where it says `answersNone` or only takes entries out, and a run holding several with none named is
+  refused, as agency's own server refuses it. So what the item
   says of where and in what words it was asked is agency's record and none of it the model's to write (agency's
   `docs/api.md`, 「assignments and jobs」).
 - **It reaches agency's server** as every tool of agency's does, at home, and asks `POST /item-filings`, `POST

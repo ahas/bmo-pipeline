@@ -245,12 +245,61 @@ async fn a_run_holding_several_messages_is_refused_until_the_call_names_them() {
     assert!(refused.contains("\"isError\":true"), "{refused}");
     assert!(refused.contains("Your run holds the messages 41, 42."), "{refused}");
     assert!(refused.contains("Name the ones this call answers in `answering`"), "{refused}");
+    assert!(refused.contains("`answersNone`"), "{refused}");
   }
 
   let asked = asked.lock().unwrap();
 
   assert_eq!(asked.len(), 1, "a refused call never reaches agency: {asked:?}");
   assert_eq!(asked[0].1["messages"], json!([41]), "the run's one message is the one it answers");
+}
+
+// "a call that says it answers none, or only takes entries out, carries no message however many the run holds"
+#[tokio::test]
+async fn a_call_answering_no_message_carries_none() {
+  let asked = Asked::default();
+  let control = agency(asked.clone()).await;
+  let several = tempfile::tempdir().unwrap();
+
+  write_run(several.path(), json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_MESSAGES": "41,42" }));
+
+  let held = held_in(several.path());
+  let mut item = filing(Value::Null);
+  let mut none = instruction(Value::Null);
+  let removing = json!({ "itemId": 7, "removing": [{ "messageId": 41 }] });
+
+  item["answersNone"] = json!(true);
+  none["answersNone"] = json!(true);
+
+  for (entry, arguments) in [("file_item", item), ("rewrite_item", none), ("rewrite_item", removing)] {
+    let answer = call_with(&control, &held, &full_name(entry), arguments).await;
+
+    assert!(!answer.is_error, "{}", answer.plain());
+  }
+
+  let mut both = instruction(json!([41]));
+
+  both["answersNone"] = json!(true);
+
+  let refused = text(&call_with(&control, &held, &full_name("rewrite_item"), both).await);
+
+  assert!(
+    refused.contains("\"isError\":true") && refused.contains("name none in `answering`"),
+    "{refused}"
+  );
+
+  call_with(&control, &held, &full_name("rewrite_item"), instruction(json!([42]))).await;
+
+  let asked = asked.lock().unwrap();
+
+  assert_eq!(asked.len(), 4, "a refused call never reaches agency: {asked:?}");
+
+  for (_, body) in &asked[..3] {
+    assert!(body.get("messages").is_none() && body.get("named").is_none(), "{body}");
+  }
+
+  assert_eq!(asked[2].1["removing"], json!([{ "messageId": 41 }]));
+  assert_eq!((&asked[3].1["messages"], &asked[3].1["named"]), (&json!([42]), &json!(true)));
 }
 
 // A number the run does not hold is refused, and the place's note of another run's pushed words counts as none of

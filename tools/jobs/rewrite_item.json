@@ -72,7 +72,37 @@
         "type": "integer",
         "format": "int64"
       },
-      "description": "The numbers of the messages this instruction was said in, as they stand at the head of each line you were given. Name them whenever your run holds more than one message; only those are added to the item's conversation. Left out where the run holds one, which is then the one."
+      "description": "The numbers of the messages this instruction was said in, as they stand at the head of each line you were given. Name them whenever your run holds more than one message; only those are added to the item's conversation. Left out where the run holds one, which is then the one, unless `answersNone` is true or the call only takes entries out."
+    },
+    "answersNone": {
+      "type": "boolean",
+      "description": "True where this instruction was said in none of the messages your run holds: no message is added, however many the run holds. Name no `answering` with it."
+    },
+    "removing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "messageId"
+        ],
+        "properties": {
+          "messageId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the message the entry was copied from."
+          },
+          "at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Epoch milliseconds, the entry's `at`; named where entries of different times carry the number."
+          }
+        }
+      },
+      "description": "The entries to take out of the item's conversation, such as a message of another matter. A call naming these and no other change adds no message unless `answering` names one."
     }
   }
 }
