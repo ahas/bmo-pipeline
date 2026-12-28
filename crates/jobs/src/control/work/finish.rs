@@ -95,13 +95,14 @@ pub(super) async fn finish<S: Sessions + 'static>(
   // it reports ran on, the next stage's send is handed back here for the caller that stands the places to carry it
   // (docs/job-review.md, 「A stage that is not examined runs on」).
   if state == "ended" && outcome.is_none() {
-    return crate::job_review::reported(
+    // Boxed: inline, the report's handling makes a carried send overflow the stack of its thread.
+    return Box::pin(crate::job_review::reported(
       ground,
       id,
       report.as_deref().unwrap_or_default(),
       spent,
       sessions.is_some(),
-    )
+    ))
     .await;
   }
 
