@@ -1,4 +1,4 @@
-use super::account::settled_report;
+use super::account::{recorded_report, settled_report};
 use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, told_done, with_live_checks};
 use super::heads::{held_checkouts, held_heads, tell_heads};
 use super::plan::{settled_plan, settles_plan};
@@ -8,7 +8,7 @@ use super::run_on::{Handover, Ran, RanOut, forked, ran_out, runs_on, uncommitted
 use super::said::{Said, heard_said};
 use super::standing::{Standing, standing};
 use super::verify::{told_with, verifier_failed, verifier_passed};
-use super::words::{last_report, token_values};
+use super::words::{recorded_entries, reference, token_values};
 use super::{QUESTION, WAIT_BEGINS};
 use crate::control::work::{SPENT_ADDED, job, publish};
 use crate::job_branches;
@@ -50,11 +50,19 @@ pub async fn reported(
   // account of the stage.
   let investigating = settles_plan(&standing);
   // A report said to be done is whole, so an answer to a question about it stands beside it.
-  let beside = asked && told_done(&standing);
+  let done_before = told_done(&standing).filter(|_| asked);
+  let beside = done_before.is_some();
+  // An answer that names no check owed once the change is live leaves the ones named before it standing.
+  let said = match (said, done_before) {
+    (Said::Stands { live_checks }, Some(named)) if live_checks.is_empty() => {
+      Said::Stands { live_checks: named }
+    }
+    (said, _) => said,
+  };
   let merges = asked || (standing.stage.is_some() && standing.step.as_deref() != Some(CLOSE));
   let plan = match (investigating, merges) {
     (true, _) => settled_plan(&standing, words),
-    (false, true) => settled_report(&report_before(ground, id, &standing).await, words, beside),
+    (false, true) => account(ground, id, &standing, words, asked, beside).await,
     (false, false) => words.to_owned(),
   };
 
@@ -182,21 +190,31 @@ pub async fn reported(
   None
 }
 
-// The report of the stage that the send's words follow: the words under review, else, of a job that took another
-// up, the account the record keeps of the stage.
-async fn report_before(ground: &Ground, id: i64, standing: &Standing) -> String {
-  if let Some(words) = &standing.words {
-    return words.clone();
+// The account of the stage once the send's words followed the words under review, or, where a job that took
+// another up has none under review, what the record keeps of the stage.
+async fn account(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  words: &str,
+  asked: bool,
+  beside: bool,
+) -> String {
+  if let Some(before) = &standing.words {
+    return settled_report(before, words, beside);
   }
 
   let (Some(stage), Some(_)) = (standing.stage, standing.resumed_from) else {
-    return String::new();
+    return words.to_owned();
   };
-
-  last_report(ground, id, standing, stage).await.unwrap_or_else(|why| {
+  let mut entries = recorded_entries(ground, id, standing.item).await.unwrap_or_else(|why| {
     eprintln!("job {id}: the report before this one was not read: {why}");
-    String::new()
-  })
+    Vec::new()
+  });
+  let kind = if asked { "answer" } else { "report" };
+
+  entries.push(json!({ "kind": kind, "stage": stage, "ref": reference(id), "body": words, "labels": {} }));
+  recorded_report(standing, &entries, stage)
 }
 
 // What a report that is not yet owed its check comes to: `Break` where the send ends here, with the next send it

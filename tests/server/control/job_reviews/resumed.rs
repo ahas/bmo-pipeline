@@ -171,6 +171,55 @@ async fn a_verification_resumed_twice_is_given_the_first_job_s_implementation_re
   assert!(opening.contains("The first job mended the guard."), "{opening}");
 }
 
+// A resumed job's own report follows what its earlier jobs left as one account: after an interim report it takes
+// its place, and after the verifier's rejection it starts a new one, whatever its length.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_job_s_report_is_joined_to_an_earlier_one_only_where_no_verdict_stands_between() {
+  let earlier =
+    "The guard is mended in guard.rs, its test refuses the bad command and the whole suite passed here.";
+  let interim = "Waiting.\n\nWords said into this job's send while it ran:\n- Mind the second case.";
+
+  for (first, rejected, item) in [(interim, false, 145i64), (earlier, true, 148)] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+    let _port = front(ground.clone()).await;
+    let (stopped, resumed) = (item + 1000, item + 1001);
+    let report = if rejected { "Added the test." } else { earlier };
+
+    stopped_and_resumed(&scratch, stopped, resumed, item, 2).await;
+    push_review(&peers, item, stopped, "report", 2, "worker-r", json!({}), first);
+
+    if rejected {
+      push_review(&peers, item, resumed, "rejection", 2, "agency", json!({}), VERIFIER_REJECTION);
+    }
+
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "state" = 'running', "review_stages" = $1, "review_stage" = 2 WHERE "id" = $2"#,
+        vec![serde_json::to_string(&fixed_plan()).unwrap().into(), resumed.into()],
+      )
+      .await;
+    agency_jobs::job_review::reported(&ground, resumed, report, None, false).await;
+
+    let kept =
+      store::one(scratch.db(), r#"SELECT "report" FROM "jobs" WHERE "id" = $1"#, vec![resumed.into()])
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<String>("", "report")
+        .unwrap();
+
+    assert!(kept.contains(report), "{kept}");
+
+    if rejected {
+      assert!(!kept.contains(earlier), "{kept}");
+    } else {
+      assert!(!kept.contains("Waiting.") && kept.contains("Mind the second case."), "{kept}");
+    }
+  }
+}
+
 // A job past its verification keeps no stage: resumed, it opens on the verification again, and the checks its stages
 // named as owed once the change is live go with it.
 #[tokio::test]

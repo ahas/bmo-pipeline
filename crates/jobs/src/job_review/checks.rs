@@ -104,13 +104,13 @@ pub(crate) fn kept_checks(kept: &BTreeMap<i64, Vec<String>>) -> Vec<String> {
   all
 }
 
-// Whether the words the row's check is told with came with the word that the work is done.
-pub(super) fn told_done(standing: &Standing) -> bool {
-  standing
-    .told
-    .as_deref()
-    .and_then(|told| serde_json::from_str::<Told>(told).ok())
-    .is_some_and(|told| matches!(told.said, Said::Stands { .. }))
+// The checks owed once the change is live that came with the words the row's check is told with, where those
+// words came with the word that the work is done.
+pub(super) fn told_done(standing: &Standing) -> Option<Vec<String>> {
+  match serde_json::from_str::<Told>(standing.told.as_deref()?).ok()?.said {
+    Said::Stands { live_checks } => Some(live_checks),
+    _ => None,
+  }
 }
 
 // The checks owed once the change is live that the send's word named.

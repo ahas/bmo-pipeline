@@ -780,6 +780,36 @@ async fn a_long_answer_does_not_displace_a_report_said_to_be_done() {
   assert!(once(&sent, WHOLE) && once(&sent, answer), "{sent}");
 }
 
+// The checks a done report named stay owed where the answer about it names none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_naming_no_check_keeps_the_ones_named_before_it() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(95, item(95, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-55", 55, 95, &fixed_plan(), 2).await;
+  said_done(&ground, 55, &["Read the live log."]).await;
+  agency_jobs::job_review::reported(&ground, 55, WHOLE, None, false).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'question' WHERE "id" = 55"#,
+      vec![],
+    )
+    .await;
+  said_done(&ground, 55, &[]).await;
+  agency_jobs::job_review::reported(&ground, 55, "Nothing is left.", None, false).await;
+
+  let told = store::one(scratch.db(), r#"SELECT "review_told" FROM "jobs" WHERE "id" = 55"#, vec![])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get::<String>("", "review_told")
+    .unwrap();
+
+  assert!(told.contains("Read the live log."), "{told}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_report_after_a_sending_back_keeps_the_words_said_before_it() {
   let interim = format!("{INTERIM}\n\n{HEARD}");

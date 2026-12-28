@@ -247,21 +247,25 @@ pub(super) async fn opening(
   })
 }
 
-// The account of `stage` the review kept, read from the job service along every job `id` took the work up from;
-// empty where none is kept or the deployment names no job service, an error where the record cannot be read.
+// The entries the review kept on `item` along every job `id` took the work up from, oldest first; none where the
+// deployment names no job service, an error where the record cannot be read.
+pub(super) async fn recorded_entries(ground: &Ground, id: i64, item: i64) -> Result<Vec<Value>, String> {
+  let Some(service) = service_of(ground.vars()) else {
+    return Ok(Vec::new());
+  };
+  let chain = job_chain(ground, id).await?;
+
+  chain_entries(&service, item, &chain).await
+}
+
+// The account of `stage` the review kept; empty where none is kept.
 pub(crate) async fn last_report(
   ground: &Ground,
   id: i64,
   standing: &Standing,
   stage: i64,
 ) -> Result<String, String> {
-  let Some(service) = service_of(ground.vars()) else {
-    return Ok(String::new());
-  };
-  let chain = job_chain(ground, id).await?;
-  let entries = chain_entries(&service, standing.item, &chain).await?;
-
-  Ok(recorded_report(standing, &entries, stage))
+  Ok(recorded_report(standing, &recorded_entries(ground, id, standing.item).await?, stage))
 }
 
 /// What an item says of the work around it, each under its own heading: its background, and what the supervisor

@@ -102,7 +102,7 @@ fn account_stages(standing: &Standing, stage: i64) -> (i64, Option<i64>) {
 pub(super) fn recorded_report(standing: &Standing, entries: &[Value], stage: i64) -> String {
   let (work, review) = account_stages(standing, stage);
   let mut account = String::new();
-  let mut reported_by: Option<&str> = None;
+  let mut last_by: Option<&str> = None;
   let mut sent_back = false;
 
   for entry in entries {
@@ -114,16 +114,14 @@ pub(super) fn recorded_report(standing: &Standing, entries: &[Value], stage: i64
 
     let body = entry["body"].as_str().unwrap_or_default();
     let labels = &entry["labels"];
+    let by = entry["ref"].as_str();
 
     match entry["kind"].as_str().unwrap_or_default() {
       "report" => {
-        let by = entry["ref"].as_str();
-
-        account = match sent_back || (reported_by.is_some() && reported_by != by) {
+        account = match sent_back || (last_by.is_some() && last_by != by) {
           true => settled_report(&account, body, false),
           false => settled_report("", body, false),
         };
-        reported_by = by;
         sent_back = false;
       }
       "answer" => {
@@ -134,8 +132,10 @@ pub(super) fn recorded_report(standing: &Standing, entries: &[Value], stage: i64
       "correction" => sent_back = labels["corrects"] == "sentences",
       "rejection" => sent_back = labels.get("check").is_some(),
       "ruling" if labels.get("blocked").is_some() => sent_back = true,
-      _ => {}
+      _ => continue,
     }
+
+    last_by = by;
   }
 
   account
