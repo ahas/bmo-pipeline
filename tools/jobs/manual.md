@@ -180,7 +180,7 @@ why.
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |
 | `foreign-repository` | The repository belongs to another account or unit, and your work may not run in it; tell the asker so. |
 | `project-ambiguous` | Several projects hold the repository: ask which where you cannot tell, and file again with its id in `project`, or `none`. |
-| `not-in-project` | The project holds only some of the repositories: add the missing one as the sentence says, or file with `project` `none`. |
+| `not-in-project` | A repository the work names is not in the project: add it as the sentence says, or, from a room outside the project where the work is no project's, file with `project` `none`. |
 | `room-of-project` | A project room files its own project's work: leave `project` out, or file from a room outside the project. |
 | `too-many-checkouts` | Name fewer repositories in `repositories`, or split the work into items tied by a `series=<name>` label. |
 | `agent-unnamed` | Add `agent=<name>`, or `model=<model>` with `role=<role>`, from the agents the sentence lists. |
