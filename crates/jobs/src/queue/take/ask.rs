@@ -12,8 +12,8 @@ pub struct Ask {
   pub agent: String,
   pub place: String,
   pub question: i64,
-  /// `open` while the supervisor holds it, `pending` while a `start` answer waits for the machine's room or a free
-  /// checkout; then `launched`, `waiting`, `refused` or `withdrawn`.
+  /// `open` while the supervisor holds it, `pending` while its `start` answer is kept; then `launched`, `waiting`,
+  /// `refused` or `withdrawn`.
   pub state: String,
   pub decision: Option<String>,
   pub why: Option<String>,

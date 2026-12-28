@@ -6,7 +6,9 @@ use super::matching::stage_wait_set;
 use super::{ANSWERING, ASK_REFUSED_OWED, CODE_ROOM, PENDING, START, WAIT, WAITING_FOR_LABEL, outcome};
 use crate::agency;
 use crate::queue::stage_waits::{self, StageWait};
-use crate::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL, for_accounts, open_of, serves};
+use crate::watches::queue_idle::{
+  Open, Standing, WAITING_WHY_LABEL, for_accounts, notices_off, open_of, serves,
+};
 use agency_server::control::Front;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
@@ -449,6 +451,7 @@ pub(super) async fn still_kept_for(
 
     Ok::<bool, String>(
       item["state"] == "open"
+        && !notices_off(&item)
         && item["queueName"] == ask.place.as_str()
         && item["changedAt"].as_i64().unwrap_or_default() == ask.item_changed.unwrap_or_default()
         && still_serves(db, seat, &item).await?,

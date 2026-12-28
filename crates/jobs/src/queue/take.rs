@@ -26,7 +26,8 @@
 //! A machine with no room for a launch holds new items alone: while the room is held no seat asks about an item,
 //! and a stage of a running job is still asked about. An answer `start` already given for the machine's room or a
 //! checkout still at work is kept, its lease and its checkout let go, and carried out by itself once the block has
-//! passed — the supervisor is not asked twice. A seat keeping such an answer still asks about stages, and the
+//! passed — the supervisor is not asked twice. A new `start` that comes while an answer stands kept is kept with it,
+//! and the kept answers go out in the queue's order. A seat keeping such an answer still asks about stages, and the
 //! answer gives way to a stage the seat takes. Any other answer that cannot be carried out is refused, said once,
 //! and asked about again later.
 //!
@@ -118,7 +119,8 @@ pub const FAILED_PREFIX: &str = "queue_take_failed:";
 // which another look would otherwise read as somebody else's change.
 static ANSWERING: Mutex<()> = Mutex::const_new(());
 
-/// The state an ask whose `start` answer waits for the machine's room or a free checkout stands in.
+/// The state an ask whose `start` answer is kept stands in: it waits for the machine's room, a free checkout or its
+/// turn behind the answers kept before it.
 pub const PENDING: &str = "pending";
 /// What the take says of a deployment that names no supervisors' token, the caller its ask needs. The whole look
 /// is refused by it, so this stands on the owner's notice above the items, and names what to set (docs/agent-control.md,
