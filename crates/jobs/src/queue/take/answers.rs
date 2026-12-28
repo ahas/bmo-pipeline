@@ -1,9 +1,9 @@
-use super::ask::{Ask, by_question, carried, held_on, kept_answer, let_go, settled};
+use super::ask::{Ask, by_question, carried, held_on, kept_answer, let_go, settled, standing_asks};
 use super::ends::{Named, wait_come};
 use super::held_text::{Wait, kept, waiting_whole, waits_of};
 use super::launch::{changed_by_try, checkout_repositories, launched, repository_of, running};
 use super::matching::stage_wait_set;
-use super::{ANSWERING, ASK_REFUSED_OWED, PENDING, START, WAIT, WAITING_FOR_LABEL, outcome};
+use super::{ANSWERING, ASK_REFUSED_OWED, CODE_ROOM, PENDING, START, WAIT, WAITING_FOR_LABEL, outcome};
 use crate::agency;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL, for_accounts, open_of, serves};
@@ -19,6 +19,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// What a try of a kept answer tells the look about the answers after it.
+pub(super) enum Carried {
+  /// The machine had no room for this one, so none after it is tried.
+  NoRoom,
+  Done,
+}
+
 /// The kept answers carried out by themselves: where the machine has room again and a checkout of the item's
 /// repository stands free, the launch the supervisor agreed to is taken up on the seat it named, with no question
 /// put again. A block still standing leaves it kept; a refusal no block explains is refused as an answer that
@@ -31,7 +38,7 @@ pub(super) async fn carried_out(
   ask: &Ask,
   standing: &Standing,
   now: i64,
-) -> Result<(), String> {
+) -> Result<Carried, String> {
   let _answering = ANSWERING.lock().await;
   // Read again under the lock: another look may have carried this answer or taken it back since.
   let Some(ask) = by_question(db, ask.question)
@@ -39,33 +46,33 @@ pub(super) async fn carried_out(
     .map_err(|why| why.detail)?
     .filter(|ask| ask.state == PENDING)
   else {
-    return Ok(());
+    return Ok(Carried::Done);
   };
 
   // Its seat went between this look's reading and this answer: the next look takes the ask back with it.
   let Some(seat) = agency_server::role_agents::named(db, &ask.agent).await.map_err(|why| why.detail)?
   else {
-    return Ok(());
+    return Ok(Carried::Done);
   };
 
-  let Some(item) = service.item(ask.item).await? else { return Ok(()) };
+  let Some(item) = service.item(ask.item).await? else { return Ok(Carried::Done) };
 
   // The item was taken, changed state or was put on hold since this look read the queue: nothing is launched on a
   // kept answer that no longer stands, and the next look takes the ask back, after which it is asked about again.
   if item["state"] != "open" || !still_serves(db, &seat, &item).await? {
-    return Ok(());
+    return Ok(Carried::Done);
   }
 
   // Changed since this look read the queue: the answer was given for the item as it stood before.
   if item["changedAt"].as_i64().unwrap_or_default() != ask.item_changed.unwrap_or_default() {
-    return Ok(());
+    return Ok(Carried::Done);
   }
 
   // The block still stands: the answer is kept as it is, and which block it is says itself on the item's line.
   let assignee = item["assigneeName"].as_str().filter(|name| !name.is_empty());
 
   if !standing.machine_held.is_empty() || !standing.free_for(assignee) {
-    return Ok(());
+    return Ok(Carried::Done);
   }
 
   match launched(service, front, &seat, &item).await {
@@ -81,13 +88,17 @@ pub(super) async fn carried_out(
 
       held_on(db, ask.id, &stop.said, changed).await.map_err(|why| why.detail)?;
       println!("queue: item #{} is kept a while longer: {}", ask.item, stop.said);
+
+      if stop.code.as_deref() == Some(CODE_ROOM) {
+        return Ok(Carried::NoRoom);
+      }
     }
     Err(stop) => {
       refused(db, vars, service, &ask, &stop.said, now).await?;
     }
   }
 
-  Ok(())
+  Ok(Carried::Done)
 }
 
 pub(super) fn waiting_said(item: &Open) -> String {
@@ -386,6 +397,20 @@ async fn started(
 
   if !still_serves(db, seat, &item).await? {
     return refused(db, vars, service, ask, UNSERVED, now).await;
+  }
+
+  // A new answer goes ahead of none kept before it: it is kept with them, and the take's next look carries them
+  // out in the queue's order.
+  let kept = standing_asks(db).await.map_err(|why| why.detail)?;
+
+  if kept.iter().any(|other| other.state == PENDING && other.id != ask.id) {
+    let said = format!("Job#{} goes out in the queue's order with the answers kept before it", ask.item);
+    let changed = item["changedAt"].as_i64().unwrap_or_default();
+
+    kept_answer(db, ask.id, &said, changed, now).await.map_err(|why| why.detail)?;
+    println!("queue: item #{} is kept on the supervisor's answer: {said}", ask.item);
+
+    return Ok(true);
   }
 
   match launched(service, front, seat, &item).await {

@@ -57,7 +57,7 @@ use agency_server::control::Front;
 use agency_server::outbox::Receiver;
 use agency_server::queue::orderer::JobService;
 use agency_server::role_agents::RoleAgent;
-use answers::{carried_out, still_kept_for, withdraw};
+use answers::{Carried, carried_out, still_kept_for, withdraw};
 use asks::{asked, asked_stage, tell, tell_stage};
 use ends::{ends_over, stages_over};
 use failures::{Failure, Step, kept_failures};
@@ -475,9 +475,9 @@ async fn seat_asks(
 }
 
 /// The whole of one look at the take: every ask whose item or seat moved is taken back, every open one still
-/// standing is kept told, every `start` answer kept for the machine's room or a free checkout is carried out once
-/// its block has passed and its seat has no stage ask open, every wait whose named thing has come is taken off its
-/// item, and every seat that may ask is given a waiting stage or the top item of its place.
+/// standing is kept told, every `start` answer kept for the machine's room or a free checkout is carried out, in the
+/// queue's order, once its block has passed and its seat has no stage ask open, every wait whose named thing has
+/// come is taken off its item, and every seat that may ask is given a waiting stage or the top item of its place.
 pub async fn pass(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -515,11 +515,19 @@ pub async fn pass(
   }
 
   let began = waits;
-  let asks = standing_asks(db).await.map_err(|why| why.detail)?;
+  let mut asks = standing_asks(db).await.map_err(|why| why.detail)?;
   // Read after the asks, so a stage answered just before this look shows as a promise.
   let promised = crate::control::work::promised_seats(front.ground()).await?;
   let mut held = holding(db, now).await.map_err(|why| why.detail)?;
   let items: BTreeMap<i64, &Open> = standing.open.iter().map(|item| (item.id, item)).collect();
+
+  // Kept answers go out in the queue's order; an ask whose item this look does not list comes last.
+  asks.sort_by_key(|ask| {
+    let listed = items.get(&ask.item);
+
+    (listed.is_none(), listed.map(|item| item.ordered()))
+  });
+
   let seats: BTreeMap<&str, &RoleAgent> =
     standing.agents.iter().map(|agent| (agent.name.as_str(), agent)).collect();
   let asking: BTreeSet<&str> = asks.iter().map(|ask| ask.agent.as_str()).collect();
@@ -563,9 +571,15 @@ pub async fn pass(
   // A seat whose stage ask stood open as the look began launches nothing on its kept answer: a `start` for the
   // stage may have been read above.
   for ask in kept.iter().filter(|ask| !opened.contains(ask.agent.as_str())) {
-    if let Err(why) = carried_out(db, vars, front, &service, ask, standing, now).await {
-      eprintln!("queue: the answer kept for item #{} did not go out: {why}", ask.item);
-      failed.insert(ask.item, Failure::of(Step::Kept, format!("its kept answer would not go out: {why}")));
+    match carried_out(db, vars, front, &service, ask, standing, now).await {
+      // Room freed before the next try would go to a less urgent item.
+      Ok(Carried::NoRoom) => break,
+      Ok(Carried::Done) => {}
+      Err(why) => {
+        eprintln!("queue: the answer kept for item #{} did not go out: {why}", ask.item);
+        failed
+          .insert(ask.item, Failure::of(Step::Kept, format!("its kept answer would not go out: {why}")));
+      }
     }
   }
 

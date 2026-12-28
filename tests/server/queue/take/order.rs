@@ -355,3 +355,112 @@ fn one_open_ask_holds_its_item_and_a_refused_answer_holds_it_with_its_sentence()
   assert_eq!(take::held_by(&read, &waiting, Some(&ask_of(30, "coder-a", "launched"))), None);
   assert_eq!(take::held_by(&read, &waiting, None), None, "an item nothing holds is asked about");
 }
+
+// Two seats of the global place and an item for each, #47 the more urgent, with an answer kept for #46.
+struct Pair {
+  peers: Peers,
+  vars: BTreeMap<String, String>,
+  scratch: Scratch,
+  _home: tempfile::TempDir,
+  _relations: crate::support::relations::Stub,
+  front: Arc<agency_server::control::Front>,
+}
+
+impl Pair {
+  async fn new() -> Self {
+    let peers = Peers::default();
+    let vars = stand(&peers).await;
+    let scratch = Scratch::new().await;
+    let db = scratch.db();
+    let home = tempfile::TempDir::new().unwrap();
+    let relations = crate::support::relations::Stub::on(db, &home.path().join("data")).await;
+    let front = crate::support::grounds::front_seeded(db, home.path()).await;
+
+    seat_row(&scratch, "coder-a", true).await;
+    seat_row(&scratch, "coder-b", true).await;
+    repository(db, "w1", "/checkouts/w1", &[("owner_account", ACCOUNT.into())]).await;
+    supports(db, "w1", 1).await;
+    scratch
+      .run(
+        r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at", "changed_at")
+           VALUES (1, 70, 'harness', 'w1', 'held', 0, 0)"#,
+        vec![],
+      )
+      .await;
+
+    for (number, priority) in [(46, 0), (47, -1)] {
+      peers.set(
+        number,
+        json!({ "id": number, "title": "Mend", "state": "open", "queueName": GLOBAL_PLACE,
+                "assigneeName": "w1", "priority": priority, "labels": {} }),
+      );
+    }
+
+    stand_kept(&scratch, 46, "coder-a", 906, 0).await;
+
+    Self {
+      peers,
+      vars,
+      scratch,
+      _home: home,
+      _relations: relations,
+      front,
+    }
+  }
+
+  async fn look(&self) {
+    let listed = [(46, 0), (47, -1)].map(|(number, priority)| Open {
+      priority,
+      changed_at: self.peers.changed_at(number),
+      ..item(number, GLOBAL_PLACE)
+    });
+    let seats = ["coder-a", "coder-b"].map(|name| seat(name, Some(GLOBAL_PLACE)));
+    let read = standing(listed.to_vec(), seats.to_vec());
+
+    take::pass(self.scratch.db(), &self.vars, &self.front, &read, now_ms())
+      .await
+      .expect("the take ran");
+  }
+
+  fn tried(&self) -> Vec<Value> {
+    self.peers.bodies("POST /leases").iter().map(|body| body["itemId"].clone()).collect()
+  }
+}
+
+#[tokio::test]
+async fn a_new_start_waits_for_the_kept_answers_and_they_go_out_most_urgent_first() {
+  let pair = Pair::new().await;
+  let db = pair.scratch.db();
+  let service = JobService::of(&pair.vars).expect("the job service");
+  let ask = stand_an_ask(&pair.scratch, 47, "coder-b", 907).await;
+
+  take::answered(db, &pair.vars, &pair.front, &service, ask.question, START, None)
+    .await
+    .expect("the answer was read");
+
+  assert_eq!(ask_state(db, 47).await, take::PENDING);
+  assert_eq!(pair.tried(), Vec::<Value>::new(), "the new answer takes no lease ahead of the kept one");
+
+  pair.look().await;
+
+  assert_eq!(pair.tried(), [json!(47), json!(46)]);
+}
+
+#[tokio::test]
+async fn a_look_tries_no_kept_answer_after_one_the_machine_has_no_room_for() {
+  let pair = Pair::new().await;
+
+  stand_kept(&pair.scratch, 47, "coder-b", 907, 0).await;
+  tell_launch_held(
+    pair.scratch.db(),
+    &LaunchHeld {
+      at: 1,
+      held: vec!["available memory 2GB < 4GB".to_owned()],
+    },
+  )
+  .await
+  .unwrap();
+  pair.look().await;
+
+  assert_eq!(pair.tried(), [json!(47)]);
+}
