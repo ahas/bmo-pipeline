@@ -89,7 +89,12 @@ fn account_stages(standing: &Standing, stage: i64) -> (i64, Option<i64>) {
   };
   let work = if reviews(stage) { stage - 1 } else { stage };
 
-  (work, pipeline_graph::node_at(&pipeline, work + 1, count).filter(|_| reviews(work + 1)).map(|_| work + 1))
+  (
+    work,
+    pipeline_graph::node_at(&pipeline, work + 1, count)
+      .filter(|_| reviews(work + 1))
+      .map(|_| work + 1),
+  )
 }
 
 /// The account of `stage` as the item's review record leaves it, `entries` oldest first and along every job the

@@ -123,8 +123,10 @@ async fn a_resumed_verification_is_given_the_answer_that_followed_an_interim_rep
   stopped_and_resumed(&scratch, 140, 141, 141, 3).await;
   work_ahead(&checkout_of(&scratch, home.path(), "worker-r", false, false).await, "work/141");
 
-  let interim = "I wait for the check.\n\nWords said into this job's send while it ran:\n- Mind the second case.";
-  let answer = "The guard is mended in guard.rs and its test refuses the bad command; the whole suite passed.";
+  let interim =
+    "I wait for the check.\n\nWords said into this job's send while it ran:\n- Mind the second case.";
+  let answer =
+    "The guard is mended in guard.rs and its test refuses the bad command; the whole suite passed.";
 
   push_review(&peers, 141, 140, "report", 2, "worker-r", json!({}), interim);
   push_review(&peers, 141, 140, "question", 2, "bmo", json!({}), "Did the check pass?");

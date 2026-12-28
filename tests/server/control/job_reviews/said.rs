@@ -692,7 +692,8 @@ async fn an_answer_mending_one_step_is_handed_on_with_the_plan() {
 
 const HEARD: &str = "Words said into this job's send while it ran:\n- Mind the second case.";
 const INTERIM: &str = "The check is still running; I wait for it.";
-const WHOLE: &str = "The guard is mended in guard.rs and its test refuses the bad command; the whole suite passed.";
+const WHOLE: &str =
+  "The guard is mended in guard.rs and its test refuses the bad command; the whole suite passed.";
 
 // What one send of the implementation ends with: whether it answers a question, its words, and whether it said
 // with `bmo job done` that the work is done.
@@ -756,14 +757,16 @@ async fn a_long_answer_takes_the_interim_report_s_place_and_keeps_the_words_said
   let (sent, kept) = implemented(&[Ending(false, &interim, false), Ending(true, WHOLE, true)]).await;
 
   for text in [&sent, &kept] {
-    assert!(once(text, WHOLE) && once(text, "Mind the second case.") && !text.contains(INTERIM), "{text}");
+    assert!(
+      once(text, WHOLE) && once(text, "Mind the second case.") && !text.contains(INTERIM),
+      "{text}"
+    );
   }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_short_answer_stands_beside_the_whole_report() {
-  let (sent, _) =
-    implemented(&[Ending(false, WHOLE, false), Ending(true, "Nothing is left.", true)]).await;
+  let (sent, _) = implemented(&[Ending(false, WHOLE, false), Ending(true, "Nothing is left.", true)]).await;
 
   assert!(once(&sent, WHOLE) && once(&sent, "Nothing is left."), "{sent}");
 }
@@ -780,14 +783,14 @@ async fn a_long_answer_does_not_displace_a_report_said_to_be_done() {
 async fn a_report_after_a_sending_back_keeps_the_words_said_before_it() {
   let interim = format!("{INTERIM}\n\n{HEARD}");
   let again = "Still waiting.\n\nWords said into this job's send while it ran:\n- And the third one.";
-  let (sent, _) = implemented(&[
-    Ending(false, &interim, false),
-    Ending(true, again, false),
-    Ending(false, WHOLE, true),
-  ])
-  .await;
+  let (sent, _) =
+    implemented(&[Ending(false, &interim, false), Ending(true, again, false), Ending(false, WHOLE, true)])
+      .await;
 
-  assert!(once(&sent, WHOLE) && !sent.contains(INTERIM) && !sent.contains("Still waiting."), "{sent}");
+  assert!(
+    once(&sent, WHOLE) && !sent.contains(INTERIM) && !sent.contains("Still waiting."),
+    "{sent}"
+  );
   assert!(once(&sent, "Mind the second case.") && once(&sent, "And the third one."), "{sent}");
 }
 
