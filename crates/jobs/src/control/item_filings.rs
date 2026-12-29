@@ -6,7 +6,8 @@
 //! was asked, who asked and in what words is agency's record and none of it the model's to write. The model
 //! writes the item's goal and, where it says them, its background and what it found, and never a `brief`; the
 //! repository it names goes where a launch reads it, the item's `assigneeName`. An item a queue's owner places
-//! from a room that is not the queue's own takes none of that room's words, and its `asked-in` label names the room.
+//! from a room that is not the queue's own takes none of that room's words, and its `asked-in` label names the room;
+//! its `told-in` label names it too where who asked cannot see the queue's room.
 //! One request is filed once: an item's `asked-messages` and `asked-session` labels say what asked for it and who
 //! filed it, and a filing that an unfinished item of the same supervisor answers already is refused.
 
@@ -26,7 +27,7 @@ use agency_server::peers::named::service_credential;
 use agency_server::peers::named::token;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::{
-  ASKED_IN, JobService, ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE,
+  ASKED_IN, JobService, ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE, TOLD_IN,
 };
 use agency_server::queue::room_queue::{RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
 use agency_server::repositories::named_by;
@@ -87,8 +88,9 @@ pub fn assignee_of(ask: &ItemFilingAsk) -> Result<Option<&str>, String> {
 /// The item the job service is asked to raise: the ask as it came with its own words — the goal, the background
 /// where it names one, and `conversation` as the caller or the send's messages gave them — its queue the `place`
 /// the room's owner answered or the ask's own, and its scope that place's or the room the ask names, left out
-/// where neither gives one; its `account`, `ordered-by` and `asked-in` labels agency's alone, `asked-in` naming
-/// the ask's room where the place says the item went elsewhere, and its `assigneeName` the repository it names. A
+/// where neither gives one; its `account`, `ordered-by`, `asked-in` and `told-in` labels agency's alone, `asked-in`
+/// naming the ask's room where the place says the item went elsewhere, `told-in` naming it where the place says who
+/// asked cannot see the queue's room, and its `assigneeName` the repository it names. A
 /// `brief` is written nowhere: an item raised from now holds three texts of its own, and the words that asked for
 /// it are the conversation, not a summary of them (`docs/api.md`, 「assignments and jobs」). `ordered-by` is the asking agent's name; the route takes it off where that agent is no supervisor.
 pub fn item_of(
@@ -101,7 +103,7 @@ pub fn item_of(
     .labels
     .iter()
     .filter(|(key, _)| {
-      !matches!(key.as_str(), ACCOUNT | ORDERED_BY | ASKED_IN | ASKED_MESSAGES | ASKED_SESSION)
+      !matches!(key.as_str(), ACCOUNT | ORDERED_BY | ASKED_IN | TOLD_IN | ASKED_MESSAGES | ASKED_SESSION)
     })
     .map(|(k, v)| (k.clone(), v.clone()))
     .collect();
@@ -116,6 +118,12 @@ pub fn item_of(
     && place.is_some_and(|place| place.placed.is_some())
   {
     labels.insert(ASKED_IN.to_owned(), room.to_string());
+  }
+
+  if let Some(room) = ask.room
+    && place.is_some_and(|place| place.told_where_asked)
+  {
+    labels.insert(TOLD_IN.to_owned(), room.to_string());
   }
 
   if let Some(room) = ask.room {
@@ -475,6 +483,7 @@ impl Route for FileItem {
           by_repository: true,
           project: project.map(str::to_owned),
           bound_room: supervisor.as_ref().and_then(|supervisor| supervisor.bound_room),
+          messages: ask.messages.clone(),
         };
 
         match call.ground().hooks.ask::<RoomQueue>(asked).await {

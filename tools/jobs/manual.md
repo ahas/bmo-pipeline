@@ -73,9 +73,10 @@ pieces the item now holds, as they were written; `raisedFrom` is null where it h
 was raised from — your own filing — where it holds none; `wordsRefused` is null, or the sentence saying why the
 messages named in `answering` could not be read (file again naming the pieces yourself where the words matter).
 `placed` is null, or the sentence saying where the item went from a room that is not its queue's own: tell that room
-in one line. Such an item takes none of the room's words, `conversation` pieces of your own included, and
-`wordsRefused` says so: do not file it again; write what the work needs of them in your own words in `background`,
-here or by `rewrite_item`.
+in one line. The item's later news and questions are handled only in the room their notices come to, never repeated in
+another. Such an item takes none of the room's words, `conversation` pieces of your own included, and `wordsRefused`
+says so: do not file it again; write what the work needs of them in your own words in `background`, here or by
+`rewrite_item`.
 
 ## agency/rewrite_item
 

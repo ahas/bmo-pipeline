@@ -88,6 +88,7 @@ fn the_room_is_the_call_s_and_the_labels_agency_s() {
       queue_name: "project-3".to_owned(),
       scope: "project:3".to_owned(),
       placed: None,
+      told_where_asked: false,
     }),
   )
   .unwrap();
@@ -170,6 +171,7 @@ async fn a_filing_of_a_room_is_raised_in_that_room_s_scope_with_the_words_it_was
       queue_name: "project-3".to_owned(),
       scope: "project:3".to_owned(),
       placed: None,
+      told_where_asked: false,
     })
   });
 
@@ -652,6 +654,7 @@ async fn an_item_goes_where_the_room_s_owner_answers_and_nowhere_it_did_not() {
         queue_name: "project-3".to_owned(),
         scope: "project:3".to_owned(),
         placed: None,
+        told_where_asked: false,
       })
     }
   });
@@ -669,6 +672,7 @@ async fn an_item_goes_where_the_room_s_owner_answers_and_nowhere_it_did_not() {
       by_repository: true,
       project: None,
       bound_room: None,
+      messages: vec![],
     }]
   );
 
@@ -710,8 +714,9 @@ async fn an_item_goes_where_the_room_s_owner_answers_and_nowhere_it_did_not() {
   assert_eq!(places, [(json!("todo"), json!("-7")), (json!("project-3"), json!("project:3"))]);
 }
 
-// An item its queue's owner places from a room that is not the queue's own names that room in `asked-in`, whatever
-// label the call wrote, and takes none of the room's words, which are not read either.
+// An item its queue's owner places from a room that is not the queue's own names that room in `asked-in`, and in
+// `told-in` where the owner says who asked cannot see its own, whatever labels the call wrote; it takes none of the
+// room's words, which are not read either.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_takes_none_of_its_words() {
   let scratch = Scratch::new().await;
@@ -739,6 +744,7 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
         queue_name: "project-3".to_owned(),
         scope: "project:3".to_owned(),
         placed: Some("It went to the queue of Harbor.".to_owned()),
+        told_where_asked: false,
       })
     }
   });
@@ -752,12 +758,13 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
     json!({ "agentName": "sup-seven", "room": -7, "messages": [21], "title": "t", "goal": "g",
             "queueName": "todo", "repository": "repo-seven", "project": "3",
             "conversation": [{ "speakerName": "tester", "text": "words of the room" }],
-            "labels": { "asked-in": "-99" } }),
+            "labels": { "asked-in": "-99", "told-in": "-99" } }),
   )
   .await;
 
   assert_eq!(status, 201, "{filed}");
   assert_eq!(asked.lock().unwrap()[0].project.as_deref(), Some("3"));
+  assert_eq!(asked.lock().unwrap()[0].messages, [21]);
   assert_eq!(filed["placed"], "It went to the queue of Harbor.", "{filed}");
   assert_eq!(filed["conversation"], json!([]), "{filed}");
   assert!(filed["wordsRefused"].as_str().unwrap().contains("background"), "{filed}");
@@ -776,9 +783,32 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
 
   assert_eq!((status, &refused["code"]), (400, &json!("bad-request")), "{refused}");
 
+  // Who asked cannot see the queue's room.
+  ground.hooks.register::<RoomQueue, _, _>(|_| async {
+    RoomQueueAnswer::Place(RoomPlace {
+      queue_name: "project-3".to_owned(),
+      scope: "project:3".to_owned(),
+      placed: Some("It went to the queue of Harbor.".to_owned()),
+      told_where_asked: true,
+    })
+  });
+
+  let (status, filed) = send(
+    port,
+    reqwest::Method::POST,
+    "/item-filings",
+    None,
+    None,
+    json!({ "agentName": "sup-seven", "room": -7, "messages": [21], "title": "t", "goal": "g",
+            "queueName": "todo", "repository": "repo-seven" }),
+  )
+  .await;
+
+  assert_eq!(status, 201, "{filed}");
+
   let raised = raised.lock().unwrap();
 
-  assert_eq!(raised.len(), 1, "{raised:?}");
+  assert_eq!(raised.len(), 2, "{raised:?}");
   assert_eq!(
     (
       &raised[0].item["queueName"],
@@ -787,14 +817,20 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
     ),
     (&json!("project-3"), &json!("project:3"), &json!("-7"))
   );
+  assert!(raised[0].item["labels"].get("told-in").is_none(), "{raised:?}");
+  assert_eq!(
+    (&raised[1].item["labels"]["asked-in"], &raised[1].item["labels"]["told-in"]),
+    (&json!("-7"), &json!("-7"))
+  );
   assert!(raised[0].item.get("conversation").is_none(), "{raised:?}");
 }
 
 #[test]
-fn a_caller_s_own_asked_in_label_is_let_go() {
-  let item = item_of(&ask(&[("asked-in", "-99")]), &[], None).unwrap();
+fn a_caller_s_own_room_labels_are_let_go() {
+  let item = item_of(&ask(&[("asked-in", "-99"), ("told-in", "-99")]), &[], None).unwrap();
 
   assert!(item["labels"].get("asked-in").is_none(), "{item}");
+  assert!(item["labels"].get("told-in").is_none(), "{item}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -848,6 +884,7 @@ fn a_room_s_owner_is_asked_and_answers_in_the_contract_s_words() {
     by_repository: true,
     project: None,
     bound_room: None,
+    messages: vec![21],
   };
   let read = |answer: Value| serde_json::from_value::<RoomQueueAnswer>(answer).ok();
 
@@ -855,7 +892,7 @@ fn a_room_s_owner_is_asked_and_answers_in_the_contract_s_words() {
     serde_json::to_value(ask).unwrap(),
     json!({
       "room": -7, "account": null, "repository": null, "repositories": [],
-      "byRepository": true, "project": null, "boundRoom": null,
+      "byRepository": true, "project": null, "boundRoom": null, "messages": [21],
     })
   );
   assert_eq!(
@@ -864,6 +901,7 @@ fn a_room_s_owner_is_asked_and_answers_in_the_contract_s_words() {
       queue_name: "project-3".to_owned(),
       scope: "project:3".to_owned(),
       placed: None,
+      told_where_asked: false,
     }))
   );
   assert_eq!(
@@ -872,8 +910,16 @@ fn a_room_s_owner_is_asked_and_answers_in_the_contract_s_words() {
       queue_name: "project-3".to_owned(),
       scope: "project:3".to_owned(),
       placed: Some("It went to Harbor.".to_owned()),
+      told_where_asked: false,
     }))
   );
+  assert!(matches!(
+    read(json!({ "queueName": "project-3", "scope": "project:3", "toldWhereAsked": true })),
+    Some(RoomQueueAnswer::Place(RoomPlace {
+      told_where_asked: true,
+      ..
+    }))
+  ));
   assert_eq!(
     read(json!({ "code": "not-in-project", "error": "no", "next": null })),
     Some(RoomQueueAnswer::Declined(Declined {
