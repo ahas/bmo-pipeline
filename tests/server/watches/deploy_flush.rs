@@ -17,6 +17,7 @@ use agency_server::queue::settings;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
 
+use crate::server::watches::goal_waits::{goal, under};
 use crate::support::git::{at, git, web_checkout};
 use crate::support::peers::{item, stand};
 use crate::support::rows::supervisor;
@@ -120,7 +121,7 @@ async fn every_repository_with_a_waiting_commit_is_put_live_once_the_flush_minut
       done["state"] = json!("done");
       done
     });
-    // Related work still open in web holds no repository back.
+    // Work still open in web holds back no commit under no goal.
     held.items.insert(85, item(85, "open", json!({ "assigneeName": "web" })));
   }
 
@@ -297,6 +298,8 @@ fn ended(id: i64, state: &str, repository: &str, commit: &str) -> Value {
 
 #[tokio::test]
 async fn an_ended_item_whose_commit_went_live_is_taken_back_and_no_deployment_is_started() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
@@ -318,7 +321,7 @@ async fn an_ended_item_whose_commit_went_live_is_taken_back_and_no_deployment_is
     held.items.insert(73, ended(73, "merged", "web", &second));
   }
 
-  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
 
   for id in [71, 72, 73] {
     let stood = peers.lock().unwrap().items[&id]["closeRecord"].clone();
@@ -331,6 +334,8 @@ async fn an_ended_item_whose_commit_went_live_is_taken_back_and_no_deployment_is
 
 #[tokio::test]
 async fn an_ended_item_is_read_again_only_once_a_deployment_moved() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
@@ -341,11 +346,11 @@ async fn an_ended_item_is_read_again_only_once_a_deployment_moved() {
   let state = Follow::default();
 
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
-  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
 
   // The deployment stands where it did: an ended item whose commit is live is not asked about.
   peers.lock().unwrap().items.insert(75, ended(75, "done", "web", &first));
-  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
 
   let stood = peers.lock().unwrap().items[&75]["closeRecord"].clone();
 
@@ -353,7 +358,7 @@ async fn an_ended_item_is_read_again_only_once_a_deployment_moved() {
 
   // The deployment moved: the next pass takes the record back.
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
-  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
 
   let stood = peers.lock().unwrap().items[&75]["closeRecord"].clone();
 
@@ -364,6 +369,8 @@ async fn an_ended_item_is_read_again_only_once_a_deployment_moved() {
 // the deployment unhandled, so the next pass reads the ended item again and does what the failed pass could not.
 #[tokio::test]
 async fn an_ended_item_whose_take_back_failed_is_taken_back_by_the_next_pass() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
   let (peers, vars) = stand().await;
   let place = tempfile::tempdir().unwrap();
   let root = tempfile::tempdir().unwrap();
@@ -379,7 +386,7 @@ async fn an_ended_item_whose_take_back_failed_is_taken_back_by_the_next_pass() {
   // The deployment moved, but the peer answers the take-back with a refusal: the record stays, and the moved
   // commit is not kept as handled.
   peers.lock().unwrap().failing.insert("/items/76/closes".to_owned());
-  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
 
   let stood = peers.lock().unwrap().items[&76]["closeRecord"].clone();
 
@@ -391,7 +398,7 @@ async fn an_ended_item_whose_take_back_failed_is_taken_back_by_the_next_pass() {
 
   // The same deployment, the same state: the next pass reads the ended item again and takes its record back.
   peers.lock().unwrap().failing.remove("/items/76/closes");
-  follow(&vars, &checkouts, home, &deployments, &state).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
 
   let stood = peers.lock().unwrap().items[&76]["closeRecord"].clone();
 
@@ -690,7 +697,7 @@ async fn the_next_repository_of_a_change_is_asked_as_the_one_before_it_went_live
   // with no flush minute elapsed.
   std::fs::write(first_root.path().join("deployed.json"), json!({ "commit": first_head }).to_string())
     .unwrap();
-  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
 
   assert_eq!(
     deployments.started(),
@@ -710,7 +717,7 @@ async fn the_next_repository_of_a_change_is_asked_as_the_one_before_it_went_live
   );
 
   // Nothing is left lived: the same read asks for nothing again.
-  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
   assert!(deployments.started().is_empty(), "an item whose record is empty carries no change on");
 }
 
@@ -788,7 +795,7 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
   assert_eq!(told.len(), 1, "{told:#?}");
   assert!(order(&told[0]).contains("Job#91"), "{}", order(&told[0]));
   assert!(order(&told[0]).contains("bmo-deploy-7"), "{}", order(&told[0]));
-  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
   assert!(deployments.started().is_empty(), "nothing stands lived, so no repository is carried on");
 
   // A mend moves main past the failure, and the close of the mend writes the new commit into the record: the
@@ -811,7 +818,7 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
 
   std::fs::write(failed_root.path().join("deployed.json"), json!({ "commit": "a-mend" }).to_string())
     .unwrap();
-  follow(&vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
 
   assert_eq!(
     deployments.started(),
@@ -980,4 +987,144 @@ async fn a_raised_line_goes_to_each_ordering_supervisor_s_account_with_its_own_i
 
     assert_eq!(raised, [(&json!(name), &json!([format!("deploy-stale:#{item}")]))]);
   }
+}
+
+/// The checkouts of `web` and `drive`, each with a main of its own.
+fn two_repositories() -> (tempfile::TempDir, tempfile::TempDir, BTreeMap<String, PathBuf>, StandIn) {
+  let web = tempfile::tempdir().unwrap();
+  let drive = tempfile::tempdir().unwrap();
+  let checkouts = [
+    ("web".to_owned(), web.path().to_path_buf()),
+    ("drive".to_owned(), drive.path().to_path_buf()),
+  ]
+  .into();
+  let deployments = StandIn {
+    mains: [
+      (web.path().to_path_buf(), "web-main".to_owned()),
+      (drive.path().to_path_buf(), "drive-main".to_owned()),
+    ]
+    .into(),
+    ..StandIn::default()
+  };
+
+  (web, drive, checkouts, deployments)
+}
+
+#[tokio::test]
+async fn a_goals_commits_are_deployed_once_its_last_item_merges_and_are_not_timed_while_they_wait() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let (web, _drive, checkouts, deployments) = two_repositories();
+  let home = Path::new("/nonexistent");
+  let days = 3 * 24 * 60 * MINUTE;
+
+  goal(&peers, "g1", json!({ "account": 1 }));
+
+  for id in 81..=84 {
+    let merged = under(id, "leased", "g1", "web", &[("web", &format!("commit-{id}"))]);
+
+    peers.lock().unwrap().items.insert(id, merged);
+  }
+
+  peers.lock().unwrap().items.insert(85, under(85, "open", "g1", "web", &[]));
+  settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
+
+  for at in [T0 + interval(), T0 + days] {
+    flush(db, &vars, &checkouts, home, at, minutes(), &deployments).await.unwrap();
+    assert!(deployments.started().is_empty(), "the goal still has an item at work in web");
+  }
+
+  let last = under(85, "leased", "g1", "web", &[("web", "commit-85")]);
+
+  peers.lock().unwrap().items.insert(85, last);
+  flush(db, &vars, &checkouts, home, T0 + 2 * days, minutes(), &deployments)
+    .await
+    .unwrap();
+
+  assert_eq!(
+    deployments.started(),
+    [(
+      web.path().to_path_buf(),
+      "web-main".to_owned(),
+      "Hourly flush of the deploy queue, carrying Job#81, Job#82, Job#83, Job#84, Job#85".to_owned()
+    )]
+  );
+  assert!(
+    peers.lock().unwrap().instructed().is_empty(),
+    "the wait for the goal is told as no stall"
+  );
+}
+
+#[tokio::test]
+async fn a_goal_that_cannot_be_read_starts_nothing_and_is_read_again() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let (_web, _drive, checkouts, deployments) = two_repositories();
+  let home = Path::new("/nonexistent");
+
+  goal(&peers, "g1", json!({ "account": 1 }));
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(81, under(81, "leased", "g1", "web", &[("web", "aaaa1111")]));
+  peers.lock().unwrap().failing.insert("/goals/g1".to_owned());
+  settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
+
+  flush(db, &vars, &checkouts, home, T0 + interval(), minutes(), &deployments)
+    .await
+    .unwrap_err();
+  assert!(deployments.started().is_empty());
+  assert_eq!(settings::get(db, LAST_KEY).await.unwrap(), Some(T0.to_string()));
+
+  peers.lock().unwrap().failing.clear();
+  flush(db, &vars, &checkouts, home, T0 + interval() + MINUTE, minutes(), &deployments)
+    .await
+    .unwrap();
+  assert_eq!(deployments.started().len(), 1);
+}
+
+#[tokio::test]
+async fn a_change_is_followed_into_its_next_repository_only_where_its_goal_lets_it() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let drive = tempfile::tempdir().unwrap();
+  let (first, _) = web_checkout(place.path(), root.path());
+  let checkouts: BTreeMap<String, PathBuf> = [
+    ("web".to_owned(), place.path().to_path_buf()),
+    ("drive".to_owned(), drive.path().to_path_buf()),
+  ]
+  .into();
+  let deployments = StandIn {
+    mains: [(drive.path().to_path_buf(), "drive-main".to_owned())].into(),
+    ..StandIn::default()
+  };
+  let home = Path::new("/nonexistent");
+  let change = under(81, "leased", "g1", "web", &[("web", &first), ("drive", "bbbb2222")]);
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
+  goal(&peers, "g1", json!({ "account": 1 }));
+  peers.lock().unwrap().items.insert(81, change.clone());
+  peers.lock().unwrap().items.insert(82, under(82, "open", "g1", "drive", &[]));
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  assert!(deployments.started().is_empty(), "drive still has the goal's other item to merge");
+
+  // A judgement that fails leaves the live entry, so the pass that reads it carries the change on.
+  peers.lock().unwrap().items.insert(81, change);
+  peers.lock().unwrap().items.remove(&82);
+  peers.lock().unwrap().failing.insert("/goals/g1".to_owned());
+
+  let state = Follow::default();
+
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap_err();
+  assert!(deployments.started().is_empty());
+
+  peers.lock().unwrap().failing.clear();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
+  assert_eq!(deployments.started().len(), 1, "drive follows web");
 }

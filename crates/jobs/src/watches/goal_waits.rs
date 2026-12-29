@@ -1,0 +1,442 @@
+//! Which repositories with a merged commit may be deployed now, and which commits wait for their goal
+//! (docs/agent-control.md, 「The deploy queue is flushed every hour」): the one judgement of it, which every
+//! deployment this pipeline starts and every reading of a waiting commit takes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use bmo_agency_client::GoalWait;
+use sea_orm::DatabaseConnection;
+use serde_json::Value;
+
+use crate::item_states::repository_of;
+use crate::job_end::{REASON_CLOSE_WAIT, WAIT_REASON_LABEL};
+use crate::job_rows;
+use crate::queue::stage_waits::{self, StageWait};
+use crate::queue::take::{self, Named, Wait};
+use crate::watches::closes::{self, Close};
+use crate::watches::deploy_flush;
+use agency_server::queue::orderer::JobService;
+use agency_server::repositories::REPOSITORIES_LABEL;
+
+/// The label naming the goal an item stands under, and its value for an item found to fit none.
+const GOAL_LABEL: &str = "goal";
+const NO_GOAL: &str = "none";
+/// The state of a goal that holds no deployment back any more.
+const GOAL_DONE: &str = "done";
+
+/// The merged commits of one item that are not live, each with its repository, in the order they go live.
+pub struct Chain {
+  pub item: Value,
+  pub commits: Vec<(String, String)>,
+}
+
+/// A commit that waits for its goal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+  pub item: i64,
+  pub commit: String,
+  pub wait: GoalWait,
+}
+
+/// What may be deployed now.
+#[derive(Debug, Default, PartialEq)]
+pub struct Judged {
+  /// The repositories that may be deployed, each after every repository a change riding in it needs live first.
+  pub ready: Vec<String>,
+  /// The commits of every other repository with a commit waiting.
+  pub held: Vec<Held>,
+}
+
+/// The judgement over every commit that waits for its deployment as the job service and this machine's
+/// deployment records stand now.
+pub async fn read(
+  db: &DatabaseConnection,
+  service: &JobService,
+  checkouts: &BTreeMap<String, PathBuf>,
+  home: &Path,
+) -> Result<Judged, String> {
+  let items = closes::every_waiting(service).await?;
+  let deployed = deploy_flush::deployed_commits(checkouts, home);
+
+  judge(db, service, &deploy_flush::waiting(items, checkouts, &deployed).await.chains).await
+}
+
+/// The judgement over `chains`. A commit of an item under a goal waits while another item of that goal still has
+/// work to do on its repository, or on a repository the item's own change needs live before it. One commit free to
+/// go takes its whole repository with it, and every repository the changes riding there need first. The goals are
+/// read only where a commit stands under one, and a read the job service fails is an error.
+pub async fn judge(
+  db: &DatabaseConnection,
+  service: &JobService,
+  chains: &[Chain],
+) -> Result<Judged, String> {
+  let goals = goals_of(service, chains).await?;
+  let under: Vec<Option<&str>> = chains
+    .iter()
+    .map(|chain| {
+      let id = goal_named(&chain.item)?;
+      let goal = goals.get(id)?;
+
+      goal.holds(number(&chain.item)).then_some(id)
+    })
+    .collect();
+  let mut blockers = own_blockers(db, service, &goals, chains, &under).await?;
+
+  carry_forward(chains, &under, &mut blockers);
+
+  let ready = released(chains, &under, &blockers);
+  let held = chains
+    .iter()
+    .zip(&under)
+    .filter_map(|(chain, goal)| goal.map(|goal| (chain, goal)))
+    .flat_map(|(chain, goal)| {
+      let waiting = chain.commits.iter().filter(|(repository, _)| !ready.contains(repository));
+
+      waiting.filter_map(|(repository, commit)| {
+        let items = blockers.get(&(goal.to_owned(), repository.clone()))?;
+
+        Some(Held {
+          item: number(&chain.item),
+          commit: commit.clone(),
+          wait: GoalWait {
+            goal: goal.to_owned(),
+            title: goals[goal].title.clone(),
+            repository: repository.clone(),
+            items: items.iter().copied().collect(),
+          },
+        })
+      })
+    })
+    .collect();
+
+  Ok(Judged {
+    ready: ordered(chains, ready),
+    held,
+  })
+}
+
+/// A goal not done, as far as a deployment waits on it.
+struct Goal {
+  title: String,
+  /// Every item of its list.
+  items: BTreeSet<i64>,
+  /// Those of them still in the queue or leased, as the job service holds them.
+  unfinished: Vec<Value>,
+}
+
+impl Goal {
+  fn holds(&self, item: i64) -> bool {
+    self.items.contains(&item)
+  }
+}
+
+/// The goals and, per goal and repository, the items waited for.
+type Blockers = BTreeMap<(String, String), BTreeSet<i64>>;
+
+fn number(item: &Value) -> i64 {
+  item["id"].as_i64().unwrap_or_default()
+}
+
+fn goal_named(item: &Value) -> Option<&str> {
+  item["labels"][GOAL_LABEL]
+    .as_str()
+    .map(str::trim)
+    .filter(|goal| !goal.is_empty() && *goal != NO_GOAL)
+}
+
+// The path of one goal, its id kept one segment whatever it holds.
+fn goal_path(id: &str) -> Result<String, String> {
+  let mut url = reqwest::Url::parse("http://job/goals").map_err(|why| why.to_string())?;
+
+  url
+    .path_segments_mut()
+    .map_err(|()| "the goals' path takes no segment".to_owned())?
+    .push(id);
+
+  Ok(url.path().to_owned())
+}
+
+// Each goal a chain's item names that still holds deployments back; a goal deleted or done is left out.
+async fn goals_of(service: &JobService, chains: &[Chain]) -> Result<BTreeMap<String, Goal>, String> {
+  let named: BTreeSet<&str> = chains.iter().filter_map(|chain| goal_named(&chain.item)).collect();
+  let mut goals = BTreeMap::new();
+
+  for id in named {
+    let path = format!("{}?items=true", goal_path(id)?);
+    let goal = service.call(reqwest::Method::GET, &path, None).await?;
+
+    if goal.is_null() || goal["state"] == GOAL_DONE {
+      continue;
+    }
+
+    let items: BTreeSet<i64> = goal["items"]
+      .as_array()
+      .ok_or_else(|| format!("the job service answered no items of goal {id}"))?
+      .iter()
+      .map(number)
+      .collect();
+    let label = format!("{GOAL_LABEL}={id}");
+    let mut unfinished =
+      service.every_page("/items", &[("label", &label), ("state", "open,leased")]).await?;
+
+    unfinished.retain(|item| items.contains(&number(item)));
+    goals.insert(
+      id.to_owned(),
+      Goal {
+        title: goal["title"].as_str().unwrap_or_default().to_owned(),
+        items,
+        unfinished,
+      },
+    );
+  }
+
+  Ok(goals)
+}
+
+// Per goal and repository a chain waits in, the items of the goal with work left on that repository.
+async fn own_blockers(
+  db: &DatabaseConnection,
+  service: &JobService,
+  goals: &BTreeMap<String, Goal>,
+  chains: &[Chain],
+  under: &[Option<&str>],
+) -> Result<Blockers, String> {
+  let pairs: BTreeSet<(&str, &str)> = chains
+    .iter()
+    .zip(under)
+    .filter_map(|(chain, goal)| goal.map(|goal| (chain, goal)))
+    .flat_map(|(chain, goal)| chain.commits.iter().map(move |(repository, _)| (goal, repository.as_str())))
+    .collect();
+  let mut blockers = Blockers::new();
+
+  if pairs.is_empty() {
+    return Ok(blockers);
+  }
+
+  let stages = stage_waits::every(db).await.map_err(|why| why.to_string())?;
+  let mut stuck: BTreeMap<i64, bool> = BTreeMap::new();
+
+  for (goal, repository) in pairs {
+    for member in &goals[goal].unfinished {
+      if !changes(member, repository) || finished(db, member, repository).await? {
+        continue;
+      }
+
+      let id = number(member);
+      let waits_on_deploy = match stuck.get(&id) {
+        Some(known) => *known,
+        None => {
+          let read = needs_a_deploy(db, service, &stages, member).await?;
+
+          stuck.insert(id, read);
+          read
+        }
+      };
+
+      if !waits_on_deploy {
+        blockers.entry((goal.to_owned(), repository.to_owned())).or_default().insert(id);
+      }
+    }
+  }
+
+  Ok(blockers)
+}
+
+// Whether the item changes the repository: it is assigned to it, names it among its repositories or closed there.
+fn changes(item: &Value, repository: &str) -> bool {
+  let assigned = item["assigneeName"].as_str();
+  let listed = item["labels"][REPOSITORIES_LABEL].as_str().unwrap_or_default().split(',');
+  let closed = closes::of(item).into_iter().filter_map(|close| close.repository);
+
+  assigned
+    .into_iter()
+    .chain(listed)
+    .map(str::to_owned)
+    .chain(closed)
+    .any(|named| closes::same_name(&named, repository))
+}
+
+// Whether the item has nothing left to merge in the repository. A record taken off after a job's end is told
+// apart from one never written by the reason that end kept, which a relaunch may leave on an item with a job.
+async fn finished(db: &DatabaseConnection, item: &Value, repository: &str) -> Result<bool, String> {
+  let record = closes::of(item);
+  let entry = record
+    .iter()
+    .find(|close| repository_of(close, item).is_some_and(|named| closes::same_name(&named, repository)));
+
+  if let Some(close) = entry {
+    return Ok(close.awaits());
+  }
+
+  if !record.is_empty() {
+    return Ok(record.iter().all(Close::awaits));
+  }
+
+  if item["labels"][WAIT_REASON_LABEL] != REASON_CLOSE_WAIT {
+    return Ok(false);
+  }
+
+  let held = job_rows::holds_item(db, number(item), i64::MAX).await.map_err(|why| why.to_string())?;
+
+  Ok(!held)
+}
+
+// Whether the item can only go on once something is deployed: it waits, itself or through the ends it waits for,
+// for an item to go live, or for the end of one that is held or has a commit waiting for its deployment.
+async fn needs_a_deploy(
+  db: &DatabaseConnection,
+  service: &JobService,
+  stages: &[StageWait],
+  item: &Value,
+) -> Result<bool, String> {
+  let mut seen = BTreeSet::from([number(item)]);
+  let mut todo = vec![item.clone()];
+
+  while let Some(item) = todo.pop() {
+    for wait in pending_waits(db, service, stages, &item).await? {
+      let named = match wait {
+        Wait::ItemDeploy(_) => return Ok(true),
+        Wait::ItemEnd(named) => named,
+        Wait::Seat(_) | Wait::At(_) => continue,
+      };
+
+      if !seen.insert(named) {
+        continue;
+      }
+
+      let Some(next) = service.item(named).await? else { continue };
+
+      if next["state"] == "held" || closes::of(&next).iter().any(Close::awaits) {
+        return Ok(true);
+      }
+
+      todo.push(next);
+    }
+  }
+
+  Ok(false)
+}
+
+// The items the item still waits for, as its `waiting-for` label and its stages' waits name them.
+async fn pending_waits(
+  db: &DatabaseConnection,
+  service: &JobService,
+  stages: &[StageWait],
+  item: &Value,
+) -> Result<Vec<Wait>, String> {
+  let id = number(item);
+  let label = item["labels"][take::WAITING_FOR_LABEL]
+    .as_str()
+    .map(|said| (said, item["changedAt"].as_i64().unwrap_or_default(), None));
+  let staged = stages.iter().filter(|stage| stage.item == id).filter_map(|stage| {
+    let said = stage.waiting_for.as_deref()?;
+
+    Some((said, stage.waited_at.unwrap_or_default(), stage.asked.as_deref()))
+  });
+  let mut pending = Vec::new();
+
+  for (said, since, asked) in label.into_iter().chain(staged) {
+    let parts: Vec<take::Part> =
+      take::parts_of(said).into_iter().filter(|part| part.named_item().is_some()).collect();
+    let now = agency_server::now_ms();
+    let come = take::parts_come(db, &Named::Service(service), id, &parts, since, now, asked).await;
+
+    for (part, come) in parts.into_iter().zip(come) {
+      match come {
+        Some(true) => {}
+        Some(false) => pending.extend(part.wait),
+        None => return Err(format!("whether {} has come for item #{id} was not read", part.raw)),
+      }
+    }
+  }
+
+  Ok(pending)
+}
+
+// A commit waiting for items holds back the later commits of the same change under the same goal, and with them
+// every commit of that goal in their repositories.
+fn carry_forward(chains: &[Chain], under: &[Option<&str>], blockers: &mut Blockers) {
+  let mut grew = true;
+
+  while grew {
+    grew = false;
+
+    for (chain, goal) in chains.iter().zip(under) {
+      let Some(goal) = goal else { continue };
+      let mut carried = BTreeSet::new();
+
+      for (repository, _) in &chain.commits {
+        let pair = ((*goal).to_owned(), repository.clone());
+
+        carried.extend(blockers.get(&pair).into_iter().flatten().copied());
+
+        if carried.is_empty() {
+          continue;
+        }
+
+        let held = blockers.entry(pair).or_default();
+        let before = held.len();
+
+        held.extend(carried.iter().copied());
+        grew |= held.len() > before;
+      }
+    }
+  }
+}
+
+// The repositories with a commit free to go, and the earlier repositories of every change riding in one of them.
+fn released(chains: &[Chain], under: &[Option<&str>], blockers: &Blockers) -> BTreeSet<String> {
+  let mut ready: BTreeSet<String> = chains
+    .iter()
+    .zip(under)
+    .flat_map(|(chain, goal)| {
+      chain.commits.iter().filter(move |(repository, _)| {
+        goal.is_none_or(|goal| !blockers.contains_key(&(goal.to_owned(), repository.clone())))
+      })
+    })
+    .map(|(repository, _)| repository.clone())
+    .collect();
+  let mut grew = true;
+
+  while grew {
+    grew = false;
+
+    for chain in chains {
+      let Some(last) = chain.commits.iter().rposition(|(repository, _)| ready.contains(repository)) else {
+        continue;
+      };
+
+      for (repository, _) in &chain.commits[..last] {
+        grew |= ready.insert(repository.clone());
+      }
+    }
+  }
+
+  ready
+}
+
+// The repositories in the order the changes go live, by name where no change says; two changes going opposite
+// ways are broken by name.
+fn ordered(chains: &[Chain], mut left: BTreeSet<String>) -> Vec<String> {
+  let mut order = Vec::with_capacity(left.len());
+
+  while !left.is_empty() {
+    let follows = |repository: &String| {
+      chains.iter().any(|chain| {
+        chain
+          .commits
+          .iter()
+          .position(|(named, _)| named == repository)
+          .is_some_and(|place| chain.commits[..place].iter().any(|(earlier, _)| left.contains(earlier)))
+      })
+    };
+    let next = left.iter().find(|repository| !follows(repository)).or_else(|| left.first()).cloned();
+    let Some(next) = next else { break };
+
+    left.remove(&next);
+    order.push(next);
+  }
+
+  order
+}

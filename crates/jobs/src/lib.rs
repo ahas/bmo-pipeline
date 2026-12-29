@@ -83,6 +83,7 @@ pub mod watches {
   pub mod deploy_failures;
   pub mod deploy_flush;
   pub mod deploy_stalls;
+  pub mod goal_waits;
   pub mod job_events;
   pub mod notices_owed;
   pub mod queue_idle;
