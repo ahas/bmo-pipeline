@@ -24,6 +24,7 @@ use agency_server::run_log::{RunLog, Target};
 use agency_server::run_pickup::{InFlight, at_start, keep};
 use agent_host::identity::ProcessIdentity;
 use agent_session::Scope;
+use harness_providers::claude_code::ClaudeCode;
 use policy::job_handoff::JOB_HANDOFF;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -1639,4 +1640,63 @@ async fn a_word_kept_for_the_job_reaches_the_new_session_its_refused_send_was_fo
   assert!(sends[0].2.contains("Also check the other branch."), "{}", sends[0].2);
   assert!(sends[2].2.contains("Also check the other branch."), "{}", sends[2].2);
   assert_ne!(outcome.as_deref(), Some("failed"));
+}
+
+// A session record answered two hours ago, its last request `grown` tokens beyond its first.
+fn cooled_record(ground: &agency_server::places::Ground, cwd: &std::path::Path, session: &str, grown: i64) {
+  let at = chrono::DateTime::from_timestamp_millis(now_ms() - 7_200_000).unwrap().to_rfc3339();
+  let answer = |request: &str, tokens: i64| {
+    json!({ "type": "assistant", "requestId": request, "timestamp": at, "message": {
+      "model": "claude-sonnet-5", "usage": { "input_tokens": tokens } } })
+  };
+  let config = ClaudeCode::config_dirs(&ground.machine(), &[]).remove(0);
+  let path = ClaudeCode::records_under(&config, cwd, session).remove(0);
+  let lines = [answer("first", 20_000), answer("last", 20_000 + grown)];
+
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(path, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cooled_session_is_asked_for_its_handoff_only_where_it_has_not_grown_long() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = seeded_with(scratch.db(), home.path(), &vars).await;
+  let sessions = StandIn::answering(&[("Done: the whole item.", "short-1")]);
+
+  job_on(&scratch, home.path(), 16, 160, "# item 160\n\nDo the work.").await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'ended', "session_id" = 'worker-01@apart:16' WHERE "id" = 16"#,
+      vec![],
+    )
+    .await;
+
+  for (session, grown) in [("long-1", 200_000), ("short-1", 1_000)] {
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "review_session" = $1 WHERE "id" = 16"#,
+        vec![
+          json!({ "provider": "claude-code", "model": "claude-sonnet-5", "session": session })
+            .to_string()
+            .into(),
+        ],
+      )
+      .await;
+    cooled_record(&ground, &home.path().join("helper"), session, grown);
+    handed_over(&ground, sessions.as_ref(), "worker-01@apart:16").await;
+  }
+
+  let sends = sessions.sends();
+
+  assert_eq!(sends.len(), 1, "{sends:?}");
+  assert_eq!(sends[0].1.as_deref(), Some("short-1"));
+
+  let notes = peers.lock().unwrap().notes.get(&160).cloned().unwrap_or_default();
+
+  assert_eq!(notes.len(), 2, "{notes:?}");
+  assert_eq!(notes[0]["labels"]["source"], "log");
+  assert!(notes[0]["text"].as_str().unwrap().contains(&JOB_HANDOFF.why.record_gone), "{notes:?}");
+  assert_eq!(notes[1]["text"], "Done: the whole item.");
 }

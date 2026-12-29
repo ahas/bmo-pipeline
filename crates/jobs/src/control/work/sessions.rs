@@ -21,6 +21,7 @@ use agency_server::road::Road;
 use agency_server::run_ledger;
 use agency_server::run_ledger::Opening;
 use agency_server::run_log::AgentKind;
+use agency_server::worker_session::warmth::session_reopens;
 use agent_session::{
   Apart, JobMark, RoadParts, Scope, Send as SessionSend, SendContext, SendEnd, SessionId, Sessions, Start,
   WorkParts,
@@ -28,6 +29,7 @@ use agent_session::{
 use policy::job_handoff::JOB_HANDOFF;
 use policy::job_review::JOB_REVIEW;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::Arc;
 use store::{one, run};
 
@@ -712,7 +714,7 @@ pub(super) async fn session_held(ground: &Ground, id: i64) -> Option<i64> {
 
 /// The handoff of the session a job's last send answered on, `left`, asked one more send on its own road and
 /// under the job's run (docs/sessions.md, 「The handoff a job's session leaves」): what that session answered,
-/// else the last lines the job's run logged.
+/// else the last lines the job's run logged, which also stand for a cooled session grown long, unasked.
 pub(crate) async fn asked_handoff<S: Sessions>(
   ground: &Ground,
   sessions: &S,
@@ -768,6 +770,14 @@ pub(crate) async fn asked_handoff<S: Sessions>(
       return crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.failed).await;
     }
   };
+  // Asking a cooled session grown long would write its whole cache again.
+  match session_reopens(ground, &left.provider, &left.model, Path::new(&parts.cwd), &left.session, now_ms())
+    .await
+  {
+    Ok(true) => return crate::job_handoff::from_log(ground, id, &JOB_HANDOFF.why.record_gone).await,
+    Ok(false) => {}
+    Err(why) => eprintln!("job {id}: whether the session it leaves has cooled could not be read: {why:?}"),
+  }
   let session = match sessions
     .start(Start {
       agent: worker.to_owned(),
