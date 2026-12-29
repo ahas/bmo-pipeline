@@ -1,6 +1,7 @@
 use super::assignments::{checkouts_named, name_repositories, release, standing_checkout};
 use super::carrying::{is_carrying, moving};
 use super::finish::job_handoff_noted;
+use super::hold::stop_asked;
 use super::reap::{STOPPED, ending};
 use super::row::{JOB_COLUMNS, body, job, job_value, missing, page, publish};
 use super::send_end::job_send_ended;
@@ -380,6 +381,29 @@ pub async fn move_send(ground: &Ground, stops: &RunStops, id: i64, why: &str) ->
   }
 
   Ok(true)
+}
+
+/// A move asked while the job waited to take its seat or checkout again cut no send: the mark and the cancel
+/// `move_send` raised are withdrawn, or the next send's run name would be refused. A stop's cancel is left standing.
+pub(crate) async fn withdraw_move(ground: &Ground, id: i64) {
+  let db = &ground.db;
+  let _turn = moving(id).lock_owned().await;
+  let moved = agency_server::queue::stops::job_move_reason(db, id).await.ok().flatten().is_some();
+
+  if !moved || stop_asked(ground, id).await {
+    return;
+  }
+
+  if let Ok((member, _)) = job(db, id).await
+    && let Some(name) = member["runName"].as_str().filter(|name| !name.is_empty())
+    && let Err(why) = agency_server::queue::cancels::take_back(db, name).await
+  {
+    eprintln!("job {id}: the cancel of its run was not taken back: {}", why.detail);
+  }
+
+  if let Err(why) = agency_server::queue::stops::clear_job_move(db, id).await {
+    eprintln!("job {id}: the mark of its stage's move was not cleared: {}", why.detail);
+  }
 }
 
 /// A head pane that died: every job its worker is running ends failed with the pane's exit code and last

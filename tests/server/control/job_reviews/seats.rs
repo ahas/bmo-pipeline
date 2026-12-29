@@ -1362,6 +1362,9 @@ async fn a_parked_job_with_no_free_agent_stays_parked_and_takes_the_first_that_f
   let (ground, _peers) = two_coders(&scratch, home.path()).await;
 
   parked_on_a_question(&scratch, 5896).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "run_name" = 'job-5896' WHERE "id" = 5896"#, vec![])
+    .await;
   at_other_work(&scratch, 5892, "coder-line").await;
   at_other_work(&scratch, 5893, "coder-spare").await;
 
@@ -1386,15 +1389,16 @@ async fn a_parked_job_with_no_free_agent_stays_parked_and_takes_the_first_that_f
     "no checkout is held while it waits"
   );
   // A move of the stage asked while the job waits sends it to the new seat, not away.
-  agency_server::queue::stops::mark_job_moved(scratch.db(), 5896, "The owner moved the stage.")
-    .await
-    .unwrap();
+  let stops = agency_jobs::agency::RunStops::of_ground(&ground);
+
+  assert!(work::move_send(&ground, &stops, 5896, "The owner moved the stage.").await.unwrap());
   work_ended(&scratch, 5893).await;
 
   assert_eq!(gone_out_on(&sessions).await.as_deref(), Some("left-1"));
   assert_eq!(stage_agent(&scratch, 5896, "implementation").await.as_deref(), Some("coder-spare"));
   assert_eq!(sessions.sends().len(), 1);
   assert_eq!(agency_server::queue::stops::job_move_reason(scratch.db(), 5896).await.unwrap(), None);
+  assert!(!agency_server::queue::cancels::standing_named(scratch.db(), "job-5896").await.unwrap());
   assert_eq!(
     scratch
       .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 5896 AND "held_for" IS NULL"#, vec![])

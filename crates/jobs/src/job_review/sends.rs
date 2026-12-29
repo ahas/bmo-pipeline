@@ -378,9 +378,8 @@ pub(crate) async fn reclaimed(
     crate::control::work::hold_job(ground, id, None, false).await;
   }
 
-  // A move asked while the job waited cut no send, and the kept seats already name where it goes.
-  if seated && let Err(why) = agency_server::queue::stops::clear_job_move(db, id).await {
-    eprintln!("job {id}: the mark of its stage's move was not cleared: {}", why.detail);
+  if seated {
+    crate::control::work::withdraw_move(ground, id).await;
   }
 
   if let Err(why) =

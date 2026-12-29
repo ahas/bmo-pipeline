@@ -33,6 +33,7 @@ pub use hold::hold_job;
 pub(crate) use hold::{called_off, stop_asked};
 pub use identity::orderer_of_job;
 pub(crate) use identity::{job_account, orderer_has_road};
+pub(crate) use job_routes::withdraw_move;
 pub use job_routes::{move_send, pane_died, stop_job};
 pub(in crate::control) use launch::{given_plan_of, launched_pipeline};
 pub use launched::launched;
