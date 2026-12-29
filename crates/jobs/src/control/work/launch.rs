@@ -1,7 +1,7 @@
 use super::assignments::{assignment, held_item};
 use super::carry::peaks_of;
 use super::carrying::launch;
-use super::identity::{carrying_or_holder, orderer_has_road, worker_node};
+use super::identity::{carrying_or_holder, launch_orderer, orderer_has_road, worker_node};
 use super::job_routes::{carry_waiting, stop_job};
 use super::prompt::{instruction_of, prompt_of};
 use super::row::{body, job, number, publish, text};
@@ -248,7 +248,7 @@ impl Route for CreateJob {
       .map(|(_, seat)| seat.clone());
     let first_role = stage_seat.as_ref().and_then(|seat| seat.role.clone()).unwrap_or(fallback_role);
     let first_seat = stage_seat.unwrap_or_else(|| stage_seats.first(&pipeline, &item, &first_role));
-    let orderer = agency_server::queue::orderer::ordered_by_of(&item);
+    let orderer = launch_orderer(call.ground(), &item, held_by_service.as_ref()).await?;
     let follow = orderer_has_road(&call.shared_ground(), orderer.as_deref()).await?
       || orderer_has_road(&call.shared_ground(), Some(holder.as_str())).await?;
     let seat =

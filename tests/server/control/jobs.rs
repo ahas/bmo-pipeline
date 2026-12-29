@@ -1787,8 +1787,9 @@ async fn the_standing_the_idle_notice_and_the_launch_judge_an_agent_s_room_alike
 }
 
 // A launch keeps the supervisor that ordered its item on the job's row, beside the holder that launched it: the
-// ordered take launches on its own seat, and the seat ordered nothing. An item naming no orderer leaves the job
-// naming none, which stands as its holder (docs/agent-control.md, 「Words for a running job」).
+// ordered take launches on its own seat, and the seat ordered nothing. An item naming no orderer takes the
+// supervisor of its account, its requester only where that one is the account's; one naming no account either
+// leaves the job naming none (docs/agent-ownership.md, 「What the supervisor's row carries」).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_launch_keeps_the_supervisor_that_ordered_the_item_on_its_job() {
   let scratch = Scratch::new().await;
@@ -1866,6 +1867,67 @@ async fn a_launch_keeps_the_supervisor_that_ordered_the_item_on_its_job() {
 
   assert_eq!(status, 201, "{job}");
   assert_eq!(job["roomId"], json!(-940), "the room bound to the item's scope outranks the launcher's");
+
+  let account = crate::support::rows::OWNER + 1;
+  let owned = [("owner_account", account.into())];
+
+  crate::support::rows::supervisor(db, "account-sup", &owned).await;
+  crate::support::rows::supervisor(
+    db,
+    "room-sup",
+    &[owned[0].clone(), ("bound_room_id", (-941i64).into())],
+  )
+  .await;
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET "owner_account" = $1 WHERE "role" = 'scout'"#,
+      vec![account.into()],
+    )
+    .await;
+
+  for (item_id, requester, expected) in [(93, "harness", "account-sup"), (94, "room-sup", "room-sup")] {
+    scratch.run(r#"DELETE FROM "jobs""#, vec![]).await;
+
+    let name = format!("helper-{item_id}");
+
+    std::fs::create_dir_all(home.path().join(&name)).unwrap();
+    repository(
+      db,
+      &name,
+      &home.path().join(&name).to_string_lossy(),
+      &[("owner_account", account.into())],
+    )
+    .await;
+
+    let mut item = item_labelled(json!({ "model": "claude-sonnet-5", "role": "scout" }));
+
+    item["account"] = json!(account);
+    item["requesterName"] = json!(requester);
+
+    let (status, assignment) = post(
+      port,
+      token,
+      "/assignments",
+      json!({ "itemId": item_id, "holderName": "scout-01", "assigneeName": name, "item": item }),
+    )
+    .await;
+
+    assert_eq!(status, 201, "{assignment}");
+
+    let (status, job) = post(
+      port,
+      token,
+      "/jobs",
+      json!({
+        "assignmentId": assignment["id"], "itemId": item_id, "leaseId": 1, "holderName": "scout-01",
+        "item": item,
+      }),
+    )
+    .await;
+
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(orderer_of(job["id"].as_i64().unwrap()).await, Some(Some(expected.to_owned())));
+  }
 
   drop(server);
 }

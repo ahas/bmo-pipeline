@@ -1,10 +1,12 @@
 use super::carry::Carried;
 use super::seats::{item_account, named_agent_account};
 use super::stages::stage_seats_of;
+use crate::watches::queue_idle::account_of;
 use agency_server::agent_roles::AgentRole;
 use agency_server::places::Ground;
 use agency_server::repositories::Pin;
 use agency_server::role_agents::{RoleAgent, Taker};
+use serde_json::Value;
 use store::one;
 
 // The roads of the seats the line may let a stage naming no agent in on, every seat's first before any's second:
@@ -130,8 +132,33 @@ pub async fn item_agent_of_job(ground: &Ground, id: i64) -> Option<String> {
     .filter(|name| !name.is_empty())
 }
 
-/// The supervisor a job works for: the one that ordered its item, or its launcher where the item named no
-/// orderer (docs/agent-ownership.md, 「What the supervisor's row carries」). The launcher is not the orderer: a
+/// The supervisor a launch keeps as its job's orderer: the one `item`'s `ordered-by` label names, else the
+/// supervisor of the account the item is for, its `requesterName` where that one is the account's. The account
+/// and the name are read from the job service's `held` item, from `item` only where there is none.
+pub(super) async fn launch_orderer(
+  ground: &Ground,
+  item: &Value,
+  held: Option<&Value>,
+) -> Result<Option<String>, store::Fault> {
+  if let Some(named) = agency_server::queue::orderer::ordered_by_of(item) {
+    return Ok(Some(named));
+  }
+
+  let read = held.unwrap_or(item);
+  let Some(account) = account_of(read) else {
+    return Ok(None);
+  };
+  let requester = read["requesterName"].as_str().map(str::trim).filter(|name| !name.is_empty());
+
+  Ok(
+    agency_server::supervisors::of_account(&ground.db, account, requester)
+      .await?
+      .map(|supervisor| supervisor.name),
+  )
+}
+
+/// The supervisor a job works for: the one its launch kept as its orderer, or its launcher where it kept none
+/// (docs/agent-ownership.md, 「What the supervisor's row carries」). The launcher is not the orderer: a
 /// launch the ordered take carried out names the seat it ran on as its holder
 /// (docs/agent-control.md, 「A free seat asks for the top item of its place」).
 pub async fn orderer_of_job(ground: &Ground, id: i64) -> Result<String, String> {
