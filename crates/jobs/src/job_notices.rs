@@ -10,6 +10,7 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 
 use crate::watches::closes::Close;
+use crate::watches::goal_waits::ItemStanding;
 use agency_server::outbox;
 use agency_server::outbox::instruction;
 use agency_server::outbox::one_line;
@@ -263,12 +264,18 @@ pub fn wait_ended(item: &Value, orderer: &Orderer) -> Value {
 /// The commits an item's closes merged, each waiting for its repository's batch deployment, `waiting` the closes
 /// that wait (docs/agent-control.md, 「An item's change is told to its orderer」). A close that names no repository
 /// is of the item's own.
-pub fn awaits_deploy(item: &Value, waiting: &[Close], orderer: &Orderer) -> Value {
+pub fn awaits_deploy(item: &Value, waiting: &[Close], stands: &ItemStanding, orderer: &Orderer) -> Value {
   let id = id_of(item);
   let number = id.to_string();
   let commits: Vec<&str> = waiting.iter().filter_map(Close::waiting).collect();
-  let order =
-    fill_marks(&JOB_NOTICES.deploy_order, &[("item", &number), ("merged", &merged_list(item, waiting))]);
+  let order = fill_marks(
+    &JOB_NOTICES.deploy_order,
+    &[
+      ("item", &number),
+      ("merged", &merged_list(item, waiting)),
+      ("standing", &standing_said(stands)),
+    ],
+  );
 
   instruction(
     "item-awaits-deploy",
@@ -277,6 +284,27 @@ pub fn awaits_deploy(item: &Value, waiting: &[Close], orderer: &Orderer) -> Valu
     format!("Job#{id} waits to go live: {}", commits.join(", ")),
     order,
   )
+}
+
+/// How an item's waiting commits stand to deploy: the repositories free to go, then each one its goal holds.
+fn standing_said(stands: &ItemStanding) -> String {
+  let ready = (!stands.ready.is_empty())
+    .then(|| fill_marks(&JOB_NOTICES.standing_ready, &[("repositories", &stands.ready.join(", "))]));
+  let held = stands.held.iter().map(|wait| {
+    let goal = if wait.title.is_empty() { &wait.goal } else { &wait.title };
+    let items: Vec<String> = wait
+      .items
+      .iter()
+      .map(|item| fill_marks(&JOB_NOTICES.deploy_failed_item, &[("item", &item.to_string())]))
+      .collect();
+
+    fill_marks(
+      &JOB_NOTICES.standing_goal_wait,
+      &[("repository", &wait.repository), ("goal", goal), ("items", &items.join(", "))],
+    )
+  });
+
+  ready.into_iter().chain(held).collect::<Vec<_>>().join("; ")
 }
 
 /// The commits `waiting` closes merged, each as `merged_commit` gives it, joined by a semicolon.
@@ -302,8 +330,15 @@ fn merged_list(item: &Value, waiting: &[Close]) -> String {
 /// The line of a job's end, `done`, with the commits its item's closes merged that wait for their deployments
 /// added, so the end and the merge are one line (docs/agent-control.md, 「An item's change is told to its
 /// orderer」).
-pub fn done_merged(done: &str, item: &Value, waiting: &[Close]) -> String {
-  fill_marks(&JOB_NOTICES.done_merged, &[("done", done), ("merged", &merged_list(item, waiting))])
+pub fn done_merged(done: &str, item: &Value, waiting: &[Close], stands: &ItemStanding) -> String {
+  fill_marks(
+    &JOB_NOTICES.done_merged,
+    &[
+      ("done", done),
+      ("merged", &merged_list(item, waiting)),
+      ("standing", &standing_said(stands)),
+    ],
+  )
 }
 
 /// The waiting items a deployment carries, as its line lists them: each as `deploy_failed_item` gives it, joined by

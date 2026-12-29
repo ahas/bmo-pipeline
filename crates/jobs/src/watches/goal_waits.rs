@@ -16,6 +16,7 @@ use crate::queue::stage_waits::{self, StageWait};
 use crate::queue::take::{self, Named, Wait};
 use crate::watches::closes::{self, Close};
 use crate::watches::deploy_flush;
+use agency_server::deployed::local_checkouts;
 use agency_server::queue::orderer::JobService;
 use agency_server::repositories::REPOSITORIES_LABEL;
 
@@ -56,10 +57,79 @@ pub async fn read(
   checkouts: &BTreeMap<String, PathBuf>,
   home: &Path,
 ) -> Result<Judged, String> {
+  judge(db, service, &chains_of(service, checkouts, home).await?).await
+}
+
+async fn chains_of(
+  service: &JobService,
+  checkouts: &BTreeMap<String, PathBuf>,
+  home: &Path,
+) -> Result<Vec<Chain>, String> {
   let items = closes::every_waiting(service).await?;
   let deployed = deploy_flush::deployed_commits(checkouts, home);
 
-  judge(db, service, &deploy_flush::waiting(items, checkouts, &deployed).await.chains).await
+  Ok(deploy_flush::waiting(items, checkouts, &deployed).await.chains)
+}
+
+/// How one item's waiting commits stand.
+#[derive(Debug, Default, PartialEq)]
+pub struct ItemStanding {
+  /// The repositories to deploy now for them, in order, the earlier repositories riding changes need among them.
+  pub ready: Vec<String>,
+  /// What holds each of its other repositories back.
+  pub held: Vec<GoalWait>,
+}
+
+/// The judgement as it stands on the commits of `item`.
+pub async fn of_item(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  item: &Value,
+) -> Result<ItemStanding, String> {
+  let checkouts = local_checkouts(db).await;
+  let home = PathBuf::from(vars.get("HOME").map(String::as_str).unwrap_or_default());
+  let chains = chains_of(service, &checkouts, &home).await?;
+  let judged = judge(db, service, &chains).await?;
+  let held: Vec<GoalWait> = judged
+    .held
+    .iter()
+    .filter(|held| held.item == number(item))
+    .map(|held| held.wait.clone())
+    .collect();
+  let mut ready: Vec<String> = Vec::new();
+
+  for close in closes::of(item).iter().filter(|close| close.waiting().is_some()) {
+    let Some(named) = repository_of(close, item) else { continue };
+    let named = closes::canonical_repository(&checkouts, &named);
+
+    if !ready.contains(&named) && !held.iter().any(|wait| wait.repository == named) {
+      ready.push(named);
+    }
+  }
+
+  let mut grew = true;
+
+  while grew {
+    grew = false;
+
+    for chain in &chains {
+      let Some(last) = chain.commits.iter().rposition(|(repository, _)| ready.contains(repository)) else {
+        continue;
+      };
+
+      for (repository, _) in &chain.commits[..last] {
+        if judged.ready.contains(repository) && !ready.contains(repository) {
+          ready.push(repository.clone());
+          grew = true;
+        }
+      }
+    }
+  }
+
+  ready.sort_by_key(|named| judged.ready.iter().position(|ordered| ordered == named).unwrap_or(usize::MAX));
+
+  Ok(ItemStanding { ready, held })
 }
 
 /// The judgement over `chains`. A commit of an item under a goal waits while another item of that goal still has
@@ -138,7 +208,7 @@ fn number(item: &Value) -> i64 {
   item["id"].as_i64().unwrap_or_default()
 }
 
-fn goal_named(item: &Value) -> Option<&str> {
+pub(crate) fn goal_named(item: &Value) -> Option<&str> {
   item["labels"][GOAL_LABEL]
     .as_str()
     .map(str::trim)

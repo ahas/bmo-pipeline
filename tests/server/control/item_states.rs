@@ -9,6 +9,7 @@ use agency_jobs::queue::stage_waits::{self, StageWait};
 use agency_server::now_ms;
 use serde_json::{Value, json};
 
+use crate::server::watches::goal_waits::{goal, under};
 use crate::support::rows::{repository, seats};
 use crate::support::{grounds, peers, scratch::Scratch};
 
@@ -518,4 +519,34 @@ async fn a_waiting_item_answers_its_waiting_reason_from_its_label_or_its_last_en
     Value::Null,
     "an item no job of it ever ended says no reason"
   );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_its_goal_holds_names_the_goal_and_the_items_it_waits_for() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  let put = |item: Value| {
+    peers.lock().unwrap().items.insert(item["id"].as_i64().unwrap(), item);
+  };
+
+  goal(&peers, "g1", json!({ "account": 1 }));
+  put(under(81, "leased", "g1", "web", &[("web", "aaaa1111")]));
+  put(under(82, "open", "g1", "web", &[]));
+
+  let waiting = item_states::read(&ground, &[81, 82]).await;
+
+  assert_eq!(
+    waiting["items"][0]["goalWait"],
+    json!({ "goal": "g1", "title": "goal g1", "repository": "web", "items": [82] })
+  );
+  assert_eq!(waiting["items"][1]["goalWait"], Value::Null);
+
+  put(under(82, "leased", "g1", "web", &[("web", "bbbb2222")]));
+
+  let released = item_states::read(&ground, &[81]).await;
+
+  assert_eq!(released["items"][0]["state"], "awaiting-deploy");
+  assert_eq!(released["items"][0]["goalWait"], Value::Null);
 }

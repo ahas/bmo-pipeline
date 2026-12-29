@@ -21,8 +21,9 @@ use agency_server::queue::settings;
 use serde_json::{Value, json};
 
 use crate::server::after_work::Held;
+use crate::server::watches::goal_waits::{goal, under};
 use crate::support::grounds::FRONT_TOKEN;
-use crate::support::peers::{item, stand};
+use crate::support::peers::{Peers, item, stand};
 use crate::support::rows::supervisor;
 use crate::support::scratch::Scratch;
 
@@ -847,7 +848,7 @@ async fn a_merge_and_the_end_of_the_job_that_made_it_are_one_line_whichever_come
   assert_eq!(told[0]["kind"], "job-ended:320");
   assert_eq!(
     told[0]["said"]["order"],
-    "Job#320 done; merged abc123456789 into web main, waits for batch deploy"
+    "Job#320 done; merged abc123456789 into web main, may deploy now, in order: web"
   );
 
   let row = owed(db, DEPLOY_OWED).await.unwrap();
@@ -901,7 +902,7 @@ async fn a_merge_whose_event_lags_behind_its_job_s_end_is_told_by_the_end_and_wr
   assert_eq!(told[0]["kind"], "job-ended:330");
   assert_eq!(
     told[0]["said"]["order"],
-    "Job#330 done; merged abc123456789 into web main, waits for batch deploy"
+    "Job#330 done; merged abc123456789 into web main, may deploy now, in order: web"
   );
 
   let row = owed(db, DEPLOY_OWED).await.unwrap();
@@ -1261,4 +1262,57 @@ async fn an_item_s_title_is_asked_of_the_gate_as_it_is_raised_or_its_fields_chan
 
   asked.sort();
   assert_eq!(asked, ["Νέος τίτλος", "Ουρά εργασιών"], "a moved state and a Latin title ask nothing");
+}
+
+/// The order of the merge notice sent for item `id`.
+fn merge_told(peers: &Peers, id: i64) -> String {
+  let told = peers.lock().unwrap().instructed();
+  let kind = format!("item-awaits-deploy:{id}");
+  let notice = told.iter().find(|told| told["kind"] == kind).unwrap_or_else(|| panic!("{told:#?}"));
+
+  notice["said"]["order"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_notice_says_what_its_goal_waits_for_and_the_last_one_what_may_deploy() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let merged = |event_id: i64, mut item: Value| {
+    item["previousState"] = json!("leased");
+    event(event_id, "item.changed", item)
+  };
+
+  goal(&peers, "g1", json!({ "account": 1 }));
+  settings::set(scratch.db(), CURSOR_KEY, "1").await.unwrap();
+
+  let first = under(81, "leased", "g1", "web", &[("web", "aaaa11112222"), ("drive", "bbbb11112222")]);
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(81, first.clone());
+    held.items.insert(82, under(82, "open", "g1", "web", &[]));
+    held.events = vec![merged(2, first)];
+  }
+  pass(scratch.db(), &vars).await.unwrap();
+
+  let order = merge_told(&peers, 81);
+
+  assert!(order.contains("web waits for goal goal g1: Job#82"), "{order}");
+  assert!(order.contains("drive waits for goal goal g1: Job#82"), "{order}");
+  assert!(!order.contains("may deploy now"), "{order}");
+
+  let last = under(84, "leased", "none", "drive", &[("drive", "dddd11112222")]);
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(84, last.clone());
+    held.events = vec![merged(3, last)];
+  }
+  pass(scratch.db(), &vars).await.unwrap();
+
+  let order = merge_told(&peers, 84);
+
+  assert!(order.contains("may deploy now, in order: web, drive"), "{order}");
 }

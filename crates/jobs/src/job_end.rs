@@ -278,8 +278,8 @@ async fn tell_room(
 /// The merge its item's closes left waiting for a batch deployment added to the line of the job's end, and the
 /// notice of that merge (`watches::job_events`) written as told, so the end and the merge reach the orderer in one
 /// line (docs/agent-control.md, 「An item's change is told to its orderer」). An item that cannot be read, one
-/// that waits for no deployment and one whose notices are switched off leave the line as it stands and the merge's
-/// own notice, held while the job worked, to go out.
+/// that waits for no deployment, one whose notices are switched off and a judgement of its standing that cannot be
+/// read leave the line as it stands and the merge's own notice, held while the job worked, to go out.
 async fn merge_carried(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -320,9 +320,22 @@ async fn merge_carried(
 
   let order = body["said"]["order"].as_str().unwrap_or_default().to_owned();
 
-  body["said"]["order"] = Value::String(crate::job_notices::done_merged(&order, &read, &waiting));
+  let stands = match crate::watches::goal_waits::of_item(db, vars, &service, &read).await {
+    Ok(stands) => stands,
+    Err(why) => {
+      eprintln!(
+        "job {}: how its item #{item}'s merge stands to deploy was not read: {why}",
+        id_of(member)
+      );
 
-  let merge = Notice::instruction(crate::job_notices::awaits_deploy(&read, &waiting, orderer), Keep::Kept);
+      return None;
+    }
+  };
+
+  body["said"]["order"] = Value::String(crate::job_notices::done_merged(&order, &read, &waiting, &stands));
+
+  let body = crate::job_notices::awaits_deploy(&read, &waiting, &stands, orderer);
+  let merge = Notice::instruction(body, Keep::Kept);
 
   Some(merge.marked(crate::watches::job_events::waiting_mark(&waiting)))
 }

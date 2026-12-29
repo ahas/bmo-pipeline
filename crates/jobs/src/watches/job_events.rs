@@ -23,6 +23,7 @@ use crate::after_work;
 use crate::job_notices;
 use crate::watches::closes;
 use crate::watches::closes::Close;
+use crate::watches::goal_waits;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::peers::gate::Gate;
@@ -204,7 +205,8 @@ fn adds_commit(owed: &str, mark: &str) -> bool {
 // withdrawn, once none waits. A close that merged its commit leaves the item waiting for its repository's batch
 // deployment, an older close leaves it waiting to go live, and the orderer puts each repository live. While a job
 // is at work on the item the notice is held `deploy_hold_seconds`, so the end of that job can carry it in its own
-// line (`job_end::tell_room`).
+// line (`job_end::tell_room`). The notice says how the commits stand to deploy (`goal_waits`); a judgement that
+// cannot be read owes nothing yet, so the event is taken again.
 async fn deploy_told(
   db: &DatabaseConnection,
   vars: &BTreeMap<String, String>,
@@ -220,7 +222,9 @@ async fn deploy_told(
   match (waiting.is_empty(), owed) {
     (false, owed) if owed.as_ref().is_none_or(|owed| adds_commit(&owed.mark, &mark)) => {
       let orderer = service.orderer_of(data).await?;
-      let notice = Notice::instruction(job_notices::awaits_deploy(data, &waiting, &orderer), Keep::Kept);
+      let stands = goal_waits::of_item(db, vars, service, data).await?;
+      let body = job_notices::awaits_deploy(data, &waiting, &stands, &orderer);
+      let notice = Notice::instruction(body, Keep::Kept);
       let notice = match crate::job_rows::holds_item(db, id, agency_server::now_ms())
         .await
         .map_err(|why| why.detail)?

@@ -26,12 +26,14 @@ use crate::queue::take::Named;
 use crate::watches::closes;
 use crate::watches::closes::Close;
 use crate::watches::deploy_failures::{Judgement, judged};
+use crate::watches::goal_waits;
 use agency_server::deployed::deploy_root;
 use agency_server::deployed::held_by;
 use agency_server::deployed::local_checkouts;
 use agency_server::deployed::read_json;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
+use bmo_agency_client::GoalWait;
 
 /// The item was not read: the job service did not answer for it, so nothing of it is known.
 pub const UNREAD: &str = "unread";
@@ -174,6 +176,8 @@ pub struct Standing {
   /// Whether agency's own store answered the jobs at all. Where it did not, no job of any item is known, and a
   /// place that depends on one says `unread` rather than the `waiting` an absent job would answer.
   pub jobs_read: bool,
+  /// The goal holding one of the item's waiting commits back, where one does.
+  pub goal_wait: Option<GoalWait>,
   /// The repository whose deployment run carries one of the item's waiting commits, where one is under way.
   pub deploying: Option<String>,
   /// Whether a run that carried one of the item's waiting commits ended without going live.
@@ -200,6 +204,7 @@ impl Default for Standing {
       item: None,
       job: None,
       jobs_read: true,
+      goal_wait: None,
       deploying: None,
       deploy_failed: false,
       wait: Value::Null,
@@ -225,6 +230,7 @@ fn row(item: i64, state: &str) -> Value {
     "repository": Value::Null,
     "commit": Value::Null,
     "waitingCommits": [],
+    "goalWait": Value::Null,
     "wait": Value::Null,
     "waitReason": Value::Null,
     "jobWaiting": Value::Null,
@@ -349,6 +355,10 @@ pub fn answer(item: i64, standing: &Standing, carried: &BTreeMap<i64, Value>) ->
   // way is there, which no other place asks.
   if answer["state"].as_str() == Some(WAITING) {
     answer["waitReason"] = standing.wait_reason.clone().map_or(Value::Null, Value::String);
+  }
+  // A run already carrying a commit of the item says more than what would have held it.
+  if standing.deploying.is_none() {
+    answer["goalWait"] = json!(standing.goal_wait);
   }
   answer["jobWaiting"] = standing.waiting.as_ref().map(job_waits::Waiting::carried).unwrap_or(Value::Null);
   answer["jobStalled"] = standing.stalled.map_or(Value::Null, |since| json!({ "since": since }));
@@ -662,6 +672,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
 
   let stage_waits = stage_waits_of(&ground.db, &jobs).await;
   let named = named_items(service.as_ref(), &held, &stage_waits).await;
+  let goal_waits = goal_waits_of(ground, service.as_ref(), &checkouts, &held).await;
   let marks = crate::job_checks::Marks::read(&ground.db).await;
   let run_waits = agency::waits_told().await;
   let page = Page {
@@ -684,10 +695,40 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
   let rows: Vec<Value> = items
     .iter()
     .zip(standings)
-    .map(|(id, standing)| answer(*id, &standing, &carried))
+    .map(|(id, mut standing)| {
+      standing.goal_wait = goal_waits.get(id).cloned();
+
+      answer(*id, &standing, &carried)
+    })
     .collect();
 
   json!({ "readAt": read_at, "items": rows })
+}
+
+/// The first repository of each of `held` its goal holds back, by the item. Judged only where one of them has a
+/// waiting commit under a goal; a judgement that cannot be read holds none.
+async fn goal_waits_of(
+  ground: &Ground,
+  service: Option<&JobService>,
+  checkouts: &BTreeMap<String, PathBuf>,
+  held: &BTreeMap<i64, Value>,
+) -> BTreeMap<i64, GoalWait> {
+  let mut found = BTreeMap::new();
+  let under = held.values().any(|item| {
+    goal_waits::goal_named(item).is_some() && closes::of(item).iter().any(|close| close.waiting().is_some())
+  });
+  let Some(service) = service.filter(|_| under) else { return found };
+
+  match goal_waits::read(&ground.db, service, checkouts, &ground.roots.home).await {
+    Ok(judged) => {
+      for held in judged.held {
+        found.entry(held.item).or_insert(held.wait);
+      }
+    }
+    Err(why) => eprintln!("item states: what waits for a goal was not read: {why}"),
+  }
+
+  found
 }
 
 /// The items the page's waits name, each read once, gathered in as few calls as the 500 items one call answers
@@ -782,6 +823,7 @@ async fn standing(
     item: member.cloned(),
     job: job.cloned(),
     jobs_read,
+    goal_wait: None,
     deploying,
     deploy_failed,
     wait,
