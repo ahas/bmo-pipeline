@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
+use policy::overruns::{OVERRUNS, Source};
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +17,8 @@ use serde_json::Value;
 use crate::after_work;
 use crate::job_notices;
 use crate::job_notices::Moved;
+use crate::overruns;
+use crate::overruns::{Command, Seen, Subject};
 use crate::watches::closes;
 use agency_server::deployed::declared_name;
 use agency_server::deployed::deploy_root;
@@ -22,6 +26,7 @@ use agency_server::deployed::held_by;
 use agency_server::deployed::read_json;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
+use agency_server::overrun_settings;
 use agency_server::peers::brain::Brain;
 use agency_server::queue::orderer::{JobService, Orderer, ordered_by_of};
 use agency_server::queue::settings;
@@ -58,6 +63,26 @@ pub struct State {
   /// by its number.
   #[serde(default)]
   pub carried: BTreeMap<String, Vec<i64>>,
+  /// When each repository's runs judged lately as failed were judged.
+  #[serde(default)]
+  pub failed: BTreeMap<String, Vec<i64>>,
+}
+
+impl State {
+  // A run of `repository` judged failed at `now`, and those no longer recent forgotten.
+  fn failed_at(&mut self, repository: &str, now: i64) {
+    let recent = now - OVERRUNS.bounds.failed_hours * 3_600_000;
+    let failed = self.failed.entry(repository.to_owned()).or_default();
+
+    failed.push(now);
+    failed.retain(|at| *at >= recent);
+  }
+
+  fn recent_failures(&self, repository: &str, now: i64) -> usize {
+    let recent = now - OVERRUNS.bounds.failed_hours * 3_600_000;
+
+    self.failed.get(repository).map_or(0, |failed| failed.iter().filter(|at| **at >= recent).count())
+  }
 }
 
 /// A deployment that ended without going live, as its notice tells it.
@@ -468,6 +493,108 @@ async fn tell_live(
   Ok(())
 }
 
+// What a running deployment's record shows of its times: the whole since its first stage, and the stage under way
+// for each kind that measures it; and what a warning of it says.
+fn times(record: &Value, now: i64) -> (Vec<(&'static str, i64)>, Seen) {
+  let stages = record["stages"].as_array().map(Vec::as_slice).unwrap_or_default();
+  let started = |stage: Option<&Value>| stage.and_then(|stage| stage["at"].as_i64());
+  let minutes = |seconds: &Value| (seconds.as_f64().unwrap_or_default() / 60.0) as i64;
+  let mut seen = Seen::default();
+  let Some(since) = started(stages.first()) else { return (Vec::new(), seen) };
+  let under_way = stages.last().and_then(|stage| stage["stage"].as_str());
+  let mut taken = Vec::new();
+
+  for kind in &OVERRUNS.kinds {
+    if kind.source == Source::Deploy {
+      taken.push((kind.name.as_str(), now - since));
+    } else if let Some(stage) = under_way
+      && kind.deploy_stages.iter().any(|named| named == stage)
+      && let Some(at) = started(stages.last())
+    {
+      taken.push((kind.name.as_str(), now - at));
+    }
+  }
+
+  seen.since = since;
+  seen.spent = record["steps"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter_map(|step| {
+      Some(fill_marks(
+        &OVERRUNS.words.command,
+        &[
+          ("command", step["name"].as_str()?),
+          ("ran", &minutes(&step["ranSeconds"]).to_string()),
+          ("waited", &minutes(&step["waitedSeconds"]).to_string()),
+        ],
+      ))
+    })
+    .collect();
+
+  if let (Some(name), Some(at)) = (record["running"]["name"].as_str(), record["running"]["at"].as_i64()) {
+    seen.running.push(Command {
+      command: name.to_owned(),
+      ran: (now - at).max(0) / 60_000,
+      waited: 0,
+    });
+  }
+
+  (taken, seen)
+}
+
+// A running deployment's times held against their limits, a row opened for the orderers of the items it carries
+// where one is newly past, the owner's private room where it carries none.
+async fn overrun(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  root: &Root,
+  record: &Value,
+  unit: &str,
+  state: &State,
+  now: i64,
+) -> Result<(), String> {
+  if !overrun_settings::watch(db).await {
+    return Ok(());
+  }
+
+  let (taken, mut seen) = times(record, now);
+  let repository = root.repository.as_str();
+  let failed = state.recent_failures(repository, now);
+
+  seen.items = state.carried.get(unit).cloned().unwrap_or_default();
+  seen.checkouts = vec![root.checkout.clone()];
+
+  if failed > 0 {
+    seen.failures.push(fill_marks(
+      &OVERRUNS.words.deploys,
+      &[
+        ("count", &failed.to_string()),
+        ("repository", repository),
+        ("hours", &OVERRUNS.bounds.failed_hours.to_string()),
+      ],
+    ));
+  }
+
+  let subject = Subject::Unit(unit);
+  let found = overruns::read(db, subject, Some(repository), &taken, |_| false, &seen, now).await?;
+
+  if found.row.is_some() || found.over.is_empty() {
+    return Ok(());
+  }
+
+  let commit = text(&record["commit"]).unwrap_or_default();
+  let service = JobService::of(vars);
+  let mut heard: Vec<Heard> =
+    carried_by_orderer(service.as_ref(), repository, &root.checkout, &commit, unit).await.into_keys().collect();
+
+  if heard.is_empty() {
+    heard.push((None, None));
+  }
+
+  overruns::open(db, subject, Some(repository), &found.over, &heard, &seen, now).await
+}
+
 /// One pass over `roots`, each run judged once, every failed one told and every one of the flush's that went live
 /// told. The first pass, with no state kept, tells nothing of what has already ended. A notice the store would not
 /// take leaves its run unjudged for the next pass.
@@ -513,10 +640,19 @@ pub async fn watched(
         }
       }
 
+      if let Err(why) = overrun(db, vars, root, &record, &unit, &state, agency_server::now_ms()).await {
+        eprintln!("deploy watch: the times of {unit} were not held against their limits: {why}");
+      }
+
       state.running.insert(unit, key);
       continue;
     }
 
+    if let Err(why) = overruns::ended(db, &unit).await {
+      eprintln!("deploy watch: the overrun of {unit} was not read: {why}");
+    }
+
+    let failed = telling && matches!(judgement, Judgement::Failed(_));
     let told = match (telling, judgement) {
       (true, Judgement::Failed(failure)) => tell(db, vars, root, &failure).await,
       (true, Judgement::Live) => {
@@ -532,6 +668,10 @@ pub async fn watched(
       continue;
     }
 
+    if failed {
+      state.failed_at(&root.repository, agency_server::now_ms());
+    }
+
     state.running.remove(&unit);
     state.carried.remove(&unit);
     state.judged.insert(key, unit);
@@ -543,6 +683,10 @@ pub async fn watched(
       continue;
     }
 
+    if let Err(why) = overruns::ended(db, &unit).await {
+      eprintln!("deploy watch: the overrun of {unit} was not read: {why}");
+    }
+
     let root = roots.iter().find(|root| root.path.to_string_lossy() == key.as_str());
 
     if let (Some(root), Some(payload)) = (root, units.failed_event(&unit).await) {
@@ -552,6 +696,8 @@ pub async fn watched(
         eprintln!("deploy watch: {unit} was not owed, so it is read again: {why}");
         continue;
       }
+
+      state.failed_at(&root.repository, agency_server::now_ms());
     }
 
     state.running.remove(&unit);

@@ -26,6 +26,7 @@ pub mod job_wake;
 pub mod job_words;
 pub mod merge_waits;
 pub mod node_agents;
+pub mod overruns;
 pub mod pipeline_graph;
 pub mod pipeline_store;
 pub mod seats;

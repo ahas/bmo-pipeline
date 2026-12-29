@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
+use agency_jobs::overruns;
+use agency_jobs::stage_time::Line;
 use agency_jobs::watches::deploy_failures::{
   Failure, Judgement, Root, STATE_KEY, State, Units, event_line, from_event, judged, watched,
 };
@@ -564,4 +566,69 @@ async fn a_run_that_laid_nothing_down_is_told_so_with_the_commit_live_and_the_wa
     format!("web {} laid nothing down, {} live already holds it: Job#71", &handed[..12], &head[..12])
   );
   assert!(told[0]["summary"].as_str().unwrap().contains("unchanged"), "{}", told[0]["summary"]);
+}
+
+#[tokio::test]
+async fn a_running_deployment_past_its_time_is_warned_of_to_each_orderer_and_its_failure_still_told() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let (handed, head) = checkout(place.path());
+  let roots = [Root {
+    path: place.path().to_path_buf(),
+    checkout: place.path().to_path_buf(),
+    repository: "web".to_owned(),
+  }];
+  let units = StandIn::default();
+  let now = agency_server::now_ms();
+  let mut running = record("bmo-deploy-9", &head, Value::Null);
+
+  // Begun 40 minutes ago, its check under way for 20 of them.
+  running["stages"] = json!([
+    { "stage": "backup", "at": now - 40 * 60_000 },
+    { "stage": "check", "at": now - 20 * 60_000 },
+  ]);
+  running["running"] = json!({ "name": "suite", "at": now - 20 * 60_000 });
+  units.running.lock().unwrap().insert("bmo-deploy-9".to_owned());
+  peers.lock().unwrap().items.insert(71, waiting(71, "-700", &handed));
+  peers.lock().unwrap().items.insert(72, waiting(72, "-800", &head));
+  settings::set(db, STATE_KEY, "{}").await.unwrap();
+  settings::set(db, "overrun_watch", "true").await.unwrap();
+  write(place.path(), &running);
+
+  for _ in 0..2 {
+    watched(db, &vars, &NoBrain, &roots, &units).await.unwrap();
+    overruns::pass(db, &vars, &Unread, now).await.unwrap();
+  }
+
+  let told = told_as(&peers, "job-overrun:");
+
+  assert_eq!(told.len(), 2, "one warning a room: {told:#?}");
+  assert_eq!(
+    told.iter().map(|told| told["room"].as_i64().unwrap()).collect::<BTreeSet<_>>(),
+    [-700, -800].into()
+  );
+
+  let said = order(&told[0]);
+
+  assert!(said.starts_with("WARNING overrun 1: deployment bmo-deploy-9 of web"), "{said}");
+  assert!(said.contains("test 20m of 15m, deploy 40m of 30m"), "{said}");
+  assert!(said.contains("Running now: suite (ran 20m, waited 0m)"), "{said}");
+
+  running["ending"] = json!({ "outcome": "failed", "why": "the gate failed" });
+  write(place.path(), &running);
+  units.running.lock().unwrap().clear();
+  watched(db, &vars, &NoBrain, &roots, &units).await.unwrap();
+
+  assert_eq!(told_as(&peers, "deploy-failed:").len(), 2, "the failure is told as before");
+}
+
+/// A testbed that answers nothing.
+struct Unread;
+
+impl Line for Unread {
+  async fn status(&self, _: &Path) -> Option<Value> {
+    None
+  }
 }

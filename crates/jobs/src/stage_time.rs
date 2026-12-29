@@ -12,6 +12,7 @@ use bmo_agency_client::RunWait;
 use futures_util::future::join_all;
 use policy::fill_marks;
 use policy::job_checks::JOB_CHECKS;
+use policy::overruns::{OVERRUNS, Source};
 use policy::stage_time::STAGE_TIME;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ use serde_json::Value;
 use agency_server::outbox;
 use agency_server::outbox::instruction;
 use agency_server::outbox::{Keep, Notice};
+use agency_server::overrun_settings;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
 use agency_server::queue::settings;
@@ -27,6 +29,8 @@ use agency_server::queue::settings;
 use crate::agency;
 use crate::agency::RunWaits;
 use crate::job_checks::holds_word;
+use crate::overruns;
+use crate::overruns::{Command, Seen, Subject};
 use crate::pipeline_graph::Progress;
 
 /// The event and the kind's first word of the notice.
@@ -66,6 +70,9 @@ pub struct Ran {
   pub since: i64,
   pub seen: i64,
   pub running: bool,
+  /// Of the time taken, what it stood waiting in the testbed's line.
+  #[serde(default)]
+  pub waited: i64,
 }
 
 impl Ran {
@@ -118,13 +125,16 @@ impl Account {
     self.runs.iter_mut().for_each(|ran| ran.running = false);
 
     for (command, since) in standing {
+      let waited = if part == Some(Part::Queue) { passed } else { 0 };
+
       match self.runs.iter_mut().find(|ran| ran.since == *since && ran.command == *command) {
-        Some(ran) => (ran.seen, ran.running) = (now, true),
+        Some(ran) => (ran.seen, ran.running, ran.waited) = (now, true, ran.waited + waited),
         None => self.runs.push(Ran {
           command: command.clone(),
           since: *since,
           seen: now,
           running: true,
+          waited,
         }),
       }
     }
@@ -154,6 +164,40 @@ impl Account {
     };
 
     (passed > self.told_minutes).then_some(passed)
+  }
+
+  /// The time worked on the stage so far.
+  fn worked_ms(&self) -> i64 {
+    self.model_ms + self.checks_ms + self.queue_ms + self.other_ms
+  }
+
+  // The commands running in the stage, each with the minutes it has run and waited.
+  fn running(&self) -> Vec<Command> {
+    self
+      .runs
+      .iter()
+      .filter(|ran| ran.running)
+      .map(|ran| Command {
+        command: ran.command.clone(),
+        ran: (ran.took() - ran.waited).max(0) / 60_000,
+        waited: ran.waited / 60_000,
+      })
+      .collect()
+  }
+
+  // Where the stage's time went, in the overrun warning's words.
+  fn spent(&self) -> String {
+    let [model, checks, queue, other] = self.minutes();
+
+    fill_marks(
+      &OVERRUNS.words.spent,
+      &[
+        ("model", &model.to_string()),
+        ("checks", &checks.to_string()),
+        ("queue", &queue.to_string()),
+        ("other", &other.to_string()),
+      ],
+    )
   }
 
   pub fn told(&mut self, threshold: u64) {
@@ -290,26 +334,58 @@ fn commands_of(wait: &RunWait) -> impl Iterator<Item = (String, i64)> + '_ {
 pub trait Line: Sync {
   /// The testbed's status as `checkout` reads it; none where it gave no answer in time.
   fn status(&self, checkout: &Path) -> impl Future<Output = Option<Value>> + Send;
+
+  /// The test runs of `checkout`, or of a deployment's `unit`, those still running and those begun since `since`,
+  /// newest first; none where the testbed does not tell them.
+  fn runs(
+    &self,
+    checkout: Option<&Path>,
+    unit: Option<&str>,
+    since: i64,
+  ) -> impl Future<Output = Option<Vec<Value>>> + Send {
+    let _ = (checkout, unit, since);
+
+    std::future::ready(None)
+  }
 }
 
-/// The lines as the testbed's `status` verb tells them on this machine.
+/// The lines and runs as the testbed's `status` and `runs` verbs tell them on this machine.
 pub struct Testbed;
 
 impl Line for Testbed {
   async fn status(&self, checkout: &Path) -> Option<Value> {
-    let asked = tokio::process::Command::new(TESTBED)
-      .args(["status", "--json"])
-      .current_dir(checkout)
-      .stdin(std::process::Stdio::null())
-      .kill_on_drop(true)
-      .output();
-    let output = tokio::time::timeout(Duration::from_secs(STAGE_TIME.testbed_seconds), asked)
-      .await
-      .ok()?
-      .ok()?;
+    let mut asked = tokio::process::Command::new(TESTBED);
 
-    output.status.success().then(|| serde_json::from_slice(&output.stdout).ok()).flatten()
+    asked.args(["status", "--json"]).current_dir(checkout);
+    answered(asked).await
   }
+
+  async fn runs(&self, checkout: Option<&Path>, unit: Option<&str>, since: i64) -> Option<Vec<Value>> {
+    let mut asked = tokio::process::Command::new(TESTBED);
+
+    asked.args(["runs", "--json", "--since", &since.to_string()]);
+
+    if let Some(checkout) = checkout {
+      asked.arg("--checkout").arg(checkout);
+    }
+
+    if let Some(unit) = unit {
+      asked.args(["--unit", unit]);
+    }
+
+    answered(asked).await?["items"].as_array().cloned()
+  }
+}
+
+// The JSON a testbed verb answers in time.
+async fn answered(mut asked: tokio::process::Command) -> Option<Value> {
+  let output = asked.stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+  let output = tokio::time::timeout(Duration::from_secs(STAGE_TIME.testbed_seconds), output)
+    .await
+    .ok()?
+    .ok()?;
+
+  output.status.success().then(|| serde_json::from_slice(&output.stdout).ok()).flatten()
 }
 
 fn listed(value: &Value) -> Vec<Value> {
@@ -392,6 +468,7 @@ struct Open {
   // Whether a check or a merge stands in it, in the background beside the model too.
   steps: bool,
   standing: BTreeSet<(String, i64)>,
+  runs: BTreeSet<String>,
 }
 
 struct Job {
@@ -451,8 +528,10 @@ async fn open_jobs(db: &DatabaseConnection, waits: &RunWaits) -> Result<BTreeMap
       doing: Doing::Uncounted,
       steps: false,
       standing: BTreeSet::new(),
+      runs: BTreeSet::new(),
     });
 
+    open.runs.insert(name.clone());
     open.started = open.started.min(started);
     let send = doing(wait);
     let commands: Vec<(String, i64)> = wait.into_iter().flat_map(commands_of).collect();
@@ -538,6 +617,7 @@ async fn count_job(
   id: i64,
   job: Job,
   line: &impl Line,
+  watched: Option<&Asked>,
   now: i64,
 ) -> Result<(), String> {
   let key = format!("{ACCOUNTS_KEY}{id}");
@@ -547,17 +627,16 @@ async fn count_job(
       None => BTreeMap::new(),
     };
   let asks_line = !job.held && job.stages.values().any(|open| open.steps);
-  let checkouts: Vec<PathBuf> = match asks_line {
-    true => crate::job_review::held_checkouts(db, id, job.assignment)
-      .await
-      .into_iter()
-      .map(|(_, path)| path)
-      .collect(),
+  let held = match asks_line || watched.is_some() {
+    true => crate::job_review::held_checkouts(db, id, job.assignment).await,
     false => Vec::new(),
   };
+  let repository = held.first().map(|(repository, _)| repository.clone());
+  let checkouts: Vec<PathBuf> = held.into_iter().map(|(_, path)| path).collect();
   let asked = match job.stages.values().any(|open| open.doing == Doing::Merge) {
     true => checkouts.as_slice(),
-    false => checkouts.get(..1).unwrap_or_default(),
+    false if asks_line => checkouts.get(..1).unwrap_or_default(),
+    false => &[],
   };
   let statuses = join_all(asked.iter().map(|checkout| line.status(checkout))).await;
   let waiting = statuses
@@ -565,6 +644,7 @@ async fn count_job(
     .and_then(Option::as_ref)
     .map_or(0, |status| steps_waiting(status, &checkouts));
   let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
+  let mut reading = Reading::default();
 
   for (stage, open) in job.stages {
     let part = match job.held {
@@ -576,16 +656,123 @@ async fn count_job(
 
     account.count(now, open.started, part, waiting, &open.standing);
 
+    // Watched overruns take this notice's place; the threshold still passes, so none is owed late.
     if let Some(threshold) = account.due()
-      && tell(db, vars, id, job.item, &stage, account).await
+      && (watched.is_some() || tell(db, vars, id, job.item, &stage, account).await)
     {
       account.told(threshold);
     }
+
+    if watched.is_some() && !job.held {
+      reading.add(open, account, now);
+    }
+  }
+
+  if let Some(asked) = watched
+    && !job.held
+  {
+    let subject = Subject::Job {
+      job: id,
+      item: job.item,
+    };
+    let held_back = reading.runs.iter().any(|run| asked.runs.contains(run));
+
+    reading.seen.items = vec![job.item];
+    reading.seen.checkouts = checkouts;
+    overrun(db, vars, subject, repository.as_deref(), reading, held_back, now).await?;
   }
 
   let kept = serde_json::to_string(&accounts).map_err(|why| why.to_string())?;
 
   settings::set(db, &key, &kept).await.map_err(|why| why.detail)
+}
+
+// The runs a question about a run past its time still stands for, each with its parent.
+struct Asked {
+  runs: BTreeSet<String>,
+}
+
+async fn asked(db: &DatabaseConnection) -> Result<Asked, String> {
+  let rows = store::all(
+    db,
+    r#"SELECT c."run", c."parent" FROM "clock_asks" a JOIN "run_clocks" c ON c."run" = a."run"
+        WHERE a."closed_at" IS NULL"#,
+    vec![],
+  )
+  .await
+  .map_err(|why| why.detail)?;
+  let runs = rows
+    .iter()
+    .flat_map(|row| ["run", "parent"].map(|name| row.try_get::<Option<String>>("", name).ok().flatten()))
+    .flatten()
+    .collect();
+
+  Ok(Asked { runs })
+}
+
+// What one watched reading of a job takes to its overrun.
+#[derive(Default)]
+struct Reading {
+  stage_ms: i64,
+  commands: Vec<(&'static str, i64)>,
+  runs: BTreeSet<String>,
+  seen: Seen,
+}
+
+impl Reading {
+  // The stage worked longest gives the stage's time, where it went and its beginning.
+  fn add(&mut self, open: Open, account: &Account, now: i64) {
+    for (command, since) in &open.standing {
+      if let Some(kind) = OVERRUNS.command_kind(&one_line(command))
+        && *since > 0
+      {
+        self.commands.push((&kind.name, now - since));
+      }
+    }
+
+    if self.seen.since == 0 || account.worked_ms() > self.stage_ms {
+      self.stage_ms = account.worked_ms();
+      self.seen.since = open.started;
+      self.seen.spent = vec![account.spent()];
+    }
+
+    self.seen.running.extend(account.running());
+    self.runs.extend(open.runs);
+  }
+}
+
+// The job's times held against their limits, a row opened for its orderer where one is newly past.
+async fn overrun(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  subject: Subject<'_>,
+  repository: Option<&str>,
+  mut reading: Reading,
+  asked: bool,
+  now: i64,
+) -> Result<(), String> {
+  let stage_kinds = OVERRUNS.kinds.iter().filter(|kind| kind.source == Source::Stage);
+  let mut taken: Vec<(&str, i64)> =
+    stage_kinds.map(|kind| (kind.name.as_str(), reading.stage_ms)).collect();
+
+  taken.append(&mut reading.commands);
+
+  // A command asked about as overdue is judged by that question first.
+  let held_back = |kind: &str| {
+    asked && OVERRUNS.kind(kind).is_some_and(|kind| kind.source == Source::Command)
+  };
+  let found = overruns::read(db, subject, repository, &taken, held_back, &reading.seen, now).await?;
+
+  if found.row.is_some() || found.over.is_empty() {
+    return Ok(());
+  }
+
+  let Subject::Job { job, .. } = subject else { return Ok(()) };
+  let (member, _) = crate::control::work::job(db, job).await.map_err(|why| why.error)?;
+  let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
+  let heard = [(orderer.room, orderer.ordered_by)];
+
+  overruns::open(db, subject, repository, &found.over, &heard, &reading.seen, now).await
 }
 
 /// One reading at `now` of every live job's open runs, as `waits` and `line` tell them: each stage's account
@@ -598,7 +785,11 @@ pub async fn count(
   now: i64,
 ) -> Result<(), String> {
   let jobs = open_jobs(db, waits).await?;
-  let counted = jobs.into_iter().map(|(id, job)| count_job(db, vars, id, job, line, now));
+  let watched = match overrun_settings::watch(db).await {
+    true => Some(asked(db).await?),
+    false => None,
+  };
+  let counted = jobs.into_iter().map(|(id, job)| count_job(db, vars, id, job, line, watched.as_ref(), now));
 
   for why in join_all(counted).await.into_iter().filter_map(Result::err) {
     eprintln!("stage time: {why}");

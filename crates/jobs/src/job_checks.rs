@@ -110,6 +110,14 @@ pub struct Ledger {
   marked: Option<(String, Looping)>,
 }
 
+/// Each check of `job` failing now over checkouts that did not change, with how many runs failed.
+pub async fn failing(db: &DatabaseConnection, job: i64) -> Vec<(String, u64)> {
+  let kept = settings::get(db, &ledger_key(job)).await.ok().flatten();
+  let ledger: Ledger = kept.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
+
+  ledger.streaks.into_values().map(|streak| (streak.command, streak.runs)).collect()
+}
+
 /// What one finished check did to a job's ledger: whether a mark standing was put away by it, and the mark it
 /// put where the bounds were crossed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -16,10 +16,10 @@ use crate::support::peers::{Peers, item, stand};
 use crate::support::rows;
 use crate::support::scratch::Scratch;
 
-const T0: i64 = 1_795_000_000_000;
-const STEP: i64 = 300_000;
+pub(crate) const T0: i64 = 1_795_000_000_000;
+pub(crate) const STEP: i64 = 300_000;
 
-fn wait(run: &str, in_command: bool, parked: bool, held: &[&str], left: &[&str]) -> RunWait {
+pub(crate) fn wait(run: &str, in_command: bool, parked: bool, held: &[&str], left: &[&str]) -> RunWait {
   let shell =
     |(at, command): (usize, &&str)| json!({ "task": format!("t{at}"), "command": command, "at": T0 });
   let commands: Vec<Value> = held.iter().map(|command| json!({ "command": command, "at": T0 })).collect();
@@ -205,15 +205,15 @@ impl Line for Lines {
   }
 }
 
-struct Stand {
-  scratch: Scratch,
-  peers: Peers,
-  vars: BTreeMap<String, String>,
+pub(crate) struct Stand {
+  pub(crate) scratch: Scratch,
+  pub(crate) peers: Peers,
+  pub(crate) vars: BTreeMap<String, String>,
 }
 
 impl Stand {
   // Job 61 of item 71, its open run 100 of stage 2 named `job-61`.
-  async fn new() -> Self {
+  pub(crate) async fn new() -> Self {
     let scratch = Scratch::new().await;
     let (peers, vars) = stand().await;
 
@@ -257,12 +257,12 @@ impl Stand {
       .await;
   }
 
-  async fn change(&self, sql: &str) {
+  pub(crate) async fn change(&self, sql: &str) {
     self.scratch.run(sql, vec![]).await;
   }
 
   // A reading of `waits` every five minutes from the reading `from` to the reading `to`.
-  async fn read(&self, from: i64, to: i64, waits: &[RunWait], lines: &Lines) {
+  pub(crate) async fn read(&self, from: i64, to: i64, waits: &[RunWait], lines: &impl Line) {
     let waits = RunWaits::of(waits.to_vec());
 
     for reading in from..=to {
@@ -270,7 +270,7 @@ impl Stand {
     }
   }
 
-  fn told(&self) -> Vec<String> {
+  pub(crate) fn told(&self) -> Vec<String> {
     let told = self.peers.lock().unwrap().instructed();
 
     told.iter().map(|notice| notice["said"]["order"].as_str().unwrap().to_owned()).collect()
