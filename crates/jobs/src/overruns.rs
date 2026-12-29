@@ -253,8 +253,7 @@ pub async fn open(
   for (room, supervisor) in heard {
     store::run(
       db,
-      r#"INSERT INTO "job_overrun_recipients" ("overrun_id", "supervisor", "room_id") VALUES ($1, $2, $3)
-         ON CONFLICT DO NOTHING"#,
+      r#"INSERT INTO "job_overrun_recipients" ("overrun_id", "supervisor", "room_id") VALUES ($1, $2, $3)"#,
       vec![id.into(), supervisor.clone().unwrap_or_default().into(), (*room).into()],
     )
     .await
