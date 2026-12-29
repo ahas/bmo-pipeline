@@ -57,6 +57,9 @@ Files an item in the job service. It is raised as the account owner's own word a
   longer chooses a stage's role.
   `pipeline=<name>` picks the pipeline the job runs, one of where the item goes or a shared one; leave it out to run
   the default.
+  `goal=<id>` places the item under that goal of its queue; it is not the item's own `goal` text. Read the ids
+  with `project_goal`, naming `project` for a project's queue and leaving it out for a global one; leave the label
+  out where no goal fits.
   Where another item's finished investigation already settled this work's cause, the places to change and the
   tests, name it with `plan-from=<that item's number>`: its report is this item's plan, the job starts at the
   implementation, whose seat `agent` and `model` then name, and the verification is as ever. Where any of it is
