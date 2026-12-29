@@ -187,5 +187,13 @@ debug = false
 debug = false
 strip = "debuginfo"
 
+# Cargo reads profiles from this workspace alone, so a crate read by path from agency's repository takes its setting
+# here. A deployment waits on these: optimising them buys nothing the minutes of build are worth.
 [profile.release.package.agency-jobs]
+opt-level = 1
+
+[profile.release.package.policy]
+opt-level = 0
+
+[profile.release.package.bmo-agency-client]
 opt-level = 1
