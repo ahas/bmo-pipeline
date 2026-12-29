@@ -1677,6 +1677,7 @@ dependencies = [
  "bmo-app-transport",
  "bmo-chain",
  "credential",
+ "futures-util",
  "libc",
  "policy",
  "regex",
