@@ -62,6 +62,12 @@ fn what_a_send_is_doing_is_read_off_what_it_stands_in() {
   assert_eq!(read(false, true, &[], &["cargo test"]), Doing::Check);
   assert_eq!(read(false, true, &[], &[]), Doing::Model, "a rest on a subagent");
   assert_eq!(read(false, true, &[], &["bun run dev"]), Doing::Other);
+
+  let run = "bmo testbed run -- ./script.sh";
+
+  assert_eq!(read(true, false, &[run], &[]), Doing::Check);
+  assert_eq!(read(false, true, &[], &[run]), Doing::Check);
+  assert_eq!(read(true, false, &["bmo wait run 4"], &[run]), Doing::Check);
 }
 
 #[test]
@@ -347,4 +353,27 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
   stand.change(r#"UPDATE "jobs" SET "state" = 'ended'"#).await;
   stand.read(8, 8, &working, &lines).await;
   assert_eq!(stand.accounts().await, None);
+}
+
+#[tokio::test]
+async fn a_testbed_runs_wait_for_its_turn_counts_to_the_line_and_its_run_to_the_checks() {
+  let stand = Stand::new().await;
+  let lines = |list: &str, held: Value| {
+    let mut lane = json!({ "holders": [], "waiting": [], "placed": [] });
+
+    lane[list] = json!([{ "checkout": "/w/pipeline", "pid": 1, "heldAt": held }]);
+    Lines(Some(json!({ "queues": { "items": [lane] } })))
+  };
+  let running = [wait("job-61", true, false, &["bmo testbed run -- ./script.sh"], &[])];
+  let counted = async || {
+    let account = stand.accounts().await.unwrap()["2"].clone();
+
+    ["queue_ms", "step_waits_ms", "checks_ms", "other_ms"].map(|part| account[part].as_i64().unwrap())
+  };
+
+  stand.read(1, 2, &running, &lines("waiting", Value::Null)).await;
+  assert_eq!(counted().await, [STEP * 2, STEP * 2, 0, 0]);
+
+  stand.read(3, 5, &running, &lines("holders", json!(T0))).await;
+  assert_eq!(counted().await, [STEP * 2, STEP * 2, STEP * 3, 0]);
 }
