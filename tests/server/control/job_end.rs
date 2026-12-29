@@ -158,6 +158,7 @@ async fn stand_in(
     ("GET", "/items/2224") => {
       let item = json!({
         "id": 2224,
+        "roomId": 90000001,
         "requesterName": "member",
         "labels": { "ordered-by": "supervisor-a" },
         "closeRecord": heard.record,
