@@ -800,7 +800,7 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
     None,
     None,
     json!({ "agentName": "sup-seven", "room": -7, "messages": [21], "title": "t", "goal": "g",
-            "queueName": "todo", "repository": "repo-seven" }),
+            "queueName": "todo", "repository": "repo-seven", "separate": true }),
   )
   .await;
 
