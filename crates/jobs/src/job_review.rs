@@ -9,6 +9,7 @@ mod diffs;
 mod heads;
 mod moves;
 mod opening;
+mod paid;
 mod plan;
 mod questions;
 mod record;

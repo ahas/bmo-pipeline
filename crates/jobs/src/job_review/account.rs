@@ -23,6 +23,12 @@ fn parted(report: &str) -> Account<'_> {
     Some(at) => (&report[..at], Some(&report[at + checks_head.len()..])),
     None => (report, None),
   };
+  // The paid calls are read anew for each report written, so what stands of an earlier one is dropped.
+  let paid_head = JOB_REVIEW.paid_calls_told.split("{permits}").next().unwrap_or_default();
+  let report = match report.rsplit_once(paid_head) {
+    Some((own, paid)) if paid.starts_with("- ") => own,
+    _ => report,
+  };
   // A heading of the worker's own that reads as the found one holds no list under it.
   let (report, found) = match report.rsplit_once(&JOB_REVIEW.run_on_heading) {
     Some((own, found)) if found.starts_with("- ") => (own, Some(found)),

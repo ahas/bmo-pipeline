@@ -1,6 +1,7 @@
 use super::account::{recorded_report, settled_report};
 use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, told_done, with_live_checks};
 use super::heads::{checkout_states, held_checkouts, held_heads, tell_heads};
+use super::paid::with_paid_calls;
 use super::plan::{settled_plan, settles_plan};
 use super::questions::put_blocked;
 use super::record::{entry, parts_entry};
@@ -153,7 +154,10 @@ pub async fn reported(
 
   // What was found beside the report, and the checks owed once the change is live, are written with it, since the
   // line the orderer is told names no words.
-  let written_words = if asked { words.to_owned() } else { told_with(words, &standing.found) };
+  let written_words = match asked {
+    true => words.to_owned(),
+    false => with_paid_calls(ground, id, told_with(words, &standing.found)).await,
+  };
   let written_words = with_live_checks(written_words, named_checks(&said));
 
   // The report of a stage a review node examines stands under the stage it was made at.

@@ -582,6 +582,107 @@ async fn the_checks_a_running_stage_named_ride_the_final_report_where_nothing_is
   );
 }
 
+// A permit of `job` with its calls, each `(cost_at, cost in millionths)`; one not granted spends nothing.
+async fn permit(scratch: &Scratch, id: i64, job: i64, granted: bool, calls: &[(Option<i64>, Option<i64>)]) {
+  scratch
+    .run(
+      r#"INSERT INTO "paid_call_permits" ("id", "run", "job", "item", "account", "key_file", "model", "purpose",
+           "calls", "usd_micros", "asked_at", "granted_at")
+         VALUES ($1, 'run', $2, 143, 1, 'paid-api-key', 'paid-model', 'a test', 5, $3, 1, $4)"#,
+      vec![id.into(), job.into(), (id == 1).then_some(500_000_i64).into(), granted.then_some(2_i64).into()],
+    )
+    .await;
+
+  for (cost_at, cost) in calls {
+    scratch
+      .run(
+        r#"INSERT INTO "paid_calls" ("permit", "sent_at", "status", "cost_at", "cost_micros")
+           VALUES ($1, 2, 200, $2, $3)"#,
+        vec![id.into(), (*cost_at).into(), (*cost).into()],
+      )
+      .await;
+  }
+}
+
+// The final report carries the granted permits of its job and of the job it was resumed from, once, above the
+// checks owed, with the calls of no known cost said; a report that ran on carries none, and the section an earlier
+// report held is not merged into the account (agency's docs/paid-calls.md, 「In the report」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_final_report_carries_the_paid_calls_once() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let check = "Read the new column on the live console.";
+
+  peers.lock().unwrap().items.insert(143, item(143, "leased", json!({ "roomId": -5 })));
+  peers.lock().unwrap().reviews.entry(143).or_default().push(json!({
+    "id": 1, "kind": "report", "stage": 2, "ref": "job:90", "actorName": "worker", "labels": {},
+    "body": "The work before the stop.\n\n## Paid calls\n\n- Permit 2: an earlier count",
+  }));
+  running_at(&scratch, "worker-pd", 97, 143, &fixed_plan(), 2).await;
+  scratch.run(r#"UPDATE "jobs" SET "resumed_from" = 90 WHERE "id" = 97"#, vec![]).await;
+  checkout_of(&scratch, home.path(), "worker-pd", false, false).await;
+  permit(&scratch, 1, 97, true, &[(Some(3), Some(12_300)), (None, None)]).await;
+  permit(&scratch, 2, 90, true, &[(Some(3), None)]).await;
+  permit(&scratch, 3, 97, false, &[]).await;
+
+  said_done(&ground, 97, &[check]).await;
+  agency_jobs::job_review::reported(&ground, 97, "Nothing in the repository needed to change.", None, true)
+    .await;
+
+  let ran_on = last_report(&peers, 143).unwrap();
+  assert!(
+    !ran_on.contains("## Paid calls"),
+    "a stage that runs on is not the final report: {ran_on}"
+  );
+  let kept: String = store::one(scratch.db(), r#"SELECT "report" FROM "jobs" WHERE "id" = 97"#, vec![])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get("", "report")
+    .unwrap();
+  assert!(!kept.contains("## Paid calls"), "the earlier section is not carried on: {kept}");
+
+  said_done(&ground, 97, &[]).await;
+  agency_jobs::job_review::reported(&ground, 97, "The result passes.", None, true).await;
+
+  assert_eq!(
+    last_report(&peers, 143).unwrap(),
+    format!(
+      "The result passes.\n\n## Paid calls\n\n\
+       - Permit 1: paid-model on `paid-api-key`, 2 of 5 calls, about $0.0123 of at most $0.5; the cost of 1 of \
+       the calls is not known, so the sum leaves them out\n\
+       - Permit 2: paid-model on `paid-api-key`, 1 of 5 calls, about $0.0000; the cost of 1 of the calls is not \
+       known, so the sum leaves them out\n\n\
+       ## Checks owed once it is live\n\nThe worker named these with `bmo job done`:\n- {check}"
+    )
+  );
+}
+
+// A close's report is written by the report's own path, and carries the paid calls as the verifier's does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_close_s_report_carries_the_paid_calls() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(144, item(144, "leased", json!({ "roomId": -5 })));
+  running_at(&scratch, "worker-pe", 98, 144, &fixed_plan(), 3).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_step" = 'close' WHERE "id" = 98"#, vec![])
+    .await;
+  permit(&scratch, 1, 98, true, &[]).await;
+
+  said_done(&ground, 98, &[]).await;
+  agency_jobs::job_review::reported(&ground, 98, "The close merged its commit.", None, true).await;
+
+  assert_eq!(
+    last_report(&peers, 144).unwrap(),
+    "The close merged its commit.\n\n## Paid calls\n\n\
+     - Permit 1: paid-model on `paid-api-key`, 0 of 5 calls, about $0.0000 of at most $0.5"
+  );
+}
+
 // The checks the verifier's own word names are kept with those named before and ride its final report in the record.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_checks_the_verifier_names_are_kept_on_the_final_record() {
