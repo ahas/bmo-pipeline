@@ -71,11 +71,19 @@
         "type": "integer",
         "format": "int64"
       },
-      "description": "The numbers of the messages this item answers, as they stand at the head of each line you were given, or of earlier messages of that room. Name them whenever your run holds more than one message; the item's conversation is those messages and no other. Left out where the run holds one, which is then the one, unless `answersNone` is true."
+      "description": "The numbers of the messages this item answers, as they stand at the head of each line you were given, lines from another room among them, or of earlier messages of such a room; one item's numbers are all of one room. Name them whenever your run holds more than one message; the item's conversation is those messages and no other. Left out where the run holds one, which is then the one, unless `answersNone` is true."
+    },
+    "askedIn": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int64",
+      "description": "The number of the room the item was asked in, as a line's head shows it (`[chat:<number>]`). Name it only where the numbers in `answering` stand in several rooms, or, with `answersNone`, where the item was asked for in a room but by no numbered message, as in a live talk."
     },
     "answersNone": {
       "type": "boolean",
-      "description": "True where the item answers none of the messages your run holds, such as a request handed over from a live talk or a fault you found yourself: no message is added, however many the run holds. Name no `answering` with it."
+      "description": "True where the item answers none of the messages your run holds, such as a request handed over from a live talk or a fault you found yourself: no message is added, however many the run holds. Name no `answering` with it. With no `askedIn` it is no room's request, so name `project` for a project's work that is in no repository."
     },
     "separate": {
       "type": "boolean",

@@ -30,17 +30,24 @@ Files an item in the job service. It is raised as the account owner's own word a
   in `answering`, each with who said it and when, as they were said. Name pieces only for words that stand in no
   message of those, such as a document's own terms or a word handed to you outside the room.
 - `answering`: the numbers of the messages this item answers, as they stand at the head of each line you were given,
-  or of earlier messages of that room. A number the room does not hold is refused and nothing is filed.
+  lines from another room among them, or of earlier messages of such a room. One item's numbers are all of one room,
+  and that room is the one the item was asked in, not the room your turn answers. Numbers no one room holds are
+  refused and nothing is filed.
   Your run holds the messages it started on and those pushed into it since; name the ones this item answers whenever
   it holds more than one, and the item's conversation is those messages and no other. Left out where the run holds
   one, which is then the one. A run holding several, with none named and no `answersNone`, is refused rather than
   guessed at.
+- `askedIn`: the number of the room the item was asked in, as a line's head shows it (`[chat:<number>]`). Name it
+  only where the numbers in `answering` stand in several rooms, or, with `answersNone`, where the item was asked for
+  in a room but by no numbered message, as in a live talk.
 - `answersNone`: true where the item answers none of the messages your run holds, such as a request handed over from
   a live talk or a fault you found yourself. No message is added, however many the run holds; name no `answering`
-  with it.
+  with it. With no `askedIn` it is no room's request (a supervisor of one room files for that room all the same), so
+  name `project` for a project's work that is in no repository.
 - `separate`: one request is filed once. A filing answering a message that an unfinished item of yours was filed
-  for, or, answering none, made within two hours of an item another of your sessions filed for the same room, is
-  refused `already-filed` with that item's number. Set `separate` true only where this is other work than it.
+  for, or, answering none, made within two hours of an item another of your sessions filed for the same room (for
+  work asked in no room, in the same queue for the same repository), is refused `already-filed` with that item's
+  number. Set `separate` true only where this is other work than it.
 - `queueName` (required): the queue it is filed in. Where a queue's owner answers for the room, or for the project
   holding the repository, the item goes to that queue and scope, whatever `queueName` names.
 - `repository`: the repository the work is in, exactly as `bmo repository list` names it, so only that
@@ -49,7 +56,7 @@ Files an item in the job service. It is raised as the account owner's own word a
   label `repositories` naming every repository it reaches, comma-separated.
 - `project`: usually left out, since work in a repository one project holds goes to that project's queue from any
   room. Name the project's id where several hold the repository, or for a project's work in no repository; `none`
-  says the work is no project's. A filing from no room takes no id.
+  says the work is no project's.
 - `labels`: strings. Name the first stage's agent or model with `agent=<name>` or `model=<model>`; name a later
   stage's seat with `agent-<stage>=<name>` or `model-<stage>=<model>`, its stage key under
   `policy/job-review.toml` (`investigation`, `implementation`, `verification`). The plan's stages run as the scout,
@@ -199,7 +206,10 @@ why.
 | `this session is held by no supervisor` | Call from a supervisor's session; nothing was filed, stopped or reviewed. |
 | `Your run holds the messages ...` | Name the messages this call answers, each one of those the sentence lists, in `answering`, or set `answersNone` where it answers none, and call again. |
 | `already-filed` | The item the sentence names holds this request already: leave it or `rewrite_item` it, and file again with `separate` only where this is other work. |
-| `unknown-message` | Name in `answering` only numbers standing at the head of lines of this room, and call again. |
+| `unknown-message` | No one room holds every number: name in `answering` only numbers standing at the head of lines of one room (of this room for `rewrite_item`), or set `answersNone`, and call again. |
+| `unknown-room` | `askedIn` names a room you do not answer: name the number at a line's head, or leave it out. |
+| `room-ambiguous` | The numbers stand in several rooms, which the sentence lists: name the one the item was asked in, in `askedIn`, and call again. |
+| `project-unnamed` | The item was asked in no room and names no repository: name `project`, the project's id or `none`, and call again. |
 | `bad-request` | Fix the argument the sentence names and call again. |
 | `no-plan` | The item `plan-from` names gives no plan, for the reason the sentence says: file again once its investigation has finished, name the right item, or leave the label off so this one is investigated. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |

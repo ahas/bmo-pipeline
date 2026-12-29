@@ -34,7 +34,20 @@ async fn job_service() -> String {
 
     (StatusCode::OK, axum::Json(item))
   });
-  let app = Router::new().route("/items/{id}", held);
+  // A filing reads what stands unfinished and raises its item; the receiver's answer for a message is another room.
+  let list = get(|| async { axum::Json(json!({ "items": [], "more": false })) }).post(
+    |axum::Json(item): axum::Json<Value>| async move {
+      (
+        StatusCode::CREATED,
+        axum::Json(json!({ "id": 1, "state": "open", "scope": item["scope"] })),
+      )
+    },
+  );
+  let rooms = get(|| async { axum::Json(json!({ "rooms": [-8] })) });
+  let app = Router::new()
+    .route("/items/{id}", held)
+    .route("/items", list)
+    .route("/supervisors/{name}/asked-rooms", rooms);
 
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -66,9 +79,12 @@ fn asks(agent: &str, item: i64) -> [(&'static str, Value); 8] {
 async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
+  let services = job_service().await;
   let vars = BTreeMap::from([
-    ("BMO_JOB_URL".to_owned(), job_service().await),
+    ("BMO_JOB_URL".to_owned(), services.clone()),
     ("BMO_JOB_TOKEN".to_owned(), "job-token".to_owned()),
+    ("BMO_RECEIVER_URL".to_owned(), services),
+    ("BMO_RECEIVER_TOKEN".to_owned(), "secret".to_owned()),
   ]);
   let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
   let port = front(ground).await;
@@ -123,6 +139,22 @@ async fn a_supervisor_of_one_room_works_the_items_of_its_room_alone() {
 
     assert!(refused(&answer), "a filing from {room}: {answer:?}");
   }
+
+  // Answering no message, its filing is the room's all the same; another room's message is not its to file.
+  let filing = |more: Value| {
+    let mut body = json!({ "agentName": "of-the-room", "room": ROOM, "title": "t", "goal": "g",
+                           "queueName": "todo" });
+
+    body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    body
+  };
+  let answer = post("/item-filings", filing(json!({}))).await;
+
+  assert_eq!((answer.0, &answer.1["scope"]), (201, &json!("-7")), "{answer:?}");
+
+  let answer = post("/item-filings", filing(json!({ "messages": [21] }))).await;
+
+  assert!(refused(&answer), "{answer:?}");
 
   let answer = post(
     "/item-rewrites",

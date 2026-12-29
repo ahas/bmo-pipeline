@@ -202,7 +202,9 @@ async fn a_call_carries_the_messages_pushed_into_its_run_and_only_those_it_names
   .unwrap();
   let held = held_in(place.path());
 
-  let filed = call_with(&control, &held, &full_name("file_item"), filing(json!([43, 41]))).await;
+  let mut named = filing(json!([43, 41]));
+  named["askedIn"] = json!(-8);
+  let filed = call_with(&control, &held, &full_name("file_item"), named).await;
   let rewrote = call_with(&control, &held, &full_name("rewrite_item"), instruction(json!([42, 42]))).await;
 
   assert!(!filed.is_error, "{}", filed.plain());
@@ -215,6 +217,7 @@ async fn a_call_carries_the_messages_pushed_into_its_run_and_only_those_it_names
     json!([43, 41]),
     "each named message once, in the order it was named"
   );
+  assert_eq!((&asked[0].1["room"], &asked[0].1["askedIn"]), (&json!(-9), &json!(-8)));
   assert_eq!(asked[1].1["messages"], json!([42]), "a number named twice is carried once");
 }
 

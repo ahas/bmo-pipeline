@@ -1,9 +1,9 @@
-//! An item a supervisor files (docs/api.md, 「assignments and jobs」): raised in the job service under the room
-//! the filing names, or in the queue the room's owner answers (「Hook points」), for the account the supervisor is
+//! An item a supervisor files (docs/api.md, 「assignments and jobs」): raised in the job service under the room it
+//! was asked in, or in the queue the room's owner answers (「Hook points」), for the account the supervisor is
 //! filed under and as that person's own raise, labelled with its filer where that is a supervisor, and carrying
-//! the words of the send that asked as the item's own conversation — the room and the message numbers the ask
-//! carries were read off the run record agency wrote for the calling program, so what the item says of where it
-//! was asked, who asked and in what words is agency's record and none of it the model's to write. The model
+//! the words that asked for it as the item's own conversation. The room asked in is the one the receiver says
+//! holds the messages the filing names, so what the item says of where it was asked, who asked and in what words
+//! is agency's record and none of it the model's to write. The model
 //! writes the item's goal and, where it says them, its background and what it found, and never a `brief`; the
 //! repository it names goes where a launch reads it, the item's `assigneeName`. An item a queue's owner places
 //! from a room that is not the queue's own takes none of that room's words, and its `asked-in` label names the room;
@@ -45,7 +45,7 @@ pub const ASKED_MESSAGES: &str = "asked-messages";
 /// The label naming the session that filed the item; the filing route's alone.
 pub const ASKED_SESSION: &str = "asked-session";
 
-/// How long an item another session filed for a room stands for a filing of that room that names no message.
+/// How long an item another session filed stands for a filing that names no message.
 const SAME_WORK_MS: i64 = 2 * 60 * 60 * 1000;
 
 /// How long the job service is waited on while the filing lock is held.
@@ -54,9 +54,6 @@ const JOB_WAIT: Duration = Duration::from_secs(30);
 /// Held from the reading of the unfinished items until the new one is raised, so two filings of one request do
 /// not both find it unfiled.
 static FILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The project a filing names to say its work is no project's.
-const NO_PROJECT: &str = "none";
 
 /// Why the words named are left out of an item whose queue and scope are another room's than it was asked in,
 /// whose readers are not that room's members; none where none were named.
@@ -87,14 +84,15 @@ pub fn assignee_of(ask: &ItemFilingAsk) -> Result<Option<&str>, String> {
 
 /// The item the job service is asked to raise: the ask as it came with its own words — the goal, the background
 /// where it names one, and `conversation` as the caller or the send's messages gave them — its queue the `place`
-/// the room's owner answered or the ask's own, and its scope that place's or the room the ask names, left out
-/// where neither gives one; its `account`, `ordered-by`, `asked-in` and `told-in` labels agency's alone, `asked-in`
-/// naming the ask's room where the place says the item went elsewhere, `told-in` naming it where the place says who
+/// the room's owner answered or the ask's own, and its scope that place's or `asked`, the room it was asked in,
+/// left out where neither gives one; its `account`, `ordered-by`, `asked-in` and `told-in` labels agency's alone,
+/// `asked-in` naming `asked` where the place says the item went elsewhere, `told-in` naming it where the place says who
 /// asked cannot see the queue's room, and its `assigneeName` the repository it names. A
 /// `brief` is written nowhere: an item raised from now holds three texts of its own, and the words that asked for
 /// it are the conversation, not a summary of them (`docs/api.md`, 「assignments and jobs」). `ordered-by` is the asking agent's name; the route takes it off where that agent is no supervisor.
 pub fn item_of(
   ask: &ItemFilingAsk,
+  asked: Option<i64>,
   conversation: &[ConversationPiece],
   place: Option<&RoomPlace>,
 ) -> Result<Value, String> {
@@ -114,19 +112,19 @@ pub fn item_of(
     labels.insert(ORDERED_BY.to_owned(), agent.to_owned());
   }
 
-  if let Some(room) = ask.room
+  if let Some(room) = asked
     && place.is_some_and(|place| place.placed.is_some())
   {
     labels.insert(ASKED_IN.to_owned(), room.to_string());
   }
 
-  if let Some(room) = ask.room
+  if let Some(room) = asked
     && place.is_some_and(|place| place.told_where_asked)
   {
     labels.insert(TOLD_IN.to_owned(), room.to_string());
   }
 
-  if let Some(room) = ask.room {
+  if let Some(room) = asked {
     let numbers = ask.messages.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
 
     labels.insert(ASKED_MESSAGES.to_owned(), format!("{room}:{numbers}"));
@@ -143,8 +141,7 @@ pub fn item_of(
     "labels": labels,
   });
 
-  if let Some(scope) =
-    place.map(|place| place.scope.clone()).or_else(|| ask.room.map(|room| room.to_string()))
+  if let Some(scope) = place.map(|place| place.scope.clone()).or_else(|| asked.map(|room| room.to_string()))
   {
     item["scope"] = Value::from(scope);
   }
@@ -184,14 +181,30 @@ fn asked_of(item: &Value) -> Option<(i64, Vec<i64>)> {
   ))
 }
 
-/// The item among the unfinished `open` ones that holds the request `ask` files: one of the same room answering a
-/// message the ask answers, or, for an ask answering none, one another session filed for that room within the
-/// last two hours, as a session opened on a talk's summary or a handoff would file it again.
-pub fn filed_already<'a>(ask: &ItemFilingAsk, open: &'a [Value], now: i64) -> Option<&'a Value> {
-  let room = ask.room?;
+/// The item among the unfinished `open` ones that holds the request `ask` files as `item`: one of the room
+/// `asked` answering a message the ask answers, or, for an ask answering none, one another session filed within
+/// the last two hours, as a session opened on a talk's summary or a handoff would file it again: for that room,
+/// or, asked in no room, in the same queue for the same assignee.
+pub fn filed_already<'a>(
+  ask: &ItemFilingAsk,
+  asked: Option<i64>,
+  item: &Value,
+  open: &'a [Value],
+  now: i64,
+) -> Option<&'a Value> {
+  let handed_on = |held: &Value| {
+    let theirs = held["labels"][ASKED_SESSION].as_str();
 
-  open.iter().find(|item| {
-    let Some((_, numbers)) = asked_of(item).filter(|(asked_in, _)| *asked_in == room) else {
+    given(ask.session.as_ref()).zip(theirs).is_some_and(|(mine, theirs)| mine != theirs)
+      && held["createdAt"].as_i64().is_some_and(|at| now - at < SAME_WORK_MS)
+  };
+
+  open.iter().find(|held| {
+    let Some(room) = asked else {
+      return ["queueName", "assigneeName"].iter().all(|field| held[field] == item[field])
+        && handed_on(held);
+    };
+    let Some((_, numbers)) = asked_of(held).filter(|(asked_in, _)| *asked_in == room) else {
       return false;
     };
 
@@ -199,22 +212,19 @@ pub fn filed_already<'a>(ask: &ItemFilingAsk, open: &'a [Value], now: i64) -> Op
       return ask.messages.iter().any(|number| numbers.contains(number));
     }
 
-    let theirs = item["labels"][ASKED_SESSION].as_str();
-
-    given(ask.session.as_ref()).zip(theirs).is_some_and(|(mine, theirs)| mine != theirs)
-      && item["createdAt"].as_i64().is_some_and(|at| now - at < SAME_WORK_MS)
+    handed_on(held)
   })
 }
 
 // The refusal of a filing `held` answers already; its sentence carries the whole of what the filer does next, the
 // one field every caller is handed.
-fn already_filed(held: &Value, ask: &ItemFilingAsk) -> Refused {
+fn already_filed(held: &Value, ask: &ItemFilingAsk, asked: Option<i64>) -> Refused {
   let id = held["id"].as_i64().unwrap_or_default();
   let title = held["title"].as_str().unwrap_or_default();
-  let why = if ask.messages.is_empty() {
-    "another session filed it for this room within the last two hours"
-  } else {
-    "it was filed for a message this call answers"
+  let why = match asked {
+    _ if !ask.messages.is_empty() => "it was filed for a message this call answers",
+    Some(_) => "another session filed it for this room within the last two hours",
+    None => "another session filed it in this queue for the same repository within the last two hours",
   };
 
   Refused::new(
@@ -225,6 +235,119 @@ fn already_filed(held: &Value, ask: &ItemFilingAsk) -> Refused {
     ),
   )
   .with_code("already-filed")
+}
+
+/// The room the item was asked in: where the filing names messages or `askedIn`, the one the receiver says holds
+/// them for the supervisor, the turn's room being no guess at it; else none, save for a supervisor bound to one
+/// room, which files for `bound_room`.
+async fn asked_room(
+  vars: &BTreeMap<String, String>,
+  ask: &ItemFilingAsk,
+  bound_room: Option<i64>,
+) -> Result<Option<i64>, Refused> {
+  if ask.messages.is_empty() && ask.asked_in.is_none() {
+    return Ok(bound_room);
+  }
+
+  let unread = |why: String| {
+    Refused::new(
+      StatusCode::BAD_GATEWAY,
+      format!("nothing was filed: the room it was asked in could not be read: {why}"),
+    )
+    .with_code("upstream-failed")
+  };
+  let receiver = agency_server::outbox::Receiver::of(vars).ok_or_else(|| {
+    unread("no receiver is named — set BMO_RECEIVER_URL and BMO_RECEIVER_TOKEN".to_owned())
+  })?;
+  let rooms = receiver
+    .asked_rooms(
+      ask.agent_name.trim(),
+      &ask.messages,
+      ask.room,
+      given(ask.session.as_ref()),
+      ask.asked_in,
+    )
+    .await
+    .map_err(unread)?;
+
+  if let [room] = rooms[..] {
+    return Ok(Some(room));
+  }
+
+  let listed = |numbers: &[i64]| numbers.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+  let messages = listed(&ask.messages);
+  let (code, why) = match ask.asked_in {
+    _ if !rooms.is_empty() => (
+      "room-ambiguous",
+      format!(
+        "several rooms fit message {messages}: {}. Name in `askedIn` the one it was asked in.",
+        listed(&rooms)
+      ),
+    ),
+    Some(room) if ask.messages.is_empty() => (
+      "unknown-room",
+      format!(
+        "`askedIn` names {room}, a room you do not answer. Name the number at the head of a line \
+         (`[chat:<number>]`), or leave `askedIn` out."
+      ),
+    ),
+    _ => (
+      "unknown-message",
+      format!(
+        "no room{} holds every message {messages}. Name in `answering` numbers standing at the head of lines of \
+         one room, or set `answersNone` where the item answers none.",
+        ask.asked_in.map(|room| format!(" {room}")).unwrap_or_default()
+      ),
+    ),
+  };
+
+  Err(Refused::new(StatusCode::UNPROCESSABLE_ENTITY, format!("nothing was filed: {why}")).with_code(code))
+}
+
+// What the queue's owner answers for a filing: a place, or none where no owner's queue is the item's.
+async fn queue_place(ground: &Ground, asked: RoomQueueAsk) -> Result<Option<RoomPlace>, Refused> {
+  match ground.hooks.ask::<RoomQueue>(asked).await {
+    RoomQueueAnswer::Place(place) => Ok(Some(place)),
+    RoomQueueAnswer::Nowhere => Ok(None),
+    RoomQueueAnswer::Declined(declined) => Err(
+      Refused::new(StatusCode::UNPROCESSABLE_ENTITY, declined.error)
+        .with_code(declined.code)
+        .with_recourse(None, declined.next),
+    ),
+    RoomQueueAnswer::Unanswered => Err(
+      Refused::new(StatusCode::BAD_GATEWAY, "the room's owner did not answer which queue the item goes to")
+        .with_code("upstream-failed"),
+    ),
+  }
+}
+
+// Refuses work asked in no room that names neither a repository nor a project, filed from a turn in a room whose
+// owner has a queue: nothing says whose it is, and filed as asked it would silently leave that queue.
+async fn project_unnamed(ground: &Ground, asked: RoomQueueAsk) -> Result<(), Refused> {
+  let turn = RoomQueueAsk {
+    room: asked.turn_room,
+    ..asked
+  };
+
+  match ground.hooks.ask::<RoomQueue>(turn).await {
+    RoomQueueAnswer::Nowhere => Ok(()),
+    RoomQueueAnswer::Place(_) | RoomQueueAnswer::Declined(_) => Err(
+      Refused::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "nothing was filed: it was asked in no room and names no repository, so nothing says it is this room's \
+         project's work. Name `project` and file again: the project's id, or `none` where the work is no \
+         project's.",
+      )
+      .with_code("project-unnamed"),
+    ),
+    RoomQueueAnswer::Unanswered => Err(
+      Refused::new(
+        StatusCode::BAD_GATEWAY,
+        "the room's owner did not answer which queue the item goes to",
+      )
+      .with_code("upstream-failed"),
+    ),
+  }
 }
 
 // The unfinished items the supervisor `agent` filed, every page of them.
@@ -420,13 +543,6 @@ impl Route for FileItem {
       Refused::new(StatusCode::BAD_REQUEST, format!("an item's filing: {why}")).with_code("bad-request")
     };
     let project = given(ask.project.as_ref());
-
-    if ask.room.is_none() && project.is_some_and(|project| project != NO_PROJECT) {
-      return Err(unfit(
-        "`project` chooses a queue for a room's filing, and this one names no room".to_owned(),
-      ));
-    }
-
     let goes_to = assignee_of(&ask).map_err(unfit)?;
 
     if let Some(repository) = given(ask.repository.as_ref())
@@ -471,47 +587,43 @@ impl Route for FileItem {
     }
 
     let upstream = |why: String| Refused::new(StatusCode::BAD_GATEWAY, why).with_code("upstream-failed");
-    // Which queue a filing belongs to is its owner's to answer; a filing naming no room asks no queue hook and
-    // is raised without a scope.
-    let place = match ask.room {
-      Some(room) => {
-        let asked = RoomQueueAsk {
-          room,
-          account,
-          repository: goes_to.map(str::to_owned),
-          repositories: lent.clone(),
-          by_repository: true,
-          project: project.map(str::to_owned),
-          bound_room: supervisor.as_ref().and_then(|supervisor| supervisor.bound_room),
-          messages: ask.messages.clone(),
-        };
+    let vars = call.ground().vars();
+    let asked =
+      asked_room(vars, &ask, supervisor.as_ref().and_then(|supervisor| supervisor.bound_room)).await?;
 
-        match call.ground().hooks.ask::<RoomQueue>(asked).await {
-          RoomQueueAnswer::Place(place) => Some(place),
-          RoomQueueAnswer::Nowhere => None,
-          RoomQueueAnswer::Declined(declined) => {
-            return Err(
-              Refused::new(StatusCode::UNPROCESSABLE_ENTITY, declined.error)
-                .with_code(declined.code)
-                .with_recourse(None, declined.next),
-            );
-          }
-          RoomQueueAnswer::Unanswered => {
-            return Err(upstream(
-              "the room's owner did not answer which queue the item goes to".to_owned(),
-            ));
-          }
-        }
-      }
-      None => None,
+    crate::control::room_bound::filing(call.ground(), &ask.agent_name, asked, &labels).await?;
+
+    // Which queue a filing belongs to is its owner's to answer.
+    let filing = RoomQueueAsk {
+      room: asked,
+      turn_room: ask.room,
+      account,
+      repository: goes_to.map(str::to_owned),
+      repositories: lent.clone(),
+      by_repository: true,
+      project: project.map(str::to_owned),
+      bound_room: supervisor.as_ref().and_then(|supervisor| supervisor.bound_room),
+      messages: ask.messages.clone(),
     };
+    let place = queue_place(call.ground(), filing.clone()).await?;
+
+    if place.is_none()
+      && asked.is_none()
+      && ask.room.is_some()
+      && goes_to.is_none()
+      && lent.is_empty()
+      && project.is_none()
+    {
+      project_unnamed(call.ground(), filing).await?;
+    }
+
     let placed = place.as_ref().and_then(|place| place.placed.clone());
     // The words the item was asked in are read before it is raised, so the item stands with them or is filed
     // without them saying why they did not come.
     let (conversation, words_refused) = if placed.is_some() {
       (vec![], withheld(&ask.conversation, &ask.messages))
     } else {
-      asked_words(call.ground().vars(), &ask.conversation, ask.room, &ask.messages, ask.named).await?
+      asked_words(vars, &ask.conversation, asked, &ask.messages, ask.named).await?
     };
     let raised_from = conversation.is_empty().then(|| ConversationPiece {
       message_id: None,
@@ -519,7 +631,7 @@ impl Route for FileItem {
       at: Some(agency_server::now_ms()),
       text: ask.goal.clone(),
     });
-    let item = item_of(&ask, &conversation, place.as_ref()).map_err(unfit)?;
+    let item = item_of(&ask, asked, &conversation, place.as_ref()).map_err(unfit)?;
     let mut item = with_account(item, account);
 
     // The job service takes only a supervisor's name under `ordered-by`.
@@ -529,7 +641,6 @@ impl Route for FileItem {
       labels.remove(ORDERED_BY);
     }
 
-    let vars = call.ground().vars();
     let (Some(url), Some(credential)) = (address(vars, "BMO_JOB_URL"), filing_credential(vars)) else {
       return Err(Refused::failed("no job service is named").with_code("upstream-failed"));
     };
@@ -554,8 +665,8 @@ impl Route for FileItem {
         .await
         .map_err(|why| upstream(format!("whether this was filed already could not be read: {why}")))?;
 
-      if let Some(held) = filed_already(&ask, &open, agency_server::now_ms()) {
-        return Err(already_filed(held, &ask));
+      if let Some(held) = filed_already(&ask, asked, &item, &open, agency_server::now_ms()) {
+        return Err(already_filed(held, &ask, asked));
       }
     }
 

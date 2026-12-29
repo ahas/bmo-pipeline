@@ -118,6 +118,7 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
         let ask = ItemFilingAsk {
           agent_name: agent,
           room,
+          asked_in: item.asked_in,
           messages,
           named: !item.answering.is_empty(),
           session: session.run_variable(SESSION_VARIABLE).filter(|id| !id.is_empty()),
