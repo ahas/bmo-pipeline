@@ -595,6 +595,24 @@ async fn ask_over_repeated_close(
   Ok(())
 }
 
+// The review's own blocked question for `why`, over the words under review; nothing where the job no longer stands
+// under review.
+pub(super) async fn ask_as_blocked(
+  ground: &Ground,
+  id: i64,
+  standing: &mut Standing,
+  why: &str,
+) -> Result<(), Refused> {
+  let words = last_words(&ground.db, id, standing).await?.unwrap_or_default();
+
+  if stands_blocked(&ground.db, id, standing, why, &words).await? {
+    put_blocked(ground, id, standing, why, &words, Heard::Report).await;
+    *standing = crate::job_review::standing(&ground.db, id).await?;
+  }
+
+  Ok(())
+}
+
 // The row put at a check whose words say the work is blocked for `why`, over `words`, any wait let go. False where
 // the job no longer stands under review.
 async fn stands_blocked(
@@ -652,13 +670,7 @@ pub(super) async fn held_for_steps(
   }
 
   if standing.rejections >= most_sent_back(standing) {
-    let why = &JOB_REVIEW.plan_unsettled;
-    let words = last_words(&ground.db, id, standing).await?.unwrap_or_default();
-
-    if stands_blocked(&ground.db, id, standing, why, &words).await? {
-      put_blocked(ground, id, standing, why, &words, Heard::Report).await;
-      *standing = crate::job_review::standing(&ground.db, id).await?;
-    }
+    ask_as_blocked(ground, id, standing, &JOB_REVIEW.plan_unsettled).await?;
 
     return Ok(true);
   }

@@ -3,7 +3,8 @@ use super::checks::{
   CHECK_DUE, Heard, Told, check_moved, check_owed, keep_live_checks, named_checks, tell_check, told_unowed,
 };
 use super::moves::{
-  Action, Handed, acted, close_sent, ending, held_for_steps, most_sent_back, passed, plan_for,
+  Action, Handed, acted, ask_as_blocked, close_sent, ending, held_for_steps, most_sent_back, passed,
+  plan_for,
 };
 use super::record::entry;
 use super::run_on::sent_back_open;
@@ -67,7 +68,8 @@ pub async fn owed_sends(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>)
 /// whose send said with `bmo job done` that the work is done pass it, the checks they named owed once it is live
 /// kept on the job, and the owner's ruling passes it too. A report whose send did not say it is answered with the
 /// policy's question; an answer whose send did not say it goes back to the job with that question, and is put to
-/// the owner once the work was sent back its most. Words saying the work is blocked whose question could not be put
+/// the owner once the work was sent back its most. A report that came back after such an answer with every checkout
+/// standing as it did is put to the supervisor as blocked work instead. Words saying the work is blocked whose question could not be put
 /// go to the orderer.
 /// Nothing is read off the words themselves.
 pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>) {
@@ -85,11 +87,24 @@ pub async fn self_review(ground: Arc<Ground>, sessions: Option<Arc<JobSessions>>
     let Ok(id) = row.try_get::<i64>("", "id") else { continue };
     let Ok(told) = row.try_get::<String>("", "review_told") else { continue };
     let Ok(told) = serde_json::from_str::<Told>(&told) else { continue };
-    let Ok(standing) = standing(db, id).await else { continue };
+    let Ok(mut standing) = standing(db, id).await else { continue };
 
     if let Said::Blocked { .. } = told.said {
       tell_check(db, ground.vars(), id, &standing, told.heard, &told.said).await;
       println!("job {id}: its send said its work is blocked, so its orderer examines it");
+      continue;
+    }
+
+    if told.still {
+      match ask_as_blocked(&ground, id, &mut standing, &JOB_REVIEW.stood_still).await {
+        Ok(()) => println!("job {id}: nothing moved since it was sent back, so its supervisor is asked"),
+        Err(why) => eprintln!("job {id}: its unmoved report was not put to the supervisor: {}", why.error),
+      }
+
+      if let Ok((member, _)) = job(db, id).await {
+        publish(&ground, "job.changed", member);
+      }
+
       continue;
     }
 

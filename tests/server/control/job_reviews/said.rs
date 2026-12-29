@@ -896,3 +896,123 @@ async fn only_a_question_to_the_investigation_asks_for_the_whole_plan() {
     assert_eq!(sent.contains(again), stage == 1, "{sent}");
   }
 }
+
+const LAST_REPORT: &str = "I still hand the guard to another worker.";
+
+// A job at its implementation whose sends never say the step done: its report is asked about, the answer is sent
+// back, and it reports again, `between` having run on its checkout before that last report. With no session to
+// carry them the sends stop the job, so it is stood running again as a carried send would stand it.
+async fn reported_again_after_a_sending_back(
+  scratch: &Scratch,
+  ground: &Arc<Ground>,
+  job: i64,
+  item_id: i64,
+  between: impl FnOnce(&std::path::Path),
+) {
+  let worker = format!("worker-{job}");
+  let home = tempfile::tempdir().unwrap();
+  let port = front(ground.clone()).await;
+
+  settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+    .await
+    .unwrap();
+  running_at(scratch, &worker, job, item_id, &fixed_plan(), 2).await;
+  checkout_of(scratch, home.path(), &worker, false, false).await;
+
+  let checkout = home.path().join(&worker);
+
+  std::fs::create_dir(checkout.join("notes")).unwrap();
+  std::fs::write(checkout.join("notes").join("guard.txt"), "draft\n").unwrap();
+
+  let report = async |words: &str| {
+    agency_jobs::job_review::reported(ground, job, words, None, true).await;
+    agency_jobs::job_review::self_review(ground.clone(), None).await;
+  };
+  let carried = async |step: &str| {
+    until_state(port, job, "stopped").await;
+    scratch
+      .run(
+        r#"UPDATE "jobs" SET "state" = 'running', "review_step" = $2, "review_check" = $3 WHERE "id" = $1"#,
+        vec![job.into(), step.into(), JOB_REVIEW.check.name.clone().into()],
+      )
+      .await;
+  };
+
+  report("The guard is not mine to change.").await;
+  carried("question").await;
+  report("Another worker has to take the guard.").await;
+  carried("work").await;
+  between(&checkout);
+  report(LAST_REPORT).await;
+}
+
+fn questions_put(peers: &Peers) -> Vec<Value> {
+  peers
+    .lock()
+    .unwrap()
+    .calls
+    .iter()
+    .filter(|call| call.method.as_str() == "POST" && call.path == "/questions")
+    .map(|call| call.body.clone())
+    .collect()
+}
+
+// A report that comes back after the question and the sending back with nothing moved is put to the supervisor
+// once, and is not sent back again (docs/job-review.md, 「The checks」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_with_nothing_moved_since_it_was_sent_back_is_put_to_the_supervisor() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers.lock().unwrap().items.insert(91, item(91, "leased", json!({ "roomId": -5 })));
+  reported_again_after_a_sending_back(&scratch, &ground, 51, 91, |_| {}).await;
+  agency_jobs::job_review::self_review(ground.clone(), None).await;
+
+  let asked = questions_put(&peers);
+
+  assert_eq!(asked.len(), 1, "one question is put: {asked:?}");
+  assert_eq!(asked[0]["supervisorOnly"], json!(true), "{asked:?}");
+
+  let text = asked[0]["text"].as_str().unwrap_or_default();
+
+  assert!(text.contains(&JOB_REVIEW.stood_still) && text.contains(LAST_REPORT), "{text}");
+  assert_eq!(owed_send(&scratch, 51).await[0], Value::Null, "no send goes out");
+  assert_eq!(scratch.count(r#"SELECT "rejections" FROM "jobs" WHERE "id" = 51"#, vec![]).await, 1);
+  told_of_no_check(&peers);
+}
+
+// A new commit, or an edit of a file already outside a commit, is work moved: the report is asked about as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_over_work_that_moved_since_it_was_sent_back_is_asked_about_as_before() {
+  use crate::support::git::{at, git};
+
+  let commit: fn(&std::path::Path) = |checkout| {
+    git(&["-C", &at(checkout), "commit", "-q", "--allow-empty", "-m", "guard"]);
+  };
+  let edit: fn(&std::path::Path) = |checkout| {
+    std::fs::write(checkout.join("notes").join("guard.txt"), "draft, then mended\n").unwrap();
+  };
+
+  for (job, item_id, moved) in [(52, 92, commit), (53, 93, edit)] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item_id, item(item_id, "leased", json!({ "roomId": -5 })));
+    reported_again_after_a_sending_back(&scratch, &ground, job, item_id, moved).await;
+
+    let owed = owed_send(&scratch, job).await;
+
+    assert_eq!(owed[0], json!("question"), "{owed}");
+    assert!(
+      owed[1].as_str().is_some_and(|words| words.contains(&JOB_REVIEW.self_question)),
+      "{owed}"
+    );
+    assert!(questions_put(&peers).is_empty(), "no question is put to the supervisor");
+  }
+}

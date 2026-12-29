@@ -74,17 +74,53 @@ pub(super) struct Told {
   /// What the send that brought the words made of the word that its work is done: unsaid for the owner's word.
   #[serde(default)]
   pub(super) said: Said,
+  /// How the job's checkouts stood as a send came back without the word that its work is done.
+  #[serde(default)]
+  stood: Option<BTreeMap<String, String>>,
+  /// Whether this report came back after an answer without the word, with every checkout standing as it did then.
+  #[serde(default)]
+  pub(super) still: bool,
 }
 
 impl Told {
   pub(super) fn now(heard: Heard, said: Said) -> String {
-    let told = Self {
+    Self::new(heard, said).written()
+  }
+
+  // What a send's words are told with: `stood` is how the checkouts stand now, `before` the row's earlier telling.
+  pub(super) fn after(
+    before: Option<&str>,
+    heard: Heard,
+    said: Said,
+    stood: Option<BTreeMap<String, String>>,
+  ) -> String {
+    let before = before.and_then(|told| serde_json::from_str::<Self>(told).ok());
+    let still = heard == Heard::Report
+      && said.left_undone()
+      && stood.is_some()
+      && before
+        .is_some_and(|told| told.heard == Heard::Answer && told.said.left_undone() && told.stood == stood);
+
+    Self {
+      stood,
+      still,
+      ..Self::new(heard, said)
+    }
+    .written()
+  }
+
+  fn new(heard: Heard, said: Said) -> Self {
+    Self {
       heard,
       at: agency_server::now_ms(),
       said,
-    };
+      stood: None,
+      still: false,
+    }
+  }
 
-    serde_json::to_string(&told).unwrap_or_default()
+  fn written(&self) -> String {
+    serde_json::to_string(self).unwrap_or_default()
   }
 }
 

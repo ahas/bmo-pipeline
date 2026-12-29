@@ -84,6 +84,13 @@ pub(crate) enum Said {
   },
 }
 
+impl Said {
+  // Whether the send came back without a word that stands, and without one that it is blocked.
+  pub(super) fn left_undone(&self) -> bool {
+    matches!(self, Self::Unsaid | Self::Moved)
+  }
+}
+
 /// The word that the step the job's send works is done, said with `bmo job done` (docs/job-review.md, 「The
 /// worker's word that the work is done」): refused while a checkout the job holds keeps files no commit took, else
 /// kept with where each checkout stands and the checks owed once the change is live, for the send's end to take.

@@ -1,4 +1,4 @@
-use super::run_on::{open_files, under_git};
+use super::run_on::{open_files, open_files_each, under_git};
 use super::standing::Standing;
 use crate::watches::{closes, deploy_flush};
 use agency_server::control::Refused;
@@ -207,6 +207,39 @@ pub(super) async fn held_heads(
   }
 
   heads
+}
+
+// How the job's git checkouts stand, by repository: each head, then every file outside a commit with its size and
+// modification time. None where a git checkout cannot be read or there is none to read, so neither counts as unmoved.
+pub(super) async fn checkout_states(
+  db: &DatabaseConnection,
+  id: i64,
+  assignment: i64,
+) -> Option<BTreeMap<String, String>> {
+  let mut states = BTreeMap::new();
+
+  for (repository, checkout) in held_checkouts(db, id, assignment).await {
+    if !checkout.is_dir() || !under_git(&checkout) {
+      continue;
+    }
+
+    let top = git_answer(&checkout, &["rev-parse", "--show-toplevel"]).await.ok()??;
+    let mut state = read_head(&checkout).await.ok()?;
+
+    for file in open_files_each(&checkout).await.ok()? {
+      let stamp = match std::fs::symlink_metadata(Path::new(&top).join(&file)) {
+        Ok(found) => format!("{} {:?}", found.len(), found.modified().ok()?),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => "gone".to_owned(),
+        Err(_) => return None,
+      };
+
+      state.push_str(&format!("\0{file}\0{stamp}"));
+    }
+
+    states.insert(repository, state);
+  }
+
+  (!states.is_empty()).then_some(states)
 }
 
 // How the job has the checkout one of its repositories is read in.

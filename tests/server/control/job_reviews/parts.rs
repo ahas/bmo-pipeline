@@ -42,7 +42,7 @@ async fn an_investigation_that_names_parts_hands_the_first_part_its_report() {
   );
   assert!(
     handed.words.contains("--did-part <the part's number>")
-      && handed.words.trim_end().ends_with("what stands in the way."),
+      && handed.words.trim_end().ends_with(part_ask_end()),
     "the part's number is asked for last: {}",
     handed.words
   );
@@ -112,7 +112,7 @@ async fn a_part_that_runs_on_to_the_next_part_keeps_its_session_and_no_other_sta
   assert!(!handed.words.contains("Part one is done."), "{}", handed.words);
   assert!(
     handed.words.contains("this send is part 2 of them: Mend its test")
-      && handed.words.trim_end().ends_with("what stands in the way."),
+      && handed.words.trim_end().ends_with(part_ask_end()),
     "the continued part is told its part and asked to name it: {}",
     handed.words
   );
@@ -1026,4 +1026,11 @@ async fn a_send_that_cannot_continue_its_session_holds_the_plan_once() {
       assert_eq!(carried.matches("The finding is the guard.").count(), 1, "stage {stage}: {carried}");
     }
   }
+}
+
+// What the policy asks last of a part's send, after the part's own number.
+fn part_ask_end() -> &'static str {
+  let ask = &policy::job_review::JOB_REVIEW.part_done_ask;
+
+  ask.rsplit_once("{part}").map_or(ask.as_str(), |(_, end)| end).trim_end()
 }

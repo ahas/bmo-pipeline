@@ -1,6 +1,6 @@
 use super::account::{recorded_report, settled_report};
 use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, told_done, with_live_checks};
-use super::heads::{held_checkouts, held_heads, tell_heads};
+use super::heads::{checkout_states, held_checkouts, held_heads, tell_heads};
 use super::plan::{settled_plan, settles_plan};
 use super::questions::put_blocked;
 use super::record::{entry, parts_entry};
@@ -90,6 +90,11 @@ pub async fn reported(
     },
     _ => said,
   };
+  let stood = match said.left_undone() {
+    true => checkout_states(db, id, standing.assignment).await,
+    false => None,
+  };
+  let told = Told::after(standing.told.as_deref(), heard, said.clone(), stood);
   let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
   let written = run(
     db,
@@ -112,7 +117,7 @@ pub async fn reported(
       output,
       cache_read,
       cache_write,
-      Told::now(heard, said.clone()).into(),
+      told.into(),
       review
         .as_ref()
         .map(|_| serde_json::to_string(&standing.stages).unwrap_or_default())

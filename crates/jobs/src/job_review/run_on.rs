@@ -290,8 +290,17 @@ pub(super) fn under_git(path: &std::path::Path) -> bool {
 
 /// The files a checkout holds outside any commit, by the path each stands at.
 pub(crate) async fn open_files(checkout: &std::path::Path) -> Result<Vec<String>, String> {
+  status_files(checkout, "normal").await
+}
+
+/// The same, with every file of an untracked folder named by itself rather than the folder alone.
+pub(super) async fn open_files_each(checkout: &std::path::Path) -> Result<Vec<String>, String> {
+  status_files(checkout, "all").await
+}
+
+async fn status_files(checkout: &std::path::Path, untracked: &str) -> Result<Vec<String>, String> {
   let output = tokio::process::Command::new("git")
-    .args(["status", "--porcelain", "-z"])
+    .args(["status", "--porcelain", "-z", &format!("--untracked-files={untracked}")])
     .current_dir(checkout)
     .stdin(std::process::Stdio::null())
     .output()
