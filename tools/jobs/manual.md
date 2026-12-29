@@ -1,4 +1,4 @@
-# agency/file_item, agency/rewrite_item, agency/stop_job, agency/move_job, agency/review_job
+# agency/file_item, agency/rewrite_item, agency/stop_job, agency/move_job, agency/review_job, agency/close_overrun
 
 Each call acts for the supervisor this session is held by; no argument names another agent. A filing and a further
 instruction carry the room and the messages named in `answering`, read off the run record agency wrote for the
@@ -235,3 +235,24 @@ why.
 | `awaits-owner` | The work waits on the owner's question; wait for his answer. |
 | `escalation-early` | Reject with what is to be done instead; escalate only once the work was sent back as often as the sentence names. |
 | `no-item` | No such item is filed; read the queue and name the item again. |
+
+## agency/close_overrun
+
+Closes an overrun a `job-overrun` warning told of, once its records are read. It is told again until closed.
+
+- `overrunId`: the number the warning names.
+- `found`: what was checked and found; `cause`: why the time went; `evidence`: the records, times and counts that
+  rests on. None may be empty.
+- `done`: `optimised`, `fixed`, `told-job` where the running job was told what to mend, `filed` where an item
+  mends it, or `left` where the time is what the work costs.
+- `fixItem`: for `filed` alone, an unfinished item.
+- `separate`: for `filed` alone, where the cause is another than that of the fix already open.
+
+Refusals: `bad-request`; `forbidden`, the warning was not told to you; `no-overrun`; `conflict`, closed already;
+`fix-already-filed`, naming the open item to give in `fixItem`; `upstream-failed`.
+
+```
+bmo use agency/close_overrun --json '{"overrunId": <id>, "found": "<found>", "cause": "<cause>", "done": "left", "evidence": "<records>"}'
+```
+
+Answer: `{"overrunId", "done", "fixItem", "closedAt"}`.

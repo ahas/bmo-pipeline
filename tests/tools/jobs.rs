@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::Path as Route;
 use axum::http::StatusCode;
 use axum::{Json, Router};
-use bmo_agency_client::{FileItem, ItemRewrite, MoveJob, ReviewJob, StopJob};
+use bmo_agency_client::{CloseOverrun, FileItem, ItemRewrite, MoveJob, ReviewJob, StopJob};
 use jobs_tool::{CAPABILITY, ENTRIES, NAMESPACE, call_with, full_name};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
@@ -408,6 +408,7 @@ fn the_manifest_declares_each_entry_as_the_tool_answers_it_and_each_schema_is_it
     ("stop_job.json", generated::<StopJob>()),
     ("move_job.json", generated::<MoveJob>()),
     ("review_job.json", generated::<ReviewJob>()),
+    ("close_overrun.json", generated::<CloseOverrun>()),
     ("rewrite_item.json", generated::<ItemRewrite>()),
   ] {
     let (properties, required) = shape(&file(name));

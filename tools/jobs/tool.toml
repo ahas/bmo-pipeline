@@ -55,3 +55,12 @@ description = "Answer the check due on a job's report under review: ask the work
 input = "review_job.json"
 manual = "manual.md"
 capabilities = ["jobs.file"]
+
+[[entry]]
+namespace = "agency"
+name = "close_overrun"
+title = "Close an overrun"
+description = "Close an overrun a warning told of, once its records are read: what was found, why the time went, what was done and the evidence, none empty; it is told again until closed. A refusal `fix-already-filed` names the open item mending the same kind of overrun on the repository: name that item in `fixItem`, or say `separate` for another cause."
+input = "close_overrun.json"
+manual = "manual.md"
+capabilities = ["jobs.file"]

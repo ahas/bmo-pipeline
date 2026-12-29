@@ -9,16 +9,17 @@ use std::path::PathBuf;
 
 use policy::fill_marks;
 use policy::overruns::OVERRUNS;
-use sea_orm::{DatabaseConnection, QueryResult, Value as Column};
+use sea_orm::{DatabaseConnection, QueryResult, TransactionTrait, Value as Column};
 use serde::{Deserialize, Serialize};
 
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::overrun_settings::{self, Limits};
 use agency_server::places::Ground;
-use agency_server::queue::orderer::Orderer;
+use agency_server::queue::orderer::{JobService, Orderer};
 use agency_server::queue::settings;
 
+use crate::item_states::DROPPED;
 use crate::job_notices::Order;
 use crate::stage_time::{Line, Testbed};
 use crate::watches::deploy_failures::{Heard, keyed_by_orderer};
@@ -232,8 +233,9 @@ pub async fn open(
     Subject::Job { job, item } => (Some(job), Some(item), None),
     Subject::Unit(unit) => (None, None, Some(unit)),
   };
+  let transaction = db.begin().await.map_err(read_fault)?;
   let row = store::one(
-    db,
+    &transaction,
     r#"INSERT INTO "job_overruns" ("job_id", "item_id", "unit", "repository", "kinds", "opened_at", "told_at")
        VALUES ($1, $2, $3, $4, $5, $6, 0) ON CONFLICT DO NOTHING RETURNING "id""#,
     vec![
@@ -252,7 +254,7 @@ pub async fn open(
 
   for (room, supervisor) in heard {
     store::run(
-      db,
+      &transaction,
       r#"INSERT INTO "job_overrun_recipients" ("overrun_id", "supervisor", "room_id") VALUES ($1, $2, $3)"#,
       vec![id.into(), supervisor.clone().unwrap_or_default().into(), (*room).into()],
     )
@@ -260,6 +262,7 @@ pub async fn open(
     .map_err(|why| why.detail)?;
   }
 
+  transaction.commit().await.map_err(read_fault)?;
   keep(db, id, seen).await
 }
 
@@ -287,7 +290,11 @@ async fn seen_of(db: &DatabaseConnection, id: i64) -> Result<Seen, String> {
 }
 
 // The keys a row's notices stand under, one a recipient where there are several.
-async fn let_go(db: &DatabaseConnection, vars: &BTreeMap<String, String>, id: i64) -> Result<(), String> {
+pub(crate) async fn let_go(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  id: i64,
+) -> Result<(), String> {
   let key = format!("{OVERRUN_EVENT}:{id}");
   let several = outbox::owed(db, &format!("{key}@")).await?;
 
@@ -342,7 +349,7 @@ async fn forget_closed(db: &DatabaseConnection) -> Result<(), String> {
   Ok(())
 }
 
-async fn recipients(db: &DatabaseConnection, id: i64) -> Result<Vec<Heard>, String> {
+pub(crate) async fn recipients(db: &DatabaseConnection, id: i64) -> Result<Vec<Heard>, String> {
   let rows = store::all(
     db,
     r#"SELECT "supervisor", "room_id" FROM "job_overrun_recipients" WHERE "overrun_id" = $1
@@ -383,6 +390,19 @@ async fn tell(
   };
   let several = heard.len() > 1;
 
+  // Reading the facts takes the testbed's time, in which the row may have been closed.
+  let open = store::one(
+    db,
+    r#"SELECT "id" FROM "job_overruns" WHERE "id" = $1 AND "closed_at" IS NULL"#,
+    vec![id.into()],
+  )
+  .await
+  .map_err(|why| why.detail)?;
+
+  if open.is_none() {
+    return Ok(());
+  }
+
   for to in &heard {
     let orderer = Orderer {
       room: to.0,
@@ -414,6 +434,119 @@ async fn tell(
   println!("overrun {id}: {} owed to its supervisors", warning.subject);
 
   Ok(())
+}
+
+/// One row as its closing reads it.
+pub(crate) struct Row {
+  pub repository: Option<String>,
+  pub kinds: Vec<Over>,
+  pub closed: bool,
+}
+
+/// The row numbered `id`, none where the store holds none.
+pub(crate) async fn row(db: &DatabaseConnection, id: i64) -> Result<Option<Row>, String> {
+  let row = store::one(
+    db,
+    r#"SELECT "repository", "kinds", "closed_at" FROM "job_overruns" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await
+  .map_err(|why| why.detail)?;
+
+  row
+    .map(|row| {
+      Ok(Row {
+        repository: row.try_get("", "repository").map_err(read_fault)?,
+        kinds: kinds_of(&row)?,
+        closed: row.try_get::<Option<i64>>("", "closed_at").map_err(read_fault)?.is_some(),
+      })
+    })
+    .transpose()
+}
+
+/// The items filed to mend one of `kinds` on `repository` that `service` holds unfinished.
+pub(crate) async fn open_fixes(
+  db: &DatabaseConnection,
+  service: &JobService,
+  repository: Option<&str>,
+  kinds: &[Over],
+) -> Result<BTreeSet<i64>, String> {
+  let rows = store::all(
+    db,
+    r#"SELECT "fix_item", "kinds" FROM "job_overruns"
+        WHERE "fix_item" IS NOT NULL AND "repository" IS NOT DISTINCT FROM $1"#,
+    vec![repository.into()],
+  )
+  .await
+  .map_err(|why| why.detail)?;
+  let mut filed = BTreeSet::new();
+
+  for row in rows {
+    if kinds_of(&row)?.iter().any(|held| kinds.iter().any(|over| over.kind == held.kind)) {
+      filed.insert(row.try_get::<i64>("", "fix_item").map_err(read_fault)?);
+    }
+  }
+
+  let mut open = BTreeSet::new();
+
+  for item in filed {
+    if service.item(item).await?.is_some_and(|held| !finished(&held)) {
+      open.insert(item);
+    }
+  }
+
+  Ok(open)
+}
+
+pub(crate) fn finished(item: &serde_json::Value) -> bool {
+  matches!(item["state"].as_str(), Some("done" | DROPPED))
+}
+
+/// What closes a row: who, what was found, why the time went, what was done, on what evidence, and the item filed
+/// to mend it.
+pub(crate) struct Finding<'a> {
+  pub by: &'a str,
+  pub found: &'a str,
+  pub cause: &'a str,
+  pub done: &'a str,
+  pub evidence: &'a str,
+  pub fix_item: Option<i64>,
+}
+
+/// The row numbered `id` closed on `finding` at `now`, its warnings not yet taken let go; false where somebody
+/// closed it first.
+pub(crate) async fn close(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  id: i64,
+  finding: Finding<'_>,
+  now: i64,
+) -> Result<bool, String> {
+  let closed = store::one(
+    db,
+    r#"UPDATE "job_overruns" SET "closed_at" = $2, "closed_by" = $3, "found" = $4, "cause" = $5, "done" = $6,
+              "evidence" = $7, "fix_item" = $8
+        WHERE "id" = $1 AND "closed_at" IS NULL RETURNING "id""#,
+    vec![
+      id.into(),
+      now.into(),
+      finding.by.into(),
+      finding.found.into(),
+      finding.cause.into(),
+      finding.done.into(),
+      finding.evidence.into(),
+      finding.fix_item.into(),
+    ],
+  )
+  .await
+  .map_err(|why| why.detail)?
+  .is_some();
+
+  if closed && let Err(why) = let_go(db, vars, id).await {
+    eprintln!("overrun {id}: closed, but its warning was not let go: {why}");
+  }
+
+  Ok(closed)
 }
 
 /// One pass at `now`: with the switch off, every open row closed and its notices let go; else every open row not

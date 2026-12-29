@@ -202,34 +202,14 @@ async fn filed(
   kinds: &[Over],
 ) -> Result<Vec<String>, String> {
   let Some(service) = JobService::of(vars) else { return Ok(Vec::new()) };
-  let rows = store::all(
-    db,
-    r#"SELECT "fix_item", "kinds" FROM "job_overruns"
-        WHERE "fix_item" IS NOT NULL AND "repository" IS NOT DISTINCT FROM $1 ORDER BY "id" DESC"#,
-    vec![repository.into()],
-  )
-  .await
-  .map_err(|why| why.detail)?;
-  let mut items = BTreeSet::new();
+  let open = super::open_fixes(db, &service, repository, kinds).await?;
 
-  for row in rows {
-    if super::kinds_of(&row)?
+  Ok(
+    open
       .iter()
-      .any(|held| kinds.iter().any(|over| over.kind == held.kind))
-    {
-      items.insert(row.try_get::<i64>("", "fix_item").map_err(super::read_fault)?);
-    }
-  }
-
-  let mut said = Vec::new();
-
-  for item in items {
-    if service.item(item).await?.is_some_and(|held| held["state"] != "done") {
-      said.push(fill_marks(&OVERRUNS.words.filed, &[("item", &item.to_string())]));
-    }
-  }
-
-  Ok(said)
+      .map(|item| fill_marks(&OVERRUNS.words.filed, &[("item", &item.to_string())]))
+      .collect(),
+  )
 }
 
 // The logs of the runs still going and of those that failed, the newest first.

@@ -71,7 +71,7 @@ command = '''
 set -eu
 rm -rf tools/jobs/.placed
 mkdir -p tools/jobs/.placed
-cp bin/jobs-tool tools/jobs/tool.toml tools/jobs/file_item.json tools/jobs/rewrite_item.json tools/jobs/stop_job.json tools/jobs/move_job.json tools/jobs/review_job.json tools/jobs/manual.md tools/jobs/.placed/
+cp bin/jobs-tool tools/jobs/tool.toml tools/jobs/file_item.json tools/jobs/rewrite_item.json tools/jobs/stop_job.json tools/jobs/move_job.json tools/jobs/review_job.json tools/jobs/close_overrun.json tools/jobs/manual.md tools/jobs/.placed/
 bmo-pocket put tools/jobs/.placed --placed --service agency --allow jobs.file
 '''
 

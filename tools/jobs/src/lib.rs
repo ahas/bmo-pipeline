@@ -1,12 +1,12 @@
-//! `jobs`: the supervisor's own filing, stopping, moving and reviewing, served by the tool host for a supervisor
+//! `jobs`: the supervisor's own filing, stopping, moving, reviewing and overrun closing, served by the tool host for a supervisor
 //! whose program stands on a node, which holds neither agency's address nor its token (docs/tools.md, 「The job
 //! tools on a node」). Each call is one route of agency's server, asked at home for the supervisor the session's
 //! record is held by, as the supervisor's own server asks it for the agent it was started for.
 
 use bmo_agency_client::{
-  AgencyClient, ClientFailure, FILE_ITEM, FileItem, ItemFilingAsk, ItemRewrite, ItemRewriteAsk, JobMoveAsk,
-  JobReviewAsk, JobStopAsk, MOVE_JOB, Method, MoveJob, REVIEW_JOB, REWRITE_ITEM, ReviewJob, STOP_JOB,
-  StopJob,
+  AgencyClient, CLOSE_OVERRUN, ClientFailure, CloseOverrun, FILE_ITEM, FileItem, ItemFilingAsk,
+  ItemRewrite, ItemRewriteAsk, JobMoveAsk, JobReviewAsk, JobStopAsk, MOVE_JOB, Method, MoveJob,
+  OverrunCloseAsk, REVIEW_JOB, REWRITE_ITEM, ReviewJob, STOP_JOB, StopJob,
 };
 use serde_json::{Value, json};
 use tool_call::{Answer, Asked, CHAT_VARIABLE, Control, Handed, Session};
@@ -39,7 +39,7 @@ pub struct Entry {
 }
 
 /// The entries the manifest declares, in its order.
-pub const ENTRIES: [Entry; 5] = [
+pub const ENTRIES: [Entry; 6] = [
   Entry {
     name: "file_item",
     title: "File an item",
@@ -70,6 +70,12 @@ pub const ENTRIES: [Entry; 5] = [
     description: REVIEW_JOB,
     input: "review_job.json",
   },
+  Entry {
+    name: "close_overrun",
+    title: "Close an overrun",
+    description: CLOSE_OVERRUN,
+    input: "close_overrun.json",
+  },
 ];
 
 /// An entry's full name.
@@ -92,7 +98,7 @@ pub async fn call(session: &Session, entry: &str, arguments: Value) -> Answer {
 
 /// The same call against the server the caller names, for a test of the refusals and the round trip.
 pub async fn call_with(control: &Control, session: &Session, entry: &str, arguments: Value) -> Answer {
-  // The supervisor the record is held by is the agent the work is filed, stopped and reviewed for: agency writes
+  // The supervisor the record is held by is the agent the work is filed, stopped, reviewed and closed for: agency writes
   // the holder of every record it issues, and no argument names another.
   let agent = session.holder_name.trim();
 
@@ -213,6 +219,23 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
         };
 
         relayed(&client, "job-reviews", &ask).await
+      }
+      Err(refused) => return refused,
+    },
+    Some("close_overrun") => match read::<CloseOverrun>(arguments) {
+      Ok(close) => {
+        let ask = OverrunCloseAsk {
+          agent_name: agent,
+          overrun_id: close.overrun_id,
+          found: close.found,
+          cause: close.cause,
+          done: close.done,
+          evidence: close.evidence,
+          fix_item: close.fix_item,
+          separate: close.separate,
+        };
+
+        relayed(&client, "overrun-closings", &ask).await
       }
       Err(refused) => return refused,
     },
