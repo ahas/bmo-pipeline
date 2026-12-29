@@ -1217,3 +1217,264 @@ fn the_queue_offers_an_unlabelled_item_to_the_scout() {
 
   assert_eq!(open.agent.as_deref(), Some("first"));
 }
+
+// A job of the coder role parked on its owner's question at the implementation stage, which names `coder-line`: its
+// checkout and seat given up, and the send its review owes kept with the session it goes on in.
+async fn parked_on_a_question(scratch: &Scratch, job: i64) {
+  running(scratch, &format!("worker-{job}"), job, job + 100, &["one", "two", "three"]).await;
+
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": {
+      "investigation": { "agent": null, "model": null, "role": "scout" },
+      "implementation": { "agent": "coder-line", "model": null, "role": "coder" },
+      "verification": { "agent": null, "model": null, "role": "verifier" }
+    }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'reviewing', "review_parked" = true, "review_stage" = 2,
+           "review_step" = 'work', "review_stages" = $1, "stage_seats" = $2, "item_agent" = 'coder-line',
+           "role" = 'coder', "item_provider" = 'deepseek', "item_model" = 'deepseek-flash',
+           "owed_words" = 'Go on with the answer.',
+           "review_session" = '{"provider":"deepseek","model":"deepseek-flash","session":"left-1"}'
+         WHERE "id" = $3"#,
+      vec![json!(fixed_plan()).to_string().into(), seats.to_string().into(), job.into()],
+    )
+    .await;
+  scratch
+    .run(r#"UPDATE "assignments" SET "state" = 'released' WHERE "id" = $1"#, vec![job.into()])
+    .await;
+}
+
+// Another live job at work on `agent`, in a checkout of its own.
+async fn at_other_work(scratch: &Scratch, job: i64, agent: &str) {
+  running(scratch, &format!("worker-{job}"), job, job + 100, &["one", "two", "three"]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "item_agent" = $2 WHERE "id" = $1"#, vec![job.into(), agent.into()])
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "role_slot_requests" ("token", "request_key", "owner", "source", "role", "path", "provider",
+           "model", "effort", "capacity", "state", "enqueued_at", "class", "seat")
+         VALUES ('at-' || $1::text, 'at-' || $1::text, 'job-' || $1::text, 'job', 'coder', '/checkouts/', 'deepseek',
+           'deepseek-flash', '', 1, 'active', 0, 'foreground', $2)"#,
+      vec![job.into(), agent.into()],
+    )
+    .await;
+}
+
+// The job ended, and its slot given back with it.
+async fn work_ended(scratch: &Scratch, job: i64) {
+  scratch
+    .run(r#"UPDATE "jobs" SET "state" = 'ended' WHERE "id" = $1"#, vec![job.into()])
+    .await;
+  scratch
+    .run(
+      r#"DELETE FROM "role_slot_requests" WHERE "owner" = 'job-' || $1::text"#,
+      vec![job.into()],
+    )
+    .await;
+}
+
+// The coder role with its two agents, `coder-line` and `coder-spare`, on a ground whose sends go out.
+async fn two_coders(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, Peers) {
+  crate::support::grounds::standalone(&home.join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = Arc::new(seeded_with(scratch.db(), home, &vars).await);
+
+  deepseek_balance(&ground, 5.0).await;
+  crate::support::rows::stage_roles(scratch.db()).await;
+  scratch
+    .run(
+      r#"UPDATE "roles" SET "provider_order" = (SELECT "provider_order" FROM "roles" WHERE "name" = 'worker'),
+           "line" = (SELECT "line" FROM "roles" WHERE "name" = 'worker') WHERE "name" = 'coder'"#,
+      vec![],
+    )
+    .await;
+
+  let seat = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap().remove(0);
+
+  for name in ["coder-line", "coder-spare"] {
+    let coder = agency_server::role_agents::RoleAgent {
+      name: name.into(),
+      role: "coder".into(),
+      label: None,
+      ..seat.clone()
+    };
+
+    agency_server::role_agents::write(&ground.db, &coder).await.unwrap();
+  }
+
+  (ground, peers)
+}
+
+async fn until_counted(scratch: &Scratch, sql: &str, job: i64, what: &str) {
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while scratch.count(sql, vec![job.into()]).await == 0 {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .unwrap_or_else(|_| panic!("{what}"));
+}
+
+// The session each send went out on, once the job's send is out.
+async fn gone_out_on(sessions: &StandIn) -> Option<String> {
+  crate::server::control::job_branches::sent(sessions, 1).await;
+
+  sessions.sends()[0].1.clone()
+}
+
+// The answer to a parked job's question sends it on with the agent it ran on where that one is free, else with a free
+// agent of its role, in the session it left (docs/job-review.md, 「The owner's word」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_job_goes_on_with_its_own_agent_or_a_free_one_of_its_role() {
+  for (case, job, busy, takes) in [
+    ("its agent is free", 5891, None, "coder-line"),
+    ("its agent is at other work", 5897, Some("coder-line"), "coder-spare"),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, _peers) = two_coders(&scratch, home.path()).await;
+
+    parked_on_a_question(&scratch, job).await;
+
+    if let Some(agent) = busy {
+      at_other_work(&scratch, 5892, agent).await;
+    }
+
+    let sessions = StandIn::holding();
+
+    assert_eq!(work::resume_launches(&ground, Some(sessions.clone())).await, 1, "{case}");
+    assert_eq!(gone_out_on(&sessions).await.as_deref(), Some("left-1"), "{case}");
+    assert_eq!(stage_agent(&scratch, job, "implementation").await.as_deref(), Some(takes), "{case}");
+    assert_eq!(item_agent(&scratch, job).await.as_deref(), Some(takes), "{case}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_job_with_no_free_agent_stays_parked_and_takes_the_first_that_frees() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = two_coders(&scratch, home.path()).await;
+
+  parked_on_a_question(&scratch, 5896).await;
+  at_other_work(&scratch, 5892, "coder-line").await;
+  at_other_work(&scratch, 5893, "coder-spare").await;
+
+  let sessions = StandIn::holding();
+
+  work::resume_launches(&ground, Some(sessions.clone())).await;
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat' AND "review_parked""#,
+    5896,
+    "the parked job waits for a seat",
+  )
+  .await;
+  assert_eq!(
+    scratch
+      .count(
+        r#"SELECT COUNT(*) FROM "assignments" WHERE "id" = 5896 AND "state" = 'released'"#,
+        vec![]
+      )
+      .await,
+    1,
+    "no checkout is held while it waits"
+  );
+  // A move of the stage asked while the job waits sends it to the new seat, not away.
+  agency_server::queue::stops::mark_job_moved(scratch.db(), 5896, "The owner moved the stage.")
+    .await
+    .unwrap();
+  work_ended(&scratch, 5893).await;
+
+  assert_eq!(gone_out_on(&sessions).await.as_deref(), Some("left-1"));
+  assert_eq!(stage_agent(&scratch, 5896, "implementation").await.as_deref(), Some("coder-spare"));
+  assert_eq!(sessions.sends().len(), 1);
+  assert_eq!(agency_server::queue::stops::job_move_reason(scratch.db(), 5896).await.unwrap(), None);
+  assert_eq!(
+    scratch
+      .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 5896 AND "held_for" IS NULL"#, vec![])
+      .await,
+    1
+  );
+}
+
+// A seat the supervisor moved the stage to while the job was parked is kept, busy as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_job_waits_for_the_agent_its_supervisor_moved_it_to() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = two_coders(&scratch, home.path()).await;
+
+  parked_on_a_question(&scratch, 5894).await;
+  name_stage(&scratch, 5894, "implementation", "coder-spare").await;
+  at_other_work(&scratch, 5892, "coder-spare").await;
+  work::resume_launches(&ground, Some(StandIn::holding())).await;
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "role_slot_requests"
+         WHERE "owner" = 'job-' || $1::text AND "state" = 'waiting' AND "agent_wanted" = 'coder-spare'"#,
+    5894,
+    "the job waits in the line of the agent its supervisor named",
+  )
+  .await;
+
+  assert_eq!(stage_agent(&scratch, 5894, "implementation").await.as_deref(), Some("coder-spare"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_job_at_no_stage_asks_for_a_free_agent_of_its_role_where_its_own_is_busy() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = two_coders(&scratch, home.path()).await;
+
+  parked_on_a_question(&scratch, 5895).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "review_stage" = NULL WHERE "id" = 5895"#, vec![])
+    .await;
+  at_other_work(&scratch, 5892, "coder-line").await;
+
+  let sessions = StandIn::holding();
+
+  work::resume_launches(&ground, Some(sessions.clone())).await;
+  gone_out_on(&sessions).await;
+
+  assert_eq!(item_agent(&scratch, 5895).await.as_deref(), Some("coder-spare"));
+}
+
+// The stage it moved while it waited for its checkout moves again where that agent is taken before the checkout frees.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_job_waiting_for_its_checkout_moves_again_where_the_agent_it_moved_to_is_taken() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = two_coders(&scratch, home.path()).await;
+
+  parked_on_a_question(&scratch, 5898).await;
+  at_other_work(&scratch, 5892, "coder-line").await;
+  running(&scratch, "worker-5893", 5893, 5993, &["one", "two", "three"]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "worker_name" = 'worker-5898' WHERE "id" = 5893"#, vec![])
+    .await;
+
+  let sessions = StandIn::holding();
+
+  work::resume_launches(&ground, Some(sessions.clone())).await;
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'checkout'"#,
+    5898,
+    "the job waits for its checkout",
+  )
+  .await;
+  assert_eq!(stage_agent(&scratch, 5898, "implementation").await.as_deref(), Some("coder-spare"));
+  work_ended(&scratch, 5892).await;
+  at_other_work(&scratch, 5894, "coder-spare").await;
+  work_ended(&scratch, 5893).await;
+
+  assert_eq!(gone_out_on(&sessions).await.as_deref(), Some("left-1"));
+  assert_eq!(stage_agent(&scratch, 5898, "implementation").await.as_deref(), Some("coder-line"));
+}

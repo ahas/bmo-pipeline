@@ -47,6 +47,7 @@ pub mod control {
   pub mod pipelines;
   pub mod preamble;
   mod result_files;
+  pub mod resumed_seats;
   pub(crate) mod room_bound;
   pub mod run_ground_routes;
   pub mod support_growth;

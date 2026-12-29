@@ -3,7 +3,7 @@
 //! stage goes to a free seat of its role, or is left naming none and waits for its supervisor to give it one.
 
 use agency_server::places::Ground;
-use agency_server::role_agents::{ItemSeats, Unseated};
+use agency_server::role_agents::{ItemSeats, RoleAgent, Unseated};
 use store::{one, run};
 
 use super::job_moves::{Wanted, seat_moved};
@@ -122,6 +122,63 @@ pub(super) async fn item_agent_left(ground: &Ground, id: i64, agent: Option<&str
   Ok(())
 }
 
+/// The first free seat of the role the job's stage `key` may go to: one that takes another run, or is among
+/// `mine`, the agents the job itself already stands on, and is promised to no job.
+pub(super) async fn free_seat(
+  ground: &Ground,
+  id: i64,
+  key: &str,
+  role: &str,
+  config: &StageSeats,
+  mine: [Option<&str>; 2],
+) -> Result<Option<RoleAgent>, String> {
+  let worker = one(&ground.db, r#"SELECT "worker_name" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map_err(|why| why.to_string())?
+    .ok_or_else(|| format!("job {id}: the store holds no such job"))?
+    .try_get::<String>("", "worker_name")
+    .map_err(|why| why.to_string())?;
+  let node = agency_server::queue::workers::worker_row(&ground.db, &worker)
+    .await
+    .map_err(|why| why.detail)?
+    .and_then(|worker| worker.node)
+    .filter(|node| !node.trim().is_empty());
+  let orderer = orderer_of_job(ground, id).await?;
+  let follow = orderer_has_road(ground, Some(orderer.as_str())).await.map_err(|why| why.detail)?;
+  let seats =
+    agency_server::role_agents::item_seats(ground, None, None, role, config.account, &config.place, follow)
+      .await
+      .map_err(|why| why.detail)?;
+  let candidates = match seats {
+    Ok(ItemSeats::Role { candidates }) => standing(candidates, node.as_deref()),
+    _ => Vec::new(),
+  };
+  let carried = agency_server::agent_capacity::carried(&ground.db, None)
+    .await
+    .map_err(|why| why.detail)?;
+  let promised = promised_seats(ground).await?;
+  let others: Vec<&str> = config
+    .stages
+    .iter()
+    .filter(|(other, _)| other.as_str() != key)
+    .filter_map(|(_, seat)| seat.agent.as_deref())
+    .collect();
+  let takes = |agent: &RoleAgent| {
+    let own = mine.contains(&Some(agent.name.as_str()));
+
+    (carried.takes_more(&agent.name) || own) && !promised.contains(&agent.name)
+  };
+
+  // A seat no other stage of the job names comes first, so the branches of a fork do not meet on one seat.
+  Ok(
+    candidates
+      .iter()
+      .find(|agent| takes(agent) && !others.contains(&agent.name.as_str()))
+      .or_else(|| candidates.iter().find(|agent| takes(agent)))
+      .cloned(),
+  )
+}
+
 /// The stage's seat moved to the first free seat of its role, as a supervisor's move writes it. Where none is free the
 /// stage's agent and model are cleared and the stage waits for its supervisor. A move that is refused is said once and
 /// tried again until it is made, the stage names another seat, or the job is called off.
@@ -133,23 +190,11 @@ pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocat
     name,
     held,
   } = gone;
-  let row = one(
-    &ground.db,
-    r#"SELECT "worker_name", "item_agent" FROM "jobs" WHERE "id" = $1"#,
-    vec![id.into()],
-  )
-  .await
-  .map_err(|why| why.to_string())?;
-  let Some(row) = row else { return Ok(Relocated::CalledOff) };
-  let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
-  let own: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
-  let node = agency_server::queue::workers::worker_row(&ground.db, &worker)
+  let row = one(&ground.db, r#"SELECT "item_agent" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
     .await
-    .map_err(|why| why.detail)?
-    .and_then(|worker| worker.node)
-    .filter(|node| !node.trim().is_empty());
-  let orderer = orderer_of_job(ground, id).await?;
-  let follow = orderer_has_road(ground, Some(orderer.as_str())).await.map_err(|why| why.detail)?;
+    .map_err(|why| why.to_string())?;
+  let Some(row) = row else { return Ok(Relocated::CalledOff) };
+  let own: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let mut said = false;
 
   loop {
@@ -173,42 +218,7 @@ pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocat
       return Ok(Relocated::Moved(name.to_owned()));
     }
 
-    let seats = agency_server::role_agents::item_seats(
-      ground,
-      None,
-      None,
-      role,
-      config.account,
-      &config.place,
-      follow,
-    )
-    .await
-    .map_err(|why| why.detail)?;
-    let candidates = match seats {
-      Ok(ItemSeats::Role { candidates }) => standing(candidates, node.as_deref()),
-      _ => Vec::new(),
-    };
-    let carried = agency_server::agent_capacity::carried(&ground.db, None)
-      .await
-      .map_err(|why| why.detail)?;
-    let promised = promised_seats(ground).await?;
-    let others: Vec<&str> = config
-      .stages
-      .iter()
-      .filter(|(other, _)| other.as_str() != key)
-      .filter_map(|(_, seat)| seat.agent.as_deref())
-      .collect();
-    let takes = |agent: &agency_server::role_agents::RoleAgent| {
-      let mine = own.as_deref() == Some(agent.name.as_str()) || held == Some(agent.name.as_str());
-
-      (carried.takes_more(&agent.name) || mine) && !promised.contains(&agent.name)
-    };
-    // A seat no other stage of the job names comes first, so the branches of a fork do not meet on one seat.
-    let free = candidates
-      .iter()
-      .find(|agent| takes(agent) && !others.contains(&agent.name.as_str()))
-      .or_else(|| candidates.iter().find(|agent| takes(agent)))
-      .cloned();
+    let free = free_seat(ground, id, key, role, &config, [own.as_deref(), held]).await?;
 
     match free {
       Some(agent) => match seat_moved(ground, id, key, &Wanted::Agent(agent.name.clone())).await {

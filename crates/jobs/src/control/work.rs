@@ -44,7 +44,7 @@ pub(crate) use resume::{was_let_go, was_seat_left};
 pub use roads::add_road;
 pub use row::publish;
 pub(crate) use row::{job, noted_line, noted_with};
-pub(in crate::control) use seats::{SLOT_ASK_EVERY, kept_seat};
+pub(in crate::control) use seats::{SLOT_ASK_EVERY, kept_seat, seat_hold_words};
 pub use seats::{job_seat, paused_seats_given_back};
 pub use send_end::job_send_ended;
 pub(crate) use send_end::{Ended, branch_send_taken_up};

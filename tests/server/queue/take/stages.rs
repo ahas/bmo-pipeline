@@ -936,6 +936,72 @@ async fn seat_promised_to_a_waiting_job(kind: &str) {
   );
 }
 
+// A job parked on its owner's question gave its seat back and is promised none, a job held for a road likewise,
+// and a moved stage's seat stays promised across a restart beside them.
+#[tokio::test]
+async fn a_parked_job_promises_no_seat_beside_a_moved_stage_and_a_job_waiting_for_a_road() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let seats = ["coder-moved", "coder-parked", "coder-road"];
+
+  for (job, name) in (81..).zip(seats) {
+    seat_row(&scratch, name, true).await;
+    stage_job(
+      &scratch,
+      job,
+      job,
+      json!({ "implementation": { "agent": name, "model": null, "role": "coder" } }),
+    )
+    .await;
+  }
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'reviewing', "review_parked" = true WHERE "id" = 82"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "held_kind" = $1, "held_for" = 'waiting' WHERE "id" = 83"#,
+      vec![agency_server::job_hold::ROAD.into()],
+    )
+    .await;
+  stage_job(&scratch, 75, 41, json!({})).await;
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "other stage", "roomId": 5 }));
+  agency_jobs::queue::stage_waits::write(db, &a_stage_wait(75, 41, "implementation"))
+    .await
+    .unwrap();
+
+  let open = [30, 31].map(|id| item(id, GLOBAL_PLACE));
+
+  for id in [30, 31] {
+    peers.set(
+      id,
+      json!({ "id": id, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+    );
+  }
+
+  let read = standing(open.to_vec(), seats.map(|name| seat(name, Some(GLOBAL_PLACE))).to_vec());
+  let asking = async || {
+    let mut asking: Vec<String> = take::open(db).await.unwrap().into_iter().map(|ask| ask.agent).collect();
+
+    asking.sort();
+    asking
+  };
+
+  for restart in ["first", "after a restart"] {
+    let house = tempfile::TempDir::new().unwrap();
+    let own = crate::support::grounds::front_on(db, house.path());
+
+    take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+    assert_eq!(asking().await, ["coder-parked", "coder-road"], "{restart}");
+  }
+}
+
 // A record kept before the busy agent was written reads, and forgetting a job's busy waits leaves those for a seat
 // to be named.
 #[tokio::test]

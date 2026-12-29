@@ -2,6 +2,7 @@ use super::WORK;
 use super::heads::{checkout_repository, forget_handed_close};
 use super::standing::{ReviewSend, Standing, standing};
 use super::words::{head, under, unsaid};
+use crate::control::resumed_seats::{held_as, seat_regained};
 use crate::control::work::carry_review_send;
 use agency_server::control::Refused;
 use agency_server::job_listener::Resumed;
@@ -253,7 +254,7 @@ async fn gone_out<S: agent_session::Sessions + 'static>(
   standing: &Standing,
   send: ReviewSend,
 ) {
-  if standing.parked && !reclaimed(&ground, id, standing.assignment, &standing.worker).await {
+  if standing.parked && !reclaimed(&ground, id, standing.assignment, &standing.worker, true).await {
     return;
   }
 
@@ -305,13 +306,26 @@ const RECLAIM_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 
 // The checkout a parked job gave up taken again for it, once no other hold or job stands on it, however long
 // that takes (docs/job-review.md, 「The owner's word」). While it waits the job stands under a checkout hold naming
-// the repository, with the moment the wait began. False where the job was stopped while it waited.
-pub(crate) async fn reclaimed(ground: &Ground, id: i64, assignment: i64, worker: &str) -> bool {
+// the repository, with the moment the wait began. Where `seated`, a seat for the job's next send is settled before
+// each try, so no checkout is held while the job waits for one. False where the job was stopped while it waited.
+pub(crate) async fn reclaimed(
+  ground: &Ground,
+  id: i64,
+  assignment: i64,
+  worker: &str,
+  seated: bool,
+) -> bool {
   let db = &ground.db;
-  let mut waits = false;
+  let mut moved_to = None;
 
   loop {
-    if crate::control::work::called_off(ground, id).await {
+    // A stage moved while a seat is waited for goes on to its new seat, so there only a stop ends the wait.
+    let off = match seated {
+      true => !seat_regained(ground, id, &mut moved_to).await,
+      false => crate::control::work::called_off(ground, id).await,
+    };
+
+    if off {
       return false;
     }
 
@@ -331,9 +345,7 @@ pub(crate) async fn reclaimed(ground: &Ground, id: i64, assignment: i64, worker:
     match taken {
       Ok(1..) => break,
       Ok(0) => {
-        if !waits {
-          waits = true;
-
+        if !held_as(ground, id, agency_server::job_hold::CHECKOUT).await {
           let repository = checkout_repository(db, worker).await;
           let why = format!("it waits for its checkout of {repository} to be free again");
 
@@ -362,8 +374,13 @@ pub(crate) async fn reclaimed(ground: &Ground, id: i64, assignment: i64, worker:
     tokio::time::sleep(RECLAIM_LOOK).await;
   }
 
-  if waits {
+  if held_as(ground, id, agency_server::job_hold::CHECKOUT).await {
     crate::control::work::hold_job(ground, id, None, false).await;
+  }
+
+  // A move asked while the job waited cut no send, and the kept seats already name where it goes.
+  if seated && let Err(why) = agency_server::queue::stops::clear_job_move(db, id).await {
+    eprintln!("job {id}: the mark of its stage's move was not cleared: {}", why.detail);
   }
 
   if let Err(why) =

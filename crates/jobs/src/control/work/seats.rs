@@ -17,7 +17,12 @@ use store::{all, one, run};
 
 // What a job waiting for a seat of its role is held for: the job that keeps the agent it names, where one does,
 // else the role's slot.
-pub(super) async fn seat_hold_words(ground: &Ground, id: i64, role: &str, agent: Option<&str>) -> String {
+pub(in crate::control) async fn seat_hold_words(
+  ground: &Ground,
+  id: i64,
+  role: &str,
+  agent: Option<&str>,
+) -> String {
   if let Some(agent) = agent {
     match crate::job_rows::item_keeping(&ground.db, agent, id).await {
       Ok(Some(item)) => {

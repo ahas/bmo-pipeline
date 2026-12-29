@@ -35,14 +35,15 @@ pub(in crate::control) async fn stage_seats_of(
 /// The agents live jobs are promised by the seat their current stage names: each live job whose current stage's
 /// seat names an agent the job holds no active slot request on. The queue's take asks neither an item nor a stage
 /// of any seat promised here, so a seat a supervisor gave a job by moving its stage goes to that job across a
-/// restart (docs/job-review.md, 「A stage moved to another seat」). A job held waiting for a road or a supply
-/// gave its seat back and is promised none.
+/// restart (docs/job-review.md, 「A stage moved to another seat」). A job held waiting for a road or a supply,
+/// and a job parked on its owner's question, gave its seat back and is promised none.
 pub(crate) async fn promised_seats(ground: &Ground) -> Result<BTreeSet<String>, String> {
   let rows = all(
     &ground.db,
     &format!(
       r#"SELECT "id", "review_stage", "review_stages", "review_nodes", "stage_seats"
          FROM "jobs" WHERE "state" IN {}
+           AND NOT ("state" = 'reviewing' AND "review_parked")
            AND "held_kind" IS DISTINCT FROM '{}' AND "held_kind" IS DISTINCT FROM '{}'"#,
       agency_server::job_facts::LIVE,
       agency_server::job_hold::ROAD,

@@ -339,7 +339,7 @@ pub(super) async fn passed(
         let (assignment, worker) = (standing.assignment, standing.worker.clone());
 
         tokio::spawn(async move {
-          if parked && !reclaimed(&ground, id, assignment, &worker).await {
+          if parked && !reclaimed(&ground, id, assignment, &worker, false).await {
             return;
           }
 
