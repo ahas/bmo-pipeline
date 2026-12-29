@@ -92,6 +92,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sha2",
+ "shlex",
  "signal-hook-registry",
  "sse-stream",
  "store",
