@@ -2,7 +2,7 @@
 //! docs/job-review.md, 「The worker's word that the work is done」). The job's own program says it with `bmo job
 //! done` and its session token, since it holds no control token, and says it only for the job running in its own
 //! checkout. The word is kept for the send's end to take, which is where the review reads it; nothing is judged here
-//! but the files no commit took.
+//! but the files no commit took and where the result files it names stand.
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -14,7 +14,7 @@ use store::one;
 use crate::job_review::WAIT_BRANCHES;
 use crate::pipeline_graph::{Progress, State};
 
-use crate::control::{bad_request, refused};
+use crate::control::{bad_request, refused, result_files};
 use agency_server::control::{Bearer, Call, Refused, Route, answer};
 use agency_server::job_facts::kept;
 use agency_server::order_run::dispatch;
@@ -232,9 +232,13 @@ impl Route for SayDone {
       return Err(bad_request("a blocked word says what blocks the work and the answer needed".to_owned()));
     }
 
-    if blocked.is_some() && !(live_checks.is_empty() && parts.is_empty()) {
-      return Err(bad_request("a blocked word names no check owed once live and no part".to_owned()));
+    if blocked.is_some() && !(live_checks.is_empty() && parts.is_empty() && ask.results.is_empty()) {
+      return Err(bad_request(
+        "a blocked word names no check owed once live, no part and no result".to_owned(),
+      ));
     }
+
+    result_files::shaped(&ask.results)?;
 
     let ground = call.ground();
     let job = running_job(ground, call.bearer(), run_name).await?;
@@ -249,6 +253,8 @@ impl Route for SayDone {
       run_acting::judge(ground, &runs, &Needs::on(Relation::Editor, &object)).await?;
     }
 
+    result_files::on_job_ground(ground, job_id, &ask.results).await?;
+
     let heads = crate::job_review::say_done(
       ground,
       job_id,
@@ -260,12 +266,14 @@ impl Route for SayDone {
       ask.did_part,
     )
     .await?;
+    let results = result_files::keep(&ground.db, job_id, ask.results).await?;
     let said = WorkDone {
       job_id,
       heads,
       live_checks,
       parts,
       blocked,
+      results,
     };
 
     println!("job {job_id}: its send said the work is done");

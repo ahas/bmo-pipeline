@@ -619,6 +619,92 @@ async fn the_route_keeps_a_running_job_s_word_and_refuses_what_it_cannot_keep() 
   );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_result_files_of_each_word_stand_on_the_job_and_a_file_outside_its_ground_keeps_nothing() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  running(&scratch, "worker-48", 48, 88, &[]).await;
+  scratch.run(r#"UPDATE "jobs" SET "run_name" = 'job-48' WHERE "id" = 48"#, vec![]).await;
+  checkout_of(&scratch, home.path(), "worker-48", true, false).await;
+
+  let in_checkout = home.path().join("worker-48").join("work.txt");
+  let scratch_folder = agency_server::places::dev::item_scratches(&ground, "worker-48").join("88");
+
+  std::fs::create_dir_all(&scratch_folder).unwrap();
+
+  let in_scratch = scratch_folder.join("clip.mp4");
+  let sibling = home.path().join("worker-48-other");
+
+  std::fs::create_dir_all(&sibling).unwrap();
+
+  let outside = sibling.join("kept-by-a-room.png");
+  let climbing = home
+    .path()
+    .join("worker-48")
+    .join("..")
+    .join("worker-48-other")
+    .join("kept-by-a-room.png");
+
+  std::fs::write(&in_scratch, "clip").unwrap();
+  std::fs::write(&outside, "another's").unwrap();
+
+  let named = |path: &std::path::Path, digit: &str| json!({ "path": path, "name": path.file_name().unwrap().to_str(), "sha256": digit.repeat(64) });
+  let say = async |results: Value, blocked: Option<&str>| {
+    let body = json!({ "runName": "job-48", "results": results, "blocked": blocked });
+
+    call(port, reqwest::Method::POST, "/work-done", Some(body)).await
+  };
+  let kept = async || {
+    let (status, answered) = call(port, reqwest::Method::GET, "/jobs?itemId=88", None).await;
+
+    assert_eq!(status, 200, "{answered}");
+    answered["items"][0]["results"].clone()
+  };
+
+  for (results, blocked, status, code) in [
+    (json!([named(&in_scratch, "a"), named(&outside, "b")]), None, 422, "result-outside"),
+    (json!([named(&climbing, "b")]), None, 422, "result-outside"),
+    (json!([named(&in_scratch, "g")]), None, 400, "bad-request"),
+    (
+      Value::Array(vec![named(&in_scratch, "a"); JOB_REVIEW.results_most + 1]),
+      None,
+      400,
+      "bad-request",
+    ),
+    (json!([named(&in_scratch, "a")]), Some("which key to keep"), 400, "bad-request"),
+  ] {
+    let (said, answered) = say(results, blocked).await;
+
+    assert_eq!((said, answered["code"].as_str()), (status, Some(code)), "{answered}");
+  }
+
+  assert_eq!(kept().await, json!([]));
+  assert!(settings::get(scratch.db(), "job_done:48").await.unwrap().is_none(), "no word was kept");
+
+  let (said, answered) = say(json!([named(&in_scratch, "a")]), None).await;
+
+  assert_eq!(said, 201, "{answered}");
+  assert_eq!(
+    answered["results"],
+    json!([{ "name": "clip.mp4", "sha256": "a".repeat(64) }]),
+    "{answered}"
+  );
+
+  let (said, answered) = say(json!([named(&in_checkout, "B"), named(&in_scratch, "a")]), None).await;
+
+  assert_eq!(said, 201, "{answered}");
+  assert_eq!(
+    kept().await,
+    json!([
+      { "name": "clip.mp4", "sha256": "a".repeat(64) },
+      { "name": "work.txt", "sha256": "b".repeat(64) },
+    ])
+  );
+}
+
 const PLAN: &str = "1. Change the guard's pattern in guard.rs.\n2. Test a refused and an allowed command.";
 
 // The investigation's `first` report, agency's question about it, and the `answer` that says the work is done:

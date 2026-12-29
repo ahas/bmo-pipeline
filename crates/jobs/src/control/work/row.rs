@@ -64,7 +64,7 @@ pub(super) const JOB_COLUMNS: &str = r#""id", "item_id", "lease_id", "holder_nam
   "started_at", "ended_at", "prompt", "prompt_english", "roads", "held_for", "chosen_by", "review_stages",
   "review_parts", "review_stage", "review_round", "review_check", "rejections", "review_question",
   "review_parked", "review_waits", "review_nodes", "item_agent", "item_provider", "item_model", "stage_taken",
-  "end_cause", "resumed_from", "ordered_by""#;
+  "end_cause", "resumed_from", "ordered_by", "results""#;
 
 /// What a job's sends spent, apart, each kind none where no send reported it; none until a send ends
 /// and where its road reported no figures.
@@ -121,6 +121,10 @@ pub(super) fn job_value(row: &QueryResult) -> Result<Value, sea_orm::DbErr> {
     "resumedFrom": row.try_get::<Option<i64>>("", "resumed_from")?,
     "chosenBy": row.try_get::<Option<String>>("", "chosen_by")?,
     "orderedBy": row.try_get::<Option<String>>("", "ordered_by")?,
+    "results": row
+      .try_get::<Option<String>>("", "results")?
+      .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+      .unwrap_or_else(|| json!([])),
     "review": crate::job_review::value(row)?,
     "startedAt": row.try_get::<i64>("", "started_at")?,
     "endedAt": row.try_get::<Option<i64>>("", "ended_at")?,
