@@ -1273,44 +1273,69 @@ fn merge_told(peers: &Peers, id: i64) -> String {
   notice["said"]["order"].as_str().unwrap().to_owned()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_merge_notice_says_what_its_goal_waits_for_and_the_last_one_what_may_deploy() {
-  let scratch = Scratch::new().await;
-  let (peers, vars) = stand().await;
-  let merged = |event_id: i64, mut item: Value| {
-    item["previousState"] = json!("leased");
-    event(event_id, "item.changed", item)
-  };
-
-  goal(&peers, "g1", json!({ "account": 1 }));
-  settings::set(scratch.db(), CURSOR_KEY, "1").await.unwrap();
-
-  let first = under(81, "leased", "g1", "web", &[("web", "aaaa11112222"), ("drive", "bbbb11112222")]);
+// The item's merge read by a pass as its `item.changed` event.
+async fn merged(
+  scratch: &Scratch,
+  peers: &Peers,
+  vars: &std::collections::BTreeMap<String, String>,
+  at: i64,
+  mut item: Value,
+) {
+  item["previousState"] = json!("leased");
 
   {
     let mut held = peers.lock().unwrap();
 
-    held.items.insert(81, first.clone());
-    held.items.insert(82, under(82, "open", "g1", "web", &[]));
-    held.events = vec![merged(2, first)];
+    held.items.insert(item["id"].as_i64().unwrap(), item.clone());
+    held.events = vec![event(at, "item.changed", item)];
   }
-  pass(scratch.db(), &vars).await.unwrap();
+  pass(scratch.db(), vars).await.unwrap();
+}
 
+/// Item 81 of goal g1 merged into web and drive while item 82 of the goal is still open on web.
+async fn first_merge_under_a_goal(
+  scratch: &Scratch,
+) -> (Peers, std::collections::BTreeMap<String, String>) {
+  let (peers, vars) = stand().await;
+
+  goal(&peers, "g1", json!({ "account": 1 }));
+  settings::set(scratch.db(), CURSOR_KEY, "1").await.unwrap();
+  peers.lock().unwrap().items.insert(82, under(82, "open", "g1", "web", &[]));
+
+  let first = under(81, "leased", "g1", "web", &[("web", "aaaa11112222"), ("drive", "bbbb11112222")]);
+
+  merged(scratch, &peers, &vars, 2, first).await;
+
+  (peers, vars)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_notice_says_what_its_goal_waits_for_and_the_goal_s_last_one_what_may_deploy() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = first_merge_under_a_goal(&scratch).await;
   let order = merge_told(&peers, 81);
 
   assert!(order.contains("web waits for goal goal g1: Job#82"), "{order}");
   assert!(order.contains("drive waits for goal goal g1: Job#82"), "{order}");
   assert!(!order.contains("may deploy now"), "{order}");
 
-  let last = under(84, "leased", "none", "drive", &[("drive", "dddd11112222")]);
+  let last = under(82, "leased", "g1", "web", &[("web", "cccc11112222")]);
 
-  {
-    let mut held = peers.lock().unwrap();
+  merged(&scratch, &peers, &vars, 3, last).await;
 
-    held.items.insert(84, last.clone());
-    held.events = vec![merged(3, last)];
-  }
-  pass(scratch.db(), &vars).await.unwrap();
+  let order = merge_told(&peers, 82);
+
+  assert!(order.contains("may deploy now, in order: web"), "{order}");
+  assert!(!order.contains("waits for goal"), "{order}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_notice_names_the_earlier_repository_of_a_change_riding_in_its_deployment() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = first_merge_under_a_goal(&scratch).await;
+  let apart = under(84, "leased", "none", "drive", &[("drive", "dddd11112222")]);
+
+  merged(&scratch, &peers, &vars, 3, apart).await;
 
   let order = merge_told(&peers, 84);
 
