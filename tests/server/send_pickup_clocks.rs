@@ -675,7 +675,7 @@ async fn a_picked_up_send_is_told_the_cut_as_its_kind_of_send_is_and_the_offered
     let cut = typed.iter().find(|words| *words != offered).unwrap();
 
     if chat.is_none() {
-      assert!(cut.starts_with("The tool call ") && !cut.contains("[session]"), "{case}: {cut}");
+      assert!(cut.starts_with("call cut: ") && !cut.contains("[session]"), "{case}: {cut}");
       continue;
     }
 
@@ -703,7 +703,7 @@ fn a_picked_up_send_is_a_chat_s_where_it_is_carried_for_a_room_and_no_job() {
   let role = carried(apart_id("doer", 7).0, "role-doer-1", None);
 
   assert!(room.on_chat() && !job.on_chat() && !role.on_chat());
-  assert_eq!(room.clock().in_process_cut, TOOL_CLOCK.chat.in_process_cut);
+  assert_eq!(room.clock().in_process_cut, TOOL_CLOCK.call.in_process_cut);
   assert_eq!(role.clock().in_process_cut, TOOL_CLOCK.call.in_process_cut);
   assert!(room.wrapped("x").starts_with("[session][time:") && room.wrapped("x").ends_with("]: x"));
   assert_eq!(role.wrapped("x"), "x");
