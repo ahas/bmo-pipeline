@@ -29,7 +29,8 @@ Files an item in the job service. It is raised as the account owner's own word a
 - `conversation`: the words the item was asked in, left out in almost every filing: agency writes the messages named
   in `answering`, each with who said it and when, as they were said. Name pieces only for words that stand in no
   message of those, such as a document's own terms or a word handed to you outside the room.
-- `answering`: the numbers of the messages this item answers, as they stand at the head of each line you were given.
+- `answering`: the numbers of the messages this item answers, as they stand at the head of each line you were given,
+  or of earlier messages of that room. A number the room does not hold is refused and nothing is filed.
   Your run holds the messages it started on and those pushed into it since; name the ones this item answers whenever
   it holds more than one, and the item's conversation is those messages and no other. Left out where the run holds
   one, which is then the one. A run holding several, with none named and no `answersNone`, is refused rather than
@@ -37,6 +38,9 @@ Files an item in the job service. It is raised as the account owner's own word a
 - `answersNone`: true where the item answers none of the messages your run holds, such as a request handed over from
   a live talk or a fault you found yourself. No message is added, however many the run holds; name no `answering`
   with it.
+- `separate`: one request is filed once. A filing answering a message that an unfinished item of yours was filed
+  for, or, answering none, made within two hours of an item another of your sessions filed for the same room, is
+  refused `already-filed` with that item's number. Set `separate` true only where this is other work than it.
 - `queueName` (required): the queue it is filed in. Where a queue's owner answers for the room, or for the project
   holding the repository, the item goes to that queue and scope, whatever `queueName` names.
 - `repository`: the repository the work is in, exactly as `bmo repository list` names it, so only that
@@ -90,7 +94,8 @@ item's conversation.
 - `conversation`: the pieces this instruction adds, standing behind the conversation that stood. Leave it out and
   agency adds the messages named in `answering`, as they were said.
 - `answering`: the numbers of the messages this instruction was said in, as they stand at the head of each line you
-  were given. Name them whenever your run holds more than one message; only those are added to the item's
+  were given, or of earlier messages of that room; a number the room does not hold is refused and nothing is saved.
+  Name them whenever your run holds more than one message; only those are added to the item's
   conversation. Left out where the run holds one, which is then the one.
 - `answersNone`: true where this instruction was said in none of the messages your run holds; no message is added.
   Name no `answering` with it.
@@ -189,6 +194,8 @@ why.
 |---|---|
 | `this session is held by no supervisor` | Call from a supervisor's session; nothing was filed, stopped or reviewed. |
 | `Your run holds the messages ...` | Name the messages this call answers, each one of those the sentence lists, in `answering`, or set `answersNone` where it answers none, and call again. |
+| `already-filed` | The item the sentence names holds this request already: leave it or `rewrite_item` it, and file again with `separate` only where this is other work. |
+| `unknown-message` | Name in `answering` only numbers standing at the head of lines of this room, and call again. |
 | `bad-request` | Fix the argument the sentence names and call again. |
 | `no-plan` | The item `plan-from` names gives no plan, for the reason the sentence says: file again once its investigation has finished, name the right item, or leave the label off so this one is investigated. |
 | `unknown-repository` | Run `bmo repository list` and name the repository exactly as listed. |

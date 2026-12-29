@@ -160,7 +160,12 @@ async fn an_unnamed_message_is_added_only_from_the_item_s_room_or_one_linked_to_
     )
     .route(
       "/rooms/{room}/messages/{id}",
-      get(|| async { Json(json!({ "senderName": "tester", "text": "said", "sentAt": 1 })) }),
+      get(|Path((_, id)): Path<(i64, i64)>| async move {
+        match id {
+          404 => Err(StatusCode::NOT_FOUND),
+          _ => Ok(Json(json!({ "senderName": "tester", "text": "said", "sentAt": 1 }))),
+        }
+      }),
     );
 
   tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -208,6 +213,13 @@ async fn an_unnamed_message_is_added_only_from_the_item_s_room_or_one_linked_to_
   let (_, body) = rewrite(-9, json!({ "removing": [{ "messageId": 31 }] })).await;
 
   assert_eq!(body, json!({ "actorName": "sup-seven", "removing": [{ "messageId": 31 }] }));
+
+  let unknown = json!({ "agentName": "sup-seven", "itemId": 52, "room": -7, "goal": "g2", "messages": [404],
+                        "named": true });
+  let (status, answer) = send(port, reqwest::Method::POST, "/item-rewrites", None, None, unknown).await;
+
+  assert_eq!((status, &answer["code"]), (422, &json!("unknown-message")), "{answer}");
+  assert!(saved.lock().unwrap().is_empty(), "nothing was saved");
 }
 
 #[test]

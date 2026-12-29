@@ -302,17 +302,18 @@ async fn a_call_answering_no_message_carries_none() {
   assert_eq!((&asked[3].1["messages"], &asked[3].1["named"]), (&json!([42]), &json!(true)));
 }
 
-// A number the run does not hold is refused, and the place's note of another run's pushed words counts as none of
-// its own.
+// Whether a named message is one of the room's is the filing's to judge: the number and the session that asks
+// reach agency as they are, and the place's note of another run's pushed words counts as none of the run's own.
 #[tokio::test]
-async fn a_message_the_run_does_not_hold_is_refused() {
+async fn an_earlier_message_and_who_asks_reach_agency_as_they_are() {
   let asked = Asked::default();
   let control = agency(asked.clone()).await;
   let place = tempfile::tempdir().unwrap();
 
   write_run(
     place.path(),
-    json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_NAME": "run-a", "BMO_RUN_MESSAGES": "41" }),
+    json!({ "BMO_RUN_CHAT": "-9", "BMO_RUN_NAME": "run-a", "BMO_RUN_MESSAGES": "41",
+            "BMO_RUN_SESSION": "member-supervisor@live--9" }),
   );
   std::fs::write(
     place.path().join("pushed.json"),
@@ -320,16 +321,26 @@ async fn a_message_the_run_does_not_hold_is_refused() {
   )
   .unwrap();
 
-  let refused = text(
-    &call_with(&control, &held_in(place.path()), &full_name("file_item"), filing(json!([41, 42]))).await,
-  );
+  let held = held_in(place.path());
+  let mut earlier = filing(json!([41, 3]));
 
-  assert!(refused.contains("\"isError\":true"), "{refused}");
-  assert!(
-    refused.contains("The message 42 is not one your run holds. Its messages are 41."),
-    "{refused}"
-  );
-  assert!(asked.lock().unwrap().is_empty(), "agency was not asked");
+  earlier["separate"] = json!(true);
+
+  for arguments in [earlier, filing(Value::Null)] {
+    let answer = call_with(&control, &held, &full_name("file_item"), arguments).await;
+
+    assert!(!answer.is_error, "{}", answer.plain());
+  }
+
+  let asked = asked.lock().unwrap();
+  let carried = |at: usize, key: &str| asked[at].1.get(key).cloned();
+
+  assert_eq!(carried(0, "messages"), Some(json!([41, 3])));
+  assert_eq!(carried(0, "named"), Some(json!(true)));
+  assert_eq!(carried(0, "separate"), Some(json!(true)));
+  assert_eq!(carried(0, "session"), Some(json!("member-supervisor@live--9")));
+  assert_eq!(carried(1, "messages"), Some(json!([41])));
+  assert_eq!(carried(1, "named"), None);
 }
 
 // The property names a schema declares, and those it requires.

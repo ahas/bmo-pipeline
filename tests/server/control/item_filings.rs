@@ -21,6 +21,7 @@ fn ask(labels: &[(&str, &str)]) -> ItemFilingAsk {
     agent_name: "chat-agent".to_owned(),
     room: None,
     messages: vec![],
+    named: false,
     session: None,
     separate: false,
     title: "Mend the guard".to_owned(),
@@ -52,7 +53,10 @@ fn the_room_is_the_call_s_and_the_labels_agency_s() {
   .unwrap();
 
   assert_eq!(owner["scope"], "-9000000000003");
-  assert_eq!(owner["labels"], json!({ "lane": "repair", "ordered-by": "chat-agent" }));
+  assert_eq!(
+    owner["labels"],
+    json!({ "lane": "repair", "ordered-by": "chat-agent", "asked-messages": "-9000000000003:" })
+  );
   assert_eq!((&owner["assigneeName"], &owner["queueName"]), (&json!("helper"), &json!("todo")));
   assert!(owner.get("priority").is_none(), "a field the call left out is left out");
 
@@ -67,7 +71,10 @@ fn the_room_is_the_call_s_and_the_labels_agency_s() {
   )
   .unwrap();
 
-  assert_eq!(other["labels"], json!({ "lane": "repair", "ordered-by": "chat-agent" }));
+  assert_eq!(
+    other["labels"],
+    json!({ "lane": "repair", "ordered-by": "chat-agent", "asked-messages": "-5:" })
+  );
   assert_eq!(other["scope"], "-5");
 
   // Where the room's owner answered a queue and a scope of its own, they stand over the room the call names.
@@ -291,7 +298,7 @@ fn a_filed_item_carries_its_supervisor_s_account_where_it_has_one() {
 // ── the item's own words, and the words it was asked in ────────────────────────────────────────────────────
 
 use axum::Router;
-use axum::extract::Path as Route;
+use axum::extract::{Path as Route, Query};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -407,7 +414,8 @@ async fn the_messages_the_call_names_are_copied_in_the_order_they_were_said() {
   .await;
   let ask = ask(&[]);
 
-  let (pieces, refused) = asked_words(&vars, &ask.conversation, Some(-7), &[23, 21, 22]).await;
+  let (pieces, refused) =
+    asked_words(&vars, &ask.conversation, Some(-7), &[23, 21, 22], true).await.unwrap();
 
   assert_eq!(refused, None, "every message answered");
   assert_eq!(
@@ -425,7 +433,7 @@ async fn words_that_came_to_be_read_are_the_caller_s_own_and_nothing_else_is_ask
     ..ask(&[])
   };
 
-  let (pieces, refused) = asked_words(&vars, &named.conversation, Some(-7), &[21]).await;
+  let (pieces, refused) = asked_words(&vars, &named.conversation, Some(-7), &[21], true).await.unwrap();
 
   assert_eq!(pieces, named.conversation, "what the caller named stands as it gave them");
   assert_eq!(refused, None);
@@ -437,7 +445,7 @@ async fn a_call_naming_no_messages_writes_no_words_and_says_nothing() {
   let (vars, asked) = receiver(vec![]).await;
   let ask = ask(&[]);
 
-  let (pieces, refused) = asked_words(&vars, &ask.conversation, Some(-7), &[]).await;
+  let (pieces, refused) = asked_words(&vars, &ask.conversation, Some(-7), &[], false).await.unwrap();
 
   assert!(pieces.is_empty() && refused.is_none(), "{pieces:?} {refused:?}");
   assert!(asked.lock().unwrap().is_empty(), "nothing to read, so nothing asked");
@@ -448,7 +456,8 @@ async fn a_call_naming_no_messages_writes_no_words_and_says_nothing() {
 #[tokio::test]
 async fn words_that_cannot_be_read_are_said_and_the_filing_goes_on() {
   let ask = ask(&[]);
-  let (pieces, refused) = asked_words(&BTreeMap::new(), &ask.conversation, Some(-7), &[21]).await;
+  let (pieces, refused) =
+    asked_words(&BTreeMap::new(), &ask.conversation, Some(-7), &[21], true).await.unwrap();
 
   assert!(pieces.is_empty(), "{pieces:?}");
   let said = refused.expect("no receiver is named");
@@ -456,10 +465,15 @@ async fn words_that_cannot_be_read_are_said_and_the_filing_goes_on() {
   assert!(said.contains("BMO_RECEIVER_URL"), "{said}");
 
   let (vars, _) = receiver(vec![]).await;
-  let (pieces, refused) = asked_words(&vars, &ask.conversation, Some(-7), &[404]).await;
+  let (pieces, refused) = asked_words(&vars, &ask.conversation, Some(-7), &[404], false).await.unwrap();
 
   assert!(pieces.is_empty(), "{pieces:?}");
   assert_eq!(refused, None, "a message the room does not hold is no reading that failed");
+
+  let unknown = asked_words(&vars, &ask.conversation, Some(-7), &[404], true).await.unwrap_err();
+
+  assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY, "a number the call named is refused");
+  assert!(unknown.error.contains("404"), "{}", unknown.error);
 }
 
 // ── the queue a room's owner answers (docs/api.md, 「Hook points」, `room-queue`) ────────────────────────────
@@ -469,10 +483,11 @@ async fn words_that_cannot_be_read_are_said_and_the_filing_goes_on() {
 struct Raised {
   item: Value,
   acting: Option<String>,
+  at: i64,
 }
 
-/// The job service, answering each item raised with what it was sent; the items, and the account each was raised
-/// as the own word of, are kept.
+/// The job service, answering each item raised with its number and listing the raised ones by their orderer, all
+/// unfinished; the items, the account each was raised as the own word of and the moment are kept.
 async fn job_service() -> (String, Arc<Mutex<Vec<Raised>>>) {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = format!("http://{}", listener.local_addr().unwrap());
@@ -485,13 +500,40 @@ async fn job_service() -> (String, Arc<Mutex<Vec<Raised>>>) {
       _ => (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "no such item" }))),
     }
   });
+  let listed = heard.clone();
+  let list = get(move |Query(query): Query<BTreeMap<String, String>>| {
+    let listed = listed.clone();
+
+    async move {
+      let orderer = query["label"].strip_prefix("ordered-by=").unwrap().to_owned();
+      let items: Vec<Value> = listed
+        .lock()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| one.item["labels"]["ordered-by"] == orderer.as_str())
+        .map(|(at, one)| {
+          json!({ "id": 9 + at, "title": one.item["title"], "labels": one.item["labels"], "createdAt": one.at })
+        })
+        .collect();
+
+      // Long enough for a second filing to read before this one raises, were the two not held apart.
+      tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+      axum::Json(json!({ "items": items, "more": false }))
+    }
+  });
   let app = Router::new().route("/items/{id}", held).route(
     "/items",
-    axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(item): axum::Json<Value>| {
+    list.post(move |headers: axum::http::HeaderMap, axum::Json(item): axum::Json<Value>| {
       let heard = heard.clone();
 
       async move {
-        heard.lock().unwrap().push(Raised {
+        let mut raised = heard.lock().unwrap();
+        let id = 9 + raised.len();
+
+        raised.push(Raised {
+          at: agency_server::now_ms(),
           acting: headers
             .get(bmo_job_client::ACTING_HEADER)
             .and_then(|one| one.to_str().ok())
@@ -501,7 +543,7 @@ async fn job_service() -> (String, Arc<Mutex<Vec<Raised>>>) {
 
         (
           StatusCode::CREATED,
-          axum::Json(json!({ "id": 9, "state": "open", "scope": item["scope"] })),
+          axum::Json(json!({ "id": id, "state": "open", "scope": item["scope"] })),
         )
       }
     }),
@@ -842,4 +884,102 @@ fn a_room_s_owner_is_asked_and_answers_in_the_contract_s_words() {
   );
   assert_eq!(read(Value::Null), Some(RoomQueueAnswer::Nowhere));
   assert_eq!(read(json!({ "queueName": "project-3" })), None);
+}
+
+#[test]
+fn an_item_says_what_asked_for_it_and_who_filed_it_in_labels_no_caller_writes() {
+  let filing = ItemFilingAsk {
+    room: Some(-7),
+    messages: vec![21, 22],
+    session: Some("sup-seven@live--7".to_owned()),
+    ..ask(&[("asked-messages", "-9:1"), ("asked-session", "other")])
+  };
+  let item = item_of(&filing, &[], None).unwrap();
+
+  assert_eq!(item["labels"]["asked-messages"], "-7:21,22", "{item}");
+  assert_eq!(item["labels"]["asked-session"], "sup-seven@live--7", "{item}");
+
+  let bare = item_of(&ask(&[("asked-messages", "-9:1"), ("asked-session", "other")]), &[], None).unwrap();
+
+  assert!(bare["labels"].get("asked-messages").is_none(), "{bare}");
+  assert!(bare["labels"].get("asked-session").is_none(), "{bare}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_request_is_filed_once_unless_the_filer_says_it_is_other_work() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (jobs, raised) = job_service().await;
+  let (mut vars, _) =
+    receiver(vec![message(21, "tester", "mend the guard"), message(22, "tester", "and the door")]).await;
+
+  vars.insert("BMO_JOB_URL".to_owned(), jobs);
+  vars.insert("BMO_JOB_CHAT_TOKEN".to_owned(), "chat-token".to_owned());
+
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let _relations = Stub::on(scratch.db(), &home.path().join("data")).await;
+
+  rows(&scratch, home.path()).await;
+
+  let port = front(ground.clone()).await;
+  let file = async |more: Value| {
+    let mut body = json!({ "agentName": "sup-seven", "room": -7, "title": "Mend the guard", "goal": "g",
+                           "queueName": "todo" });
+
+    body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+
+    send(port, reqwest::Method::POST, "/item-filings", None, None, body).await
+  };
+  let talk = || json!({ "messages": [21], "session": "sup-seven@live--7" });
+
+  // Two filings of one message at once: one is raised.
+  let (first, second) = tokio::join!(file(talk()), file(talk()));
+  let mut statuses = [first.0, second.0];
+
+  statuses.sort_unstable();
+  assert_eq!(statuses, [201, 409], "{first:?} {second:?}");
+
+  // Any shared message, whoever asks again.
+  let (status, refused) = file(json!({ "messages": [22, 21], "session": "sup-seven" })).await;
+
+  assert_eq!((status, &refused["code"]), (409, &json!("already-filed")), "{refused}");
+  let said = refused["error"].as_str().unwrap();
+
+  assert!(
+    said.contains("#9") && said.contains("Mend the guard") && said.contains("separate"),
+    "{said}"
+  );
+
+  // No message named, another session, soon after: the request was handed on and is not filed again.
+  let (status, refused) = file(json!({ "session": "sup-seven" })).await;
+
+  assert_eq!((status, &refused["code"]), (409, &json!("already-filed")), "{refused}");
+  assert_eq!(raised.lock().unwrap().len(), 1);
+
+  // The same session's own further work, another message, and work said to be separate are each filed.
+  for more in [
+    json!({ "session": "sup-seven@live--7" }),
+    json!({ "messages": [22], "session": "sup-seven" }),
+    json!({ "messages": [21], "session": "sup-seven", "separate": true }),
+  ] {
+    let (status, answer) = file(more.clone()).await;
+
+    assert_eq!(status, 201, "{more}: {answer}");
+  }
+
+  // Past two hours, an item another session filed no longer stands for a filing naming no message.
+  for one in raised.lock().unwrap().iter_mut() {
+    one.at -= 2 * 60 * 60 * 1000;
+  }
+
+  let (status, answer) = file(json!({ "session": "sup-seven@own--7" })).await;
+
+  assert_eq!(status, 201, "{answer}");
+
+  // A named number the room does not hold raises nothing.
+  let before = raised.lock().unwrap().len();
+  let (status, refused) = file(json!({ "messages": [404], "named": true })).await;
+
+  assert_eq!((status, &refused["code"]), (422, &json!("unknown-message")), "{refused}");
+  assert_eq!(raised.lock().unwrap().len(), before);
 }

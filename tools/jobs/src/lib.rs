@@ -20,6 +20,8 @@ const RUN_NAME_VARIABLE: &str = "BMO_RUN_NAME";
 /// The place's note of the room messages pushed into the run standing in it, beside its run record (agency's
 /// `door::place_run::pushed_file`).
 const PUSHED_FILE: &str = "pushed.json";
+/// The run record's variable naming the id of the run's session.
+const SESSION_VARIABLE: &str = "BMO_RUN_SESSION";
 
 /// The namespace the entries are shown under, the name the supervisor's own server stands under, so a program
 /// calls each by the same name wherever it stands.
@@ -117,7 +119,8 @@ pub async fn call_with(control: &Control, session: &Session, entry: &str, argume
           agent_name: agent,
           room,
           messages,
-          session: None,
+          named: !item.answering.is_empty(),
+          session: session.run_variable(SESSION_VARIABLE).filter(|id| !id.is_empty()),
           separate: item.separate,
           title: item.title,
           goal: item.goal,
@@ -262,9 +265,9 @@ fn pushed_messages(session: &Session) -> Vec<i64> {
 }
 
 // The messages a filing or an instruction answers: none where the call says it answers none, else those it names,
-// each one of the run's own, or the run's one message where it names none. A run holding several, with none named,
-// is refused rather than guessed at, as agency's own server refuses it (agency's `crates/server/src/mcp.rs`), in
-// the same words.
+// earlier ones of the room among them, which the filing checks, or the run's one message where it names none. A
+// run holding several, with none named, is refused rather than guessed at, as agency's own server refuses it
+// (agency's `crates/server/src/mcp.rs`), in the same words.
 fn chosen_messages(held: Vec<i64>, answering: &[i64], answers_none: bool) -> Result<Vec<i64>, Answer> {
   if answers_none {
     return match answering {
@@ -275,23 +278,14 @@ fn chosen_messages(held: Vec<i64>, answering: &[i64], answers_none: bool) -> Res
     };
   }
 
-  let numbers = || held.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
-
   if answering.is_empty() {
     return match held.len() {
       0 | 1 => Ok(held),
       _ => Err(Answer::failure(format!(
         "Your run holds the messages {}. Name the ones this call answers in `answering`, or set `answersNone` where it answers none.",
-        numbers()
+        held.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
       ))),
     };
-  }
-
-  if let Some(unknown) = answering.iter().find(|number| !held.contains(number)) {
-    return Err(Answer::failure(format!(
-      "The message {unknown} is not one your run holds. Its messages are {}.",
-      if held.is_empty() { "none".to_owned() } else { numbers() }
-    )));
   }
 
   let mut chosen = Vec::new();

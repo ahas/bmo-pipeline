@@ -7,8 +7,11 @@
 //! writes the item's goal and, where it says them, its background and what it found, and never a `brief`; the
 //! repository it names goes where a launch reads it, the item's `assigneeName`. An item a queue's owner places
 //! from a room that is not the queue's own takes none of that room's words, and its `asked-in` label names the room.
+//! One request is filed once: an item's `asked-messages` and `asked-session` labels say what asked for it and who
+//! filed it, and a filing that an unfinished item of the same supervisor answers already is refused.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -22,7 +25,9 @@ use agency_server::peers::named::address;
 use agency_server::peers::named::service_credential;
 use agency_server::peers::named::token;
 use agency_server::places::Ground;
-use agency_server::queue::orderer::{ASKED_IN, ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE};
+use agency_server::queue::orderer::{
+  ASKED_IN, JobService, ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE,
+};
 use agency_server::queue::room_queue::{RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
 use agency_server::repositories::named_by;
 
@@ -31,6 +36,23 @@ use crate::given_plan::PLAN_LABEL;
 
 /// The label naming the account whose supervisor filed the item, agency's alone.
 pub const ACCOUNT: &str = "account";
+
+/// The label naming the room an item was asked in and the messages it answers, `<room>:<number>,…`; the filing
+/// route's alone.
+pub const ASKED_MESSAGES: &str = "asked-messages";
+
+/// The label naming the session that filed the item; the filing route's alone.
+pub const ASKED_SESSION: &str = "asked-session";
+
+/// How long an item another session filed for a room stands for a filing of that room that names no message.
+const SAME_WORK_MS: i64 = 2 * 60 * 60 * 1000;
+
+/// How long the job service is waited on while the filing lock is held.
+const JOB_WAIT: Duration = Duration::from_secs(30);
+
+/// Held from the reading of the unfinished items until the new one is raised, so two filings of one request do
+/// not both find it unfiled.
+static FILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The project a filing names to say its work is no project's.
 const NO_PROJECT: &str = "none";
@@ -78,7 +100,9 @@ pub fn item_of(
   let mut labels: BTreeMap<String, String> = ask
     .labels
     .iter()
-    .filter(|(key, _)| !matches!(key.as_str(), ACCOUNT | ORDERED_BY | ASKED_IN))
+    .filter(|(key, _)| {
+      !matches!(key.as_str(), ACCOUNT | ORDERED_BY | ASKED_IN | ASKED_MESSAGES | ASKED_SESSION)
+    })
     .map(|(k, v)| (k.clone(), v.clone()))
     .collect();
 
@@ -92,6 +116,16 @@ pub fn item_of(
     && place.is_some_and(|place| place.placed.is_some())
   {
     labels.insert(ASKED_IN.to_owned(), room.to_string());
+  }
+
+  if let Some(room) = ask.room {
+    let numbers = ask.messages.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+
+    labels.insert(ASKED_MESSAGES.to_owned(), format!("{room}:{numbers}"));
+  }
+
+  if let Some(session) = given(ask.session.as_ref()) {
+    labels.insert(ASKED_SESSION.to_owned(), session.to_owned());
   }
 
   let mut item = json!({
@@ -132,6 +166,72 @@ pub fn item_of(
   Ok(item)
 }
 
+// The room and message numbers an item's `asked-messages` label names; none where it carries none.
+fn asked_of(item: &Value) -> Option<(i64, Vec<i64>)> {
+  let (room, numbers) = item["labels"][ASKED_MESSAGES].as_str()?.split_once(':')?;
+
+  Some((
+    room.parse().ok()?,
+    numbers.split(',').filter_map(|number| number.parse().ok()).collect(),
+  ))
+}
+
+/// The item among the unfinished `open` ones that holds the request `ask` files: one of the same room answering a
+/// message the ask answers, or, for an ask answering none, one another session filed for that room within the
+/// last two hours, as a session opened on a talk's summary or a handoff would file it again.
+pub fn filed_already<'a>(ask: &ItemFilingAsk, open: &'a [Value], now: i64) -> Option<&'a Value> {
+  let room = ask.room?;
+
+  open.iter().find(|item| {
+    let Some((_, numbers)) = asked_of(item).filter(|(asked_in, _)| *asked_in == room) else {
+      return false;
+    };
+
+    if !ask.messages.is_empty() {
+      return ask.messages.iter().any(|number| numbers.contains(number));
+    }
+
+    let theirs = item["labels"][ASKED_SESSION].as_str();
+
+    given(ask.session.as_ref()).zip(theirs).is_some_and(|(mine, theirs)| mine != theirs)
+      && item["createdAt"].as_i64().is_some_and(|at| now - at < SAME_WORK_MS)
+  })
+}
+
+// The refusal of a filing `held` answers already; its sentence carries the whole of what the filer does next, the
+// one field every caller is handed.
+fn already_filed(held: &Value, ask: &ItemFilingAsk) -> Refused {
+  let id = held["id"].as_i64().unwrap_or_default();
+  let title = held["title"].as_str().unwrap_or_default();
+  let why = if ask.messages.is_empty() {
+    "another session filed it for this room within the last two hours"
+  } else {
+    "it was filed for a message this call answers"
+  };
+
+  Refused::new(
+    StatusCode::CONFLICT,
+    format!(
+      "nothing was filed: item #{id} \"{title}\" stands unfinished and {why}. Where it is this work, leave it, or \
+       put what it lacks on it with `rewrite_item`; where this is other work, file again with `separate` true."
+    ),
+  )
+  .with_code("already-filed")
+}
+
+// The unfinished items the supervisor `agent` filed, every page of them.
+async fn unfinished_of(vars: &BTreeMap<String, String>, agent: &str) -> Result<Vec<Value>, String> {
+  let service = JobService::of_supervisor(vars)
+    .or_else(|| JobService::of(vars))
+    .ok_or_else(|| "no job service is named".to_owned())?;
+  let label = format!("{ORDERED_BY}={agent}");
+  let query = [("label", label.as_str()), ("state", "draft,open,leased,held")];
+
+  tokio::time::timeout(JOB_WAIT, service.every_page("/items", &query))
+    .await
+    .map_err(|_| "the job service did not answer in time".to_owned())?
+}
+
 /// Why a filing naming an item's one older text is refused, and what the filer writes instead: nothing writes a
 /// `brief` any more, so the words go where the item keeps them — its goal, its background, its conversation.
 pub fn refuse_brief(named: bool) -> Option<Refused> {
@@ -152,29 +252,32 @@ pub fn refuse_brief(named: bool) -> Option<Refused> {
 /// Pieces the caller names stand as it gave them. Left to agency, the messages the ask names are read from the
 /// receiver in the room it names, in the order they were numbered, each piece its message's number, its speaker,
 /// the moment it was said and its words as said; an agent's own answer is copied under the name it is archived
-/// under, and a message whose words the record cleared carries no piece. Where the ask names no room or no
+/// under, and a message whose words the record cleared carries no piece. A number the call named that the room
+/// does not hold is refused 422 `unknown-message`; one the run held and the call did not name is passed over.
+/// Where the ask names no room or no
 /// messages, or the receiver gave nothing to read them at, the pieces come back empty, with the sentence saying
 /// which it was where the reading failed: the item is filed either way, and its filer is told
 /// (`docs/api.md`, 「assignments and jobs」).
 pub async fn asked_words(
   vars: &BTreeMap<String, String>,
-  named: &[ConversationPiece],
+  handed: &[ConversationPiece],
   room: Option<i64>,
   messages: &[i64],
-) -> (Vec<ConversationPiece>, Option<String>) {
-  if !named.is_empty() {
-    return (named.to_vec(), None);
+  named: bool,
+) -> Result<(Vec<ConversationPiece>, Option<String>), Refused> {
+  if !handed.is_empty() {
+    return Ok((handed.to_vec(), None));
   }
 
   let Some(room) = room.filter(|_| !messages.is_empty()) else {
-    return (vec![], None);
+    return Ok((vec![], None));
   };
 
   let Some(receiver) = agency_server::outbox::Receiver::of(vars) else {
-    return (
+    return Ok((
       vec![],
       Some("no receiver is named to read the send's messages from — set BMO_RECEIVER_URL and BMO_RECEIVER_TOKEN".to_owned()),
-    );
+    ));
   };
 
   let mut numbers = messages.to_vec();
@@ -183,6 +286,7 @@ pub async fn asked_words(
 
   let mut pieces = Vec::new();
   let mut missed = Vec::new();
+  let mut unknown = Vec::new();
 
   for number in numbers {
     match receiver.message(room, number).await {
@@ -194,18 +298,33 @@ pub async fn asked_words(
           });
         }
       }
+      Ok(None) if named => unknown.push(number.to_string()),
       Ok(None) => continue,
       Err(why) => missed.push(format!("{number}: {why}")),
     }
   }
 
+  if !unknown.is_empty() {
+    return Err(
+      Refused::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
+          "nothing was written: the room {room} holds no message {}. Name in `answering` only the numbers standing \
+           at the head of lines of this room.",
+          unknown.join(", ")
+        ),
+      )
+      .with_code("unknown-message"),
+    );
+  }
+
   if missed.is_empty() {
-    return (pieces, None);
+    return Ok((pieces, None));
   }
 
   let said = format!("the send's messages were not all read: {}", missed.join("; "));
 
-  (if pieces.is_empty() { vec![] } else { pieces }, Some(said))
+  Ok((pieces, Some(said)))
 }
 
 // One message of a room as a conversation piece: its speaker (the agent whose own answer the receiver archived,
@@ -383,7 +502,7 @@ impl Route for FileItem {
     let (conversation, words_refused) = if placed.is_some() {
       (vec![], withheld(&ask.conversation, &ask.messages))
     } else {
-      asked_words(call.ground().vars(), &ask.conversation, ask.room, &ask.messages).await
+      asked_words(call.ground().vars(), &ask.conversation, ask.room, &ask.messages, ask.named).await?
     };
     let raised_from = conversation.is_empty().then(|| ConversationPiece {
       message_id: None,
@@ -419,7 +538,21 @@ impl Route for FileItem {
       }
     }
 
-    let request = agency_server::transport_road::client(&url).post(format!("{url}/items"));
+    let _filing = FILING.lock().await;
+
+    if supervisor.is_some() && !ask.separate {
+      let open = unfinished_of(vars, ask.agent_name.trim())
+        .await
+        .map_err(|why| upstream(format!("whether this was filed already could not be read: {why}")))?;
+
+      if let Some(held) = filed_already(&ask, &open, agency_server::now_ms()) {
+        return Err(already_filed(held, &ask));
+      }
+    }
+
+    let request = agency_server::transport_road::client(&url)
+      .post(format!("{url}/items"))
+      .timeout(JOB_WAIT);
     // The item is raised as the account owner's own word, so it opens at once.
     let request = match account {
       Some(person) => request.header(bmo_job_client::ACTING_HEADER, person.to_string()),

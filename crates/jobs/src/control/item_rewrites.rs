@@ -175,7 +175,7 @@ impl Route for RewriteItem {
     } else if stray.is_some() {
       (vec![], stray)
     } else {
-      asked_words(vars, &ask.conversation, ask.room, &ask.messages).await
+      asked_words(vars, &ask.conversation, ask.room, &ask.messages, ask.named).await?
     };
 
     // An instruction that arrived as room words and whose words could not be read has nothing left to save: the

@@ -72,7 +72,7 @@
         "type": "integer",
         "format": "int64"
       },
-      "description": "The numbers of the messages this instruction was said in, as they stand at the head of each line you were given. Name them whenever your run holds more than one message; only those are added to the item's conversation. Left out where the run holds one, which is then the one, unless `answersNone` is true or the call only takes entries out."
+      "description": "The numbers of the messages this instruction was said in, as they stand at the head of each line you were given, or of earlier messages of that room. Name them whenever your run holds more than one message; only those are added to the item's conversation. Left out where the run holds one, which is then the one, unless `answersNone` is true or the call only takes entries out."
     },
     "answersNone": {
       "type": "boolean",

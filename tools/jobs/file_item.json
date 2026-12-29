@@ -71,11 +71,15 @@
         "type": "integer",
         "format": "int64"
       },
-      "description": "The numbers of the messages this item answers, as they stand at the head of each line you were given. Name them whenever your run holds more than one message; the item's conversation is those messages and no other. Left out where the run holds one, which is then the one, unless `answersNone` is true."
+      "description": "The numbers of the messages this item answers, as they stand at the head of each line you were given, or of earlier messages of that room. Name them whenever your run holds more than one message; the item's conversation is those messages and no other. Left out where the run holds one, which is then the one, unless `answersNone` is true."
     },
     "answersNone": {
       "type": "boolean",
       "description": "True where the item answers none of the messages your run holds, such as a request handed over from a live talk or a fault you found yourself: no message is added, however many the run holds. Name no `answering` with it."
+    },
+    "separate": {
+      "type": "boolean",
+      "description": "Set only where a filing was refused `already-filed` and this is other work than the item it named."
     },
     "queueName": {
       "type": "string",
