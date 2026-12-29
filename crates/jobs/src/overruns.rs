@@ -206,7 +206,10 @@ pub async fn read(
   .map_err(|why| why.detail)?;
   keep(db, id, seen).await?;
 
-  Ok(Found { row: Some(id), over })
+  Ok(Found {
+    row: Some(id),
+    over,
+  })
 }
 
 async fn keep(db: &DatabaseConnection, id: i64, seen: &Seen) -> Result<(), String> {
@@ -252,11 +255,7 @@ pub async fn open(
       db,
       r#"INSERT INTO "job_overrun_recipients" ("overrun_id", "supervisor", "room_id") VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING"#,
-      vec![
-        id.into(),
-        supervisor.clone().unwrap_or_default().into(),
-        (*room).into(),
-      ],
+      vec![id.into(), supervisor.clone().unwrap_or_default().into(), (*room).into()],
     )
     .await
     .map_err(|why| why.detail)?;
@@ -301,7 +300,11 @@ async fn let_go(db: &DatabaseConnection, vars: &BTreeMap<String, String>, id: i6
 }
 
 // Every row the option's switch closes as it goes off, its notices let go.
-async fn close_all(db: &DatabaseConnection, vars: &BTreeMap<String, String>, now: i64) -> Result<(), String> {
+async fn close_all(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  now: i64,
+) -> Result<(), String> {
   let rows = store::all(
     db,
     r#"UPDATE "job_overruns" SET "closed_at" = $1, "closed_by" = $2 WHERE "closed_at" IS NULL RETURNING "id""#,
@@ -402,9 +405,13 @@ async fn tell(
     outbox::owe(db, vars, keyed_by_orderer(Notice::instruction(body, Keep::Once), several, to)).await?;
   }
 
-  store::run(db, r#"UPDATE "job_overruns" SET "told_at" = $2 WHERE "id" = $1"#, vec![id.into(), now.into()])
-    .await
-    .map_err(|why| why.detail)?;
+  store::run(
+    db,
+    r#"UPDATE "job_overruns" SET "told_at" = $2 WHERE "id" = $1"#,
+    vec![id.into(), now.into()],
+  )
+  .await
+  .map_err(|why| why.detail)?;
   println!("overrun {id}: {} owed to its supervisors", warning.subject);
 
   Ok(())

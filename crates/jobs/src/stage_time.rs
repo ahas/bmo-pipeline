@@ -758,9 +758,8 @@ async fn overrun(
   taken.append(&mut reading.commands);
 
   // A command asked about as overdue is judged by that question first.
-  let held_back = |kind: &str| {
-    asked && OVERRUNS.kind(kind).is_some_and(|kind| kind.source == Source::Command)
-  };
+  let held_back =
+    |kind: &str| asked && OVERRUNS.kind(kind).is_some_and(|kind| kind.source == Source::Command);
   let found = overruns::read(db, subject, repository, &taken, held_back, &reading.seen, now).await?;
 
   if found.row.is_some() || found.over.is_empty() {
@@ -789,7 +788,9 @@ pub async fn count(
     true => Some(asked(db).await?),
     false => None,
   };
-  let counted = jobs.into_iter().map(|(id, job)| count_job(db, vars, id, job, line, watched.as_ref(), now));
+  let counted = jobs
+    .into_iter()
+    .map(|(id, job)| count_job(db, vars, id, job, line, watched.as_ref(), now));
 
   for why in join_all(counted).await.into_iter().filter_map(Result::err) {
     eprintln!("stage time: {why}");

@@ -81,7 +81,10 @@ impl State {
   fn recent_failures(&self, repository: &str, now: i64) -> usize {
     let recent = now - OVERRUNS.bounds.failed_hours * 3_600_000;
 
-    self.failed.get(repository).map_or(0, |failed| failed.iter().filter(|at| **at >= recent).count())
+    self
+      .failed
+      .get(repository)
+      .map_or(0, |failed| failed.iter().filter(|at| **at >= recent).count())
   }
 }
 
@@ -586,7 +589,10 @@ async fn overrun(
   let commit = text(&record["commit"]).unwrap_or_default();
   let service = JobService::of(vars);
   let mut heard: Vec<Heard> =
-    carried_by_orderer(service.as_ref(), repository, &root.checkout, &commit, unit).await.into_keys().collect();
+    carried_by_orderer(service.as_ref(), repository, &root.checkout, &commit, unit)
+      .await
+      .into_keys()
+      .collect();
 
   if heard.is_empty() {
     heard.push((None, None));

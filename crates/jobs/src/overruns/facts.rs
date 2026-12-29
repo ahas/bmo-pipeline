@@ -84,7 +84,13 @@ fn tests<'a>(runs: impl IntoIterator<Item = &'a Value>) -> String {
 
 // The checks that keep failing: the job's unchanged streaks, its failed runs since the stage began and the times
 // its review sent it back.
-async fn returned(db: &DatabaseConnection, job: i64, runs: &[Value], round: i64, rejections: i64) -> Vec<String> {
+async fn returned(
+  db: &DatabaseConnection,
+  job: i64,
+  runs: &[Value],
+  round: i64,
+  rejections: i64,
+) -> Vec<String> {
   let mut failed: BTreeMap<String, u64> = BTreeMap::new();
 
   for run in runs.iter().filter(|run| run["state"] == "failed") {
@@ -153,7 +159,8 @@ async fn ahead(line: &impl Line, seen: &Seen, now: i64) -> Vec<String> {
     }
 
     let close = &status["closeLine"];
-    let holder: Vec<&Value> = Some(&close["holder"]).filter(|holder| !holder.is_null()).into_iter().collect();
+    let holder: Vec<&Value> =
+      Some(&close["holder"]).filter(|holder| !holder.is_null()).into_iter().collect();
 
     found.extend(before(&holder, close["waiting"].as_array().unwrap_or(&empty), own));
     entries.extend(found.into_iter().filter(|entry| pids.insert(entry["pid"].as_i64())).cloned());
@@ -206,7 +213,10 @@ async fn filed(
   let mut items = BTreeSet::new();
 
   for row in rows {
-    if super::kinds_of(&row)?.iter().any(|held| kinds.iter().any(|over| over.kind == held.kind)) {
+    if super::kinds_of(&row)?
+      .iter()
+      .any(|held| kinds.iter().any(|over| over.kind == held.kind))
+    {
       items.insert(row.try_get::<i64>("", "fix_item").map_err(super::read_fault)?);
     }
   }
@@ -279,7 +289,10 @@ pub async fn warning(
 
       let failures = returned(db, job, &runs, number("review_round"), number("rejections")).await;
 
-      (fill_marks(&words.job, &[("job", &job.to_string()), ("item", &item.to_string())]), failures)
+      (
+        fill_marks(&words.job, &[("job", &job.to_string()), ("item", &item.to_string())]),
+        failures,
+      )
     }
     None => {
       let unit: String = row.try_get::<Option<String>>("", "unit").map_err(read)?.unwrap_or_default();

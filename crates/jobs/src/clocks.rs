@@ -15,9 +15,7 @@ use policy::stage_time::STAGE_TIME;
 use crate::control::work;
 use crate::places::item_sweep::{StoreCluster, Sweep};
 use crate::watches::{deploy_failures, deploy_flush, queue_idle, resting};
-use crate::{
-  job_branches, job_leases, job_review, overruns, pipeline_store, queue, sessions, stage_time,
-};
+use crate::{job_branches, job_leases, job_review, overruns, pipeline_store, queue, sessions, stage_time};
 
 /// The jobs the process before left taken up as this one starts, before the routes stand.
 pub async fn take_up(ground: &Arc<Ground>, front: &Front) {

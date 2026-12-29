@@ -37,7 +37,9 @@ impl Stand {
   }
 
   async fn switch(&self, on: &str) {
-    agency_server::queue::settings::set(self.scratch.db(), "overrun_watch", on).await.unwrap();
+    agency_server::queue::settings::set(self.scratch.db(), "overrun_watch", on)
+      .await
+      .unwrap();
   }
 
   async fn warn(&self, lines: &Told, reading: i64) {
@@ -101,7 +103,11 @@ async fn one_row_gains_each_kind_is_told_again_until_closed_and_reopens_after_it
   stand.close(12).await;
   stand.read(13, 14, &testing(), &lines).await;
   stand.warn(&lines, 30).await;
-  assert_eq!((stand.told().len(), stand.count(OPEN).await), (3, 0), "closed, and its time not passed again");
+  assert_eq!(
+    (stand.told().len(), stand.count(OPEN).await),
+    (3, 0),
+    "closed, and its time not passed again"
+  );
 
   stand.read(15, 15, &testing(), &lines).await;
   assert_eq!(stand.count(OPEN).await, 1, "the test's fifteen minutes passed again");
@@ -139,7 +145,9 @@ async fn a_command_asked_about_as_overdue_opens_no_row_until_the_question_is_ans
          VALUES ('call-1', 'job-61', 'job-worker', 'worker', 'cargo test', 0, 1)"#,
     )
     .await;
-  stand.change(r#"INSERT INTO "clock_asks" ("run", "facts", "asked_at") VALUES ('call-1', '{}', 0)"#).await;
+  stand
+    .change(r#"INSERT INTO "clock_asks" ("run", "facts", "asked_at") VALUES ('call-1', '{}', 0)"#)
+    .await;
   stand.read(1, 5, &testing(), &lines).await;
   assert_eq!(stand.count(OPEN).await, 0);
 
@@ -151,9 +159,7 @@ async fn a_command_asked_about_as_overdue_opens_no_row_until_the_question_is_ans
 #[tokio::test]
 async fn a_queued_job_names_the_runs_ahead_their_long_tests_and_the_checks_that_failed() {
   let stand = Stand::watching().await;
-  let entry = |checkout: &str, pid: i64, command: &str, held: Value| {
-    json!({ "checkout": checkout, "pid": pid, "command": command, "askedAt": T0, "heldAt": held })
-  };
+  let entry = |checkout: &str, pid: i64, command: &str, held: Value| json!({ "checkout": checkout, "pid": pid, "command": command, "askedAt": T0, "heldAt": held });
   let run = |state: &str| {
     json!({ "state": state, "command": "bmo check", "logPath": format!("/logs/{state}"),
       "longTests": [{ "name": "slow_one", "seconds": 300 }] })
