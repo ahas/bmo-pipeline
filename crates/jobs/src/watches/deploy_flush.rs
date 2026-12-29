@@ -240,7 +240,8 @@ fn failed_why(record: &Value, commit: &str) -> String {
 /// One read of the clock at `now`: where no flush was kept, `now` kept as the last and nothing started; where the
 /// flush minutes have passed since the last, the items under a close read and judged (`goal_waits`), `now` kept as
 /// the last, and a deployment of main's commit started through `deployments` for every repository that may be
-/// deployed, in the judgement's order, unless main's commit is the one its last run failed at; then the commits of
+/// deployed, in the judgement's order, unless main's commit is the one its last run failed at or a change riding in
+/// it has an earlier repository still to go live; then the commits of
 /// those repositories that are not going live told (`deploy_stalls`). A judgement that cannot be read starts
 /// nothing and keeps no `now`, so the next read makes it again. Nothing where the deployment names no job service. `checkouts` names the checkout each repository is read and
 /// deployed in; a repository with none here is left to its supervisor, told as one nothing deploys.
@@ -286,7 +287,13 @@ pub async fn flush(
 
   for repository in &judged.ready {
     let Some(waits) = waiting.get(repository) else { continue };
-    let stall = flushed_one(repository, waits, checkouts, home, deployments).await;
+    let held_back = ahead(repository, &chains, &judged.ready)
+      .find_map(|earlier| stalls.get(earlier).filter(|stall| !stall.undeployable))
+      .cloned();
+    let stall = match held_back {
+      Some(stall) => stall,
+      None => flushed_one(repository, waits, checkouts, home, deployments).await,
+    };
 
     stalls.insert(repository.clone(), stall);
   }
@@ -296,6 +303,23 @@ pub async fn flush(
   }
 
   Ok(())
+}
+
+// The repositories `repository` is deployed only after: each one that a change riding in it needs live first and
+// that the order starts ahead of it. Two changes going opposite ways leave the order's first one free.
+fn ahead<'a>(
+  repository: &'a str,
+  chains: &'a [Chain],
+  order: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+  let place = |named: &str| order.iter().position(|ordered| ordered == named);
+
+  chains.iter().filter_map(move |chain| {
+    let ((next, _), later) = chain.commits.split_first()?;
+    let rides = later.iter().any(|(named, _)| named == repository);
+
+    (rides && place(next) < place(repository)).then_some(next)
+  })
 }
 
 // One repository's waiting commits flushed: a deployment of main's commit started in its checkout, unless main's
@@ -448,7 +472,8 @@ pub async fn follow(
       let Some(waits) = read.waiting.get(repository) else { continue };
       let behind: Vec<Wait> = waits.iter().filter(|wait| carried.contains(&wait.id())).cloned().collect();
 
-      if behind.is_empty() {
+      // One that waits behind another is started by the pass that reads that one live.
+      if behind.is_empty() || ahead(repository, &read.chains, &judged.ready).next().is_some() {
         continue;
       }
 

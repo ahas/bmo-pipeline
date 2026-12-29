@@ -1128,3 +1128,49 @@ async fn a_change_is_followed_into_its_next_repository_only_where_its_goal_lets_
   follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
   assert_eq!(deployments.started().len(), 1, "drive follows web");
 }
+
+#[tokio::test]
+async fn a_repository_carrying_the_later_half_of_a_change_is_started_once_the_earlier_one_is_live() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let drive = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+  let checkouts: BTreeMap<String, PathBuf> = [
+    ("web".to_owned(), place.path().to_path_buf()),
+    ("drive".to_owned(), drive.path().to_path_buf()),
+  ]
+  .into();
+  let deployments = StandIn {
+    mains: [
+      (place.path().to_path_buf(), second.clone()),
+      (drive.path().to_path_buf(), "drive-main".to_owned()),
+    ]
+    .into(),
+    ..StandIn::default()
+  };
+  let home = Path::new("/nonexistent");
+  let started = |deployments: &StandIn| -> Vec<PathBuf> {
+    deployments.started().into_iter().map(|(checkout, _, _)| checkout).collect()
+  };
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
+  settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(81, under(81, "leased", "none", "web", &[("web", &second), ("drive", "bbbb2222")]));
+  peers.lock().unwrap().items.insert(83, waiting(83, "drive", "cccc3333"));
+
+  flush(db, &vars, &checkouts, home, T0 + interval(), minutes(), &deployments)
+    .await
+    .unwrap();
+  assert_eq!(started(&deployments), [place.path().to_path_buf()]);
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  assert_eq!(started(&deployments), [drive.path().to_path_buf()]);
+}
