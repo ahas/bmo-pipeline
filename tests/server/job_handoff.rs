@@ -1,23 +1,22 @@
 //! The handoff a job's session leaves (docs/sessions.md, 「The handoff a job's session leaves」; docs/api.md,
 //! 「assignments and jobs」): what a session's answer gives, the run log standing in for a session that cannot
-//! be asked, a prompt opened on a handoff with the item's title kept first; and a stopped job's answer to the
-//! stop words noted on its item as its handoff, which the item's next job opens on, on another agent's launch
-//! as much as the same one's; and, carried on a backend of the test's own over the session contract, a running
-//! job whose model changed under its review asks the session it leaves on that session's own road, the new
-//! session's first send opening on what it wrote, and a stopped job's relaunch sending its first send on the
-//! handoff the stopped session wrote.
+//! be asked, a prompt opened on a handoff with the item's title kept first; and the answer a stopped job's send
+//! had already finished noted on its item as its handoff, which the item's next job opens on, on another
+//! agent's launch as much as the same one's; and, carried on a backend of the test's own over the session
+//! contract, a running job whose model changed under its review asks the session it leaves on that session's
+//! own road, the new session's first send opening on what it wrote, and a stopped job's relaunch sending its
+//! first send on the handoff the stopped session wrote.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use agency_jobs::control::work::{handed_over, launched};
 use agency_jobs::job_handoff::{Handoff, Source, ahead, answered, from_log, of_answer};
 use agency_jobs::job_review::ReviewSend;
 use agency_server::control::{Front, router};
-use agency_server::door::execution::cancelled;
 use agency_server::job_listener::Resumed;
 use agency_server::lines::place::Place;
 use agency_server::now_ms;
+use agency_server::queue::stops::mark_job_stopped;
 use agency_server::run_groups::{KeptShell, keep as keep_shells};
 use agency_server::run_log::lines::Line;
 use agency_server::run_log::{RunLog, Target};
@@ -31,7 +30,6 @@ use tokio::net::TcpListener;
 
 use super::review_sessions::{TAKEN, standing_on_registered};
 use crate::support::grounds::seeded_with;
-use crate::support::program;
 use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
 use crate::support::stand_in::StandIn;
@@ -413,9 +411,8 @@ async fn a_stopped_job_s_answer_is_noted_as_its_handoff_and_the_item_s_next_job_
   crate::support::rows::harness(scratch.db()).await;
   std::fs::create_dir_all(home.path().join("helper")).unwrap();
 
-  // A running job of item 42 whose send goes on in its program, picked up as agency's start picks it up. The
-  // program stands until the test ends, so the pickup waits on the send's record however late the stop comes.
-  let _program = program::running(&place);
+  // A job of item 42 whose send finished its answer before its stop landed, picked up as agency's start picks
+  // it up.
   let now = now_ms();
 
   scratch
@@ -450,57 +447,27 @@ async fn a_stopped_job_s_answer_is_noted_as_its_handoff_and_the_item_s_next_job_
   )
   .await;
 
-  let append = |line: Value| {
-    use std::io::Write as _;
-
-    std::fs::create_dir_all(&place.path).unwrap();
-    let mut file = std::fs::OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(place.path.join("loop.jsonl"))
-      .unwrap();
-
-    writeln!(file, "{line}").unwrap();
-  };
-
-  append(
+  let record = [
     json!({ "kind": "start", "id": "j", "name": "job-8", "title": "a send", "at": 1, "typed": false }),
-  );
+    json!({ "kind": "answer", "id": "j", "text": handoff }),
+    json!({ "kind": "end", "id": "j" }),
+  ]
+  .map(|line| format!("{line}\n"))
+  .concat();
+
+  std::fs::create_dir_all(&place.path).unwrap();
+  std::fs::write(place.path.join("loop.jsonl"), record).unwrap();
+  mark_job_stopped(scratch.db(), 8, "Stopped for the bench.").await.unwrap();
   at_start(&ground).await.unwrap();
 
-  // The program answers the stop words with its handoff once the stop reaches it, and ends.
-  let db = scratch.db().clone();
-  let program = tokio::spawn({
-    let file = place.path.join("loop.jsonl");
+  let state: String = store::one(&ground.db, r#"SELECT "state" FROM "jobs" WHERE "id" = 8"#, vec![])
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get("", "state")
+    .unwrap();
 
-    async move {
-      for _ in 0..200 {
-        if cancelled(&db, &["job-8"]).await.unwrap() {
-          use std::io::Write as _;
-
-          let mut file = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
-
-          writeln!(file, "{}", json!({ "kind": "answer", "id": "j", "text": handoff })).unwrap();
-          writeln!(file, "{}", json!({ "kind": "end", "id": "j" })).unwrap();
-          return true;
-        }
-
-        tokio::time::sleep(Duration::from_millis(50)).await;
-      }
-
-      false
-    }
-  });
-  let (status, stopped) = call(
-    port,
-    reqwest::Method::PATCH,
-    "/jobs/8",
-    Some(json!({ "state": "stopped", "report": "Stopped for the bench." })),
-  )
-  .await;
-
-  assert!(program.await.unwrap(), "the stop reached the job's send");
-  assert_eq!((status, stopped["state"].as_str()), (200, Some("stopped")), "{stopped}");
+  assert_eq!(state, "stopped");
 
   // Its answer stands on the item as a note of the handoff's own kind.
   let notes = peers.lock().unwrap().notes.get(&42).cloned().unwrap_or_default();
@@ -678,7 +645,7 @@ async fn a_stopped_job_s_relaunch_sends_its_first_send_on_the_handoff_the_stoppe
 
   peers.lock().unwrap().leases.insert(1);
 
-  // The job that was stopped, its session's answer to the stop words standing on the item as its handoff.
+  // The job that was stopped, its session's finished answer standing on the item as its handoff.
   job_on(&scratch, home.path(), 11, 110, "# item 110\n\nDo the work.").await;
   scratch
     .run(

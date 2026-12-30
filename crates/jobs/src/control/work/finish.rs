@@ -66,8 +66,8 @@ pub(super) async fn finish<S: Sessions + 'static>(
     (Some(why), ended) => {
       let ended = ended.ok().flatten();
 
-      // The send's answer to the stop words is the job's handoff (docs/sessions.md, 「The handoff a job's
-      // session leaves」); a send that ended with none leaves its run log instead.
+      // The answer the send had finished when the stop landed is the job's handoff (docs/sessions.md, 「The
+      // handoff a job's session leaves」); a send with none leaves its run log instead.
       handoff_noted(ground, id, &ended).await;
 
       let spent = ended.and_then(|(_, _, _, spent)| spent);
@@ -188,7 +188,7 @@ pub(crate) async fn spent_added(db: &sea_orm::DatabaseConnection, id: i64, spent
   }
 }
 
-// The handoff of a send asked to end, its answer or else the job's run log, noted on the job's item.
+// The handoff of a send cut by a stop, its finished answer or else the job's run log, noted on the job's item.
 async fn handoff_noted(ground: &Ground, id: i64, ended: &Option<Ended>) -> crate::job_handoff::Handoff {
   let answer = ended.as_ref().and_then(|(state, outcome, report, _)| {
     (state == "ended" && outcome.is_none()).then_some(report.as_deref()).flatten()
