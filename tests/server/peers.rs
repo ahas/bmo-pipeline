@@ -658,12 +658,7 @@ async fn the_node_service_s_reads_are_asked() {
 
   let paths: Vec<String> = taken(&calls).into_iter().map(|call| call.path).collect();
 
-  assert_eq!(
-    paths,
-    [
-      "/base/nodes",
-    ]
-  );
+  assert_eq!(paths, ["/base/nodes"]);
 }
 
 #[tokio::test]
