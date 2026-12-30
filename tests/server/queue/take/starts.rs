@@ -723,13 +723,70 @@ async fn labelling_an_item_to_start_now_sends_its_kept_answer_out_past_a_long_li
     read
   };
 
-  take::pass(db, &vars, &front, &held_by_line(false), now_ms()).await.expect("the take ran");
+  take::pass(db, &vars, &front, &held_by_line(false), now_ms())
+    .await
+    .expect("the take ran");
 
   assert_eq!(peers.bodies("POST /leases").len(), 1, "the line holds the kept answer");
 
   peers.change(48, |item| item["labels"]["start-now"] = json!("true"));
-  take::pass(db, &vars, &front, &held_by_line(true), now_ms()).await.expect("the take ran");
+  take::pass(db, &vars, &front, &held_by_line(true), now_ms())
+    .await
+    .expect("the take ran");
 
   assert_eq!(peers.bodies("POST /leases").len(), 2, "the launch is taken up past the line");
+  assert_eq!(peers.bodies("POST /questions").len(), 0, "the supervisor is not asked a second time");
+}
+
+// The answer `start` is given while the line holds new jobs: the launch is stopped by it, the answer is kept with
+// nothing held, and once the line shortens it goes out with no question put again.
+#[tokio::test]
+async fn an_answer_the_test_line_stops_is_kept_and_goes_out_once_the_line_shortens() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let home = tempfile::TempDir::new().unwrap();
+  let _relations = crate::support::relations::Stub::on(db, &home.path().join("data")).await;
+  let line = TestLine::new();
+  let ground = line.ground(db, home.path()).await;
+  let front = Arc::new(Front::new(FRONT_TOKEN.to_owned(), ground).unwrap());
+  let service = JobService::of(&vars).expect("the job service");
+
+  seat_row(&scratch, "coder-a", true).await;
+  repository(db, "w1", "/checkouts/w1", &[("owner_account", ACCOUNT.into())]).await;
+  supports(db, "w1", 1).await;
+  peers.set(
+    49,
+    json!({
+      "id": 49, "title": "Mend", "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1",
+      "labels": { "account": "7" },
+    }),
+  );
+  line.stands(3, 1);
+
+  let ask = stand_an_ask(&scratch, 49, "coder-a", 909).await;
+
+  take::answered(db, &vars, &front, &service, ask.question, START, None)
+    .await
+    .expect("the answer was read");
+
+  let kept = take::by_question(db, ask.question).await.expect("read").expect("the ask");
+
+  assert_eq!(kept.state, take::PENDING, "{kept:?}");
+  assert!(kept.why.as_deref().is_some_and(|why| why.contains(take::CODE_LINE)), "{:?}", kept.why);
+  assert_eq!(peers.bodies("DELETE /leases/77").len(), 1, "the item's lease is given back");
+
+  line.stands(0, 1);
+
+  let listed = Open {
+    changed_at: peers.changed_at(49),
+    ..item(49, GLOBAL_PLACE)
+  };
+  let read = standing(vec![listed], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take ran");
+
+  assert_eq!(peers.bodies("POST /leases").len(), 2, "the launch is taken up again by itself");
   assert_eq!(peers.bodies("POST /questions").len(), 0, "the supervisor is not asked a second time");
 }

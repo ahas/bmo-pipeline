@@ -94,7 +94,11 @@ pub async fn read(
     None => Vec::new(),
   };
 
-  Ok(StartRoom { machine, line, urgent })
+  Ok(StartRoom {
+    machine,
+    line,
+    urgent,
+  })
 }
 
 async fn line_reasons(db: &DatabaseConnection, line: Counts, now: i64) -> Result<Vec<String>, Refusal> {

@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 #[test]
 fn every_checkout_s_runs_are_counted_once_waiting_or_going() {
-  let entry = |checkout: &str, pid: i64, held: Value| json!({ "checkout": checkout, "pid": pid, "heldAt": held });
+  let entry =
+    |checkout: &str, pid: i64, held: Value| json!({ "checkout": checkout, "pid": pid, "heldAt": held });
   let status = json!({
     "queues": { "items": [
       {
@@ -19,5 +20,11 @@ fn every_checkout_s_runs_are_counted_once_waiting_or_going() {
     "closeLine": { "waiting": [entry("/w/f", 6, Value::Null)] },
   });
 
-  assert_eq!(counts(&status), Counts { waiting: 3, running: 2 });
+  assert_eq!(
+    counts(&status),
+    Counts {
+      waiting: 3,
+      running: 2
+    }
+  );
 }

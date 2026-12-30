@@ -708,9 +708,10 @@ async fn looked(front: &Arc<Front>) -> Result<(), String> {
 
   let open = crate::watches::queue_idle::open_items(&service, &ground.db, &ground.roots.home).await?;
   let line = crate::test_line::read(vars, &ground.roots.home).await;
-  let mut standing = crate::watches::queue_idle::held(&ground.db, ground.peers.machines.as_ref(), open, line)
-    .await
-    .map_err(|why| why.detail)?;
+  let mut standing =
+    crate::watches::queue_idle::held(&ground.db, ground.peers.machines.as_ref(), open, line)
+      .await
+      .map_err(|why| why.detail)?;
   let reading = agency_server::watches::availability::read(
     &ground.db,
     &ground.roots.data,

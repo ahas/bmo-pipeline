@@ -93,7 +93,7 @@ pub async fn pass(
     Ok(open) => open,
     Err(why) => return not_looked(db, vars, front, &why, now).await,
   };
-  let line = crate::test_line::read(vars, &front.ground().roots.home).await;
+  let line = crate::test_line::read(front.ground().vars(), &front.ground().roots.home).await;
   let mut standing = match held(db, nodes, open, line).await {
     Ok(standing) => standing,
     Err(why) => return not_looked(db, vars, front, &why.detail, now).await,

@@ -405,7 +405,8 @@ pub(crate) fn in_lanes(status: &Value) -> (Vec<Value>, Vec<Value>) {
   let lanes = listed(&status["queues"]["items"]);
   let entries = |list: &str| lanes.iter().flat_map(|lane| listed(&lane[list])).collect::<Vec<_>>();
   let (mut running, mut waiting) = (entries("holders"), entries("waiting"));
-  let here: BTreeSet<i64> = running.iter().chain(&waiting).filter_map(|entry| entry["pid"].as_i64()).collect();
+  let here: BTreeSet<i64> =
+    running.iter().chain(&waiting).filter_map(|entry| entry["pid"].as_i64()).collect();
   let (there_waiting, there_running): (Vec<Value>, Vec<Value>) = entries("placed")
     .into_iter()
     .filter(|entry| entry["pid"].as_i64().is_none_or(|pid| !here.contains(&pid)))

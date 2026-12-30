@@ -9,11 +9,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use agency_jobs::start_room::StartRoom;
 use agency_jobs::watches::queue_idle::{
   DRAFT_TOLD_PREFIX, Draft, Open, Resting, Standing, approval_instruction, draft_of, drafts_due, held,
   idle_agents, reasons, unlaunchable,
 };
-use agency_jobs::start_room::StartRoom;
 use agency_server::agent_roles::job_role;
 use agency_server::queue::orderer::Orderer;
 use agency_server::role_agents::RoleAgent;
