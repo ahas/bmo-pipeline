@@ -80,9 +80,10 @@ async fn a_call_blocked_on_a_pipe_is_cut_and_its_lines_carry_the_pid_and_duratio
 
 #[tokio::test]
 async fn a_call_that_keeps_burning_processor_is_not_cut() {
-  let program = Program::spawn("bash -c 'while :; do :; done' & wait");
-  let mut watch = ToolWatch::new(clock(200, 200, 100));
   let began = agency_server::now_ms();
+  let program = Program::spawn("bash -c 'while :; do :; done' & wait");
+  let burner = started(&program, "bash -c while :; do :; done").await;
+  let mut watch = ToolWatch::new(clock(200, 200, 100));
   let records = vec![used("t1", "loop", began)];
   let mut said = vec![];
 
@@ -92,7 +93,7 @@ async fn a_call_that_keeps_burning_processor_is_not_cut() {
         .look("job-41", &records, 0, program.pid, began + step * 100, &mut NoQuestion)
         .await,
     ));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    grows("the call burns processor", 20_000_000, || processor_ns(burner).0).await;
   }
 
   assert!(
@@ -111,9 +112,11 @@ const SAYS_IT_WAITS: &str = "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm \
 #[tokio::test]
 async fn a_call_whose_output_keeps_growing_is_not_cut_for_its_stall() {
   let scratch = tempfile::tempdir().unwrap();
-  let program = Program::spawn_writing(SAYS_IT_WAITS, &scratch.path().join("call.output"));
-  let mut watch = ToolWatch::new(clock(200, 400, 100));
+  let output = scratch.path().join("call.output");
   let began = agency_server::now_ms();
+  let program = Program::spawn_writing(SAYS_IT_WAITS, &output);
+  written(&output, "still waiting").await;
+  let mut watch = ToolWatch::new(clock(200, 400, 100));
   let records = vec![used("t1", SAYS_IT_WAITS, began)];
   let mut said = vec![];
 
@@ -123,7 +126,7 @@ async fn a_call_whose_output_keeps_growing_is_not_cut_for_its_stall() {
         .look("job-41", &records, 0, program.pid, began + step * 100, &mut NoQuestion)
         .await,
     ));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    grows("the call says it waits", 1, || size_of(&output)).await;
   }
 
   assert!(
@@ -190,14 +193,15 @@ async fn a_call_with_no_process_of_its_own_is_cut_at_its_in_process_bound() {
 
 #[tokio::test]
 async fn a_stop_cuts_a_call_blocked_on_a_pipe_within_its_bound() {
+  let began = agency_server::now_ms();
   let program = Program::spawn(BLOCKED);
   let mut watch = ToolWatch::new(clock(60_000, 60_000, 100));
-  let began = agency_server::now_ms();
   let records = vec![used("t1", "cat", began)];
+
+  child_runs(program.pid, "cat").await;
 
   // A look first, so the call's process is known.
   watch.look("job-41", &records, 0, program.pid, began, &mut NoQuestion).await;
-  tokio::time::sleep(Duration::from_millis(200)).await;
 
   let said = sentences(watch.cut_for_stop("job-41", &records, 0, program.pid, began + 300).await);
   let cut = said.iter().find(|line| line.contains("cut for the stop")).unwrap_or_else(|| {
@@ -213,18 +217,19 @@ async fn a_stop_cuts_a_call_blocked_on_a_pipe_within_its_bound() {
 // the question read only when one falls due, and a stop still cuts it.
 #[tokio::test]
 async fn a_blocked_call_waiting_on_the_job_s_question_runs_on_until_a_stop() {
+  let began = agency_server::now_ms();
   let program = Program::spawn(BLOCKED);
   let mut watch = ToolWatch::new(clock(300, 400, 100));
-  let began = agency_server::now_ms();
   let records = vec![used("t1", "bmo job ask --talk 7 --ack", began)];
   let mut question = QuestionWaits { read: 0 };
   let mut said = vec![];
+
+  child_runs(program.pid, "cat").await;
 
   for step in 0..20 {
     let now = began + step * 100;
 
     said.extend(sentences(watch.look("job-41", &records, 0, program.pid, now, &mut question).await));
-    tokio::time::sleep(Duration::from_millis(100)).await;
   }
 
   let waiting: Vec<&String> =

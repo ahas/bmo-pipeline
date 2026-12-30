@@ -14,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agency_jobs::job_checks::{Checkouts, Ledger};
 use agency_server::door::execution::Identity;
@@ -144,16 +144,56 @@ fn pid_of(line: &str) -> i32 {
     .unwrap_or(0)
 }
 
+// The longest a test waits on a condition before it fails; a wait ends as soon as its condition holds.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+async fn until(what: &str, mut holds: impl FnMut() -> bool) {
+  let began = Instant::now();
+
+  while !holds() {
+    assert!(began.elapsed() < PATIENCE, "waited in vain: {what}");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+  }
+}
+
+// Waits until what `read` measures has grown by `by` since this was called.
+async fn grows(what: &str, by: u64, read: impl Fn() -> u64) {
+  let from = read();
+
+  until(what, || read() >= from + by).await;
+}
+
+async fn written(path: &Path, text: &str) {
+  until(&format!("{text} in {}", path.display()), || {
+    std::fs::read_to_string(path).is_ok_and(|held| held.contains(text))
+  })
+  .await;
+}
+
+fn size_of(path: &Path) -> u64 {
+  std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+// How long a process has run and how long it has waited for a processor, in nanoseconds.
+fn processor_ns(pid: i32) -> (u64, u64) {
+  let line = std::fs::read_to_string(format!("/proc/{pid}/schedstat")).unwrap_or_default();
+  let mut fields = line.split_whitespace().map(|field| field.parse().unwrap_or(0));
+
+  (fields.next().unwrap_or(0), fields.next().unwrap_or(0))
+}
+
 async fn gone(pid: i32) -> bool {
-  for _ in 0..40 {
-    if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
-      return true;
+  let began = Instant::now();
+
+  while Path::new(&format!("/proc/{pid}")).exists() {
+    if began.elapsed() >= PATIENCE {
+      return false;
     }
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
   }
 
-  false
+  true
 }
 
 // A child of the program blocked reading a pipe nothing writes to: the script opens a fifo read-write and
@@ -173,17 +213,17 @@ fn running(program: &Program, line: &str) -> Vec<i32> {
     .collect()
 }
 
-// Waits, a bounded while, for the program's process whose command line is `line`.
+// Waits for the program's process whose command line is `line`.
 async fn started(program: &Program, line: &str) -> i32 {
-  for _ in 0..100 {
-    if let Some(pid) = running(program, line).first() {
-      return *pid;
-    }
+  let mut found = None;
 
-    tokio::time::sleep(Duration::from_millis(20)).await;
-  }
+  until(&format!("a process came up as {line}"), || {
+    found = running(program, line).first().copied();
+    found.is_some()
+  })
+  .await;
 
-  panic!("no process came up as {line}");
+  found.unwrap()
 }
 
 // The sentences a watcher's notes read as.

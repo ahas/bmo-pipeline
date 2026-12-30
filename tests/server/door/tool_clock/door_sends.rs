@@ -1,5 +1,7 @@
 //! The clock through the door's own sends.
 
+use std::path::PathBuf;
+
 use agency_testing::door::{answer, append, handed, own_session, send_end};
 
 use super::*;
@@ -30,10 +32,12 @@ fn watched_as(notes: &Arc<Mutex<Vec<String>>>, job: Option<JobMark>) -> Notes {
     min_ms: 400,
     stall_ms: 500,
     look_ms: 20,
-    in_process_ms: 400,
+    // Past any wait for the call's process to come up, so a late one is not cut as a call with none.
+    in_process_ms: 60_000,
     in_process_grace_ms: 2_000,
-    log_after_ms: 100,
-    still_every_ms: 100,
+    // The still-running line is written in the look that writes the start, before any cut falls due.
+    log_after_ms: 0,
+    still_every_ms: 0,
     stop_stall_ms: 100,
     stop_bound_ms: 5_000,
     silent: unasked(),
@@ -45,6 +49,30 @@ fn watched_as(notes: &Arc<Mutex<Vec<String>>>, job: Option<JobMark>) -> Notes {
 
 fn wrote(notes: &Arc<Mutex<Vec<String>>>, text: &str) -> bool {
   notes.lock().unwrap().iter().any(|line| line.contains(text))
+}
+
+// Longer than the waits inside a send together, so the one that fails says which it was.
+const SEND_BOUND: Duration = Duration::from_secs(120);
+
+// The door's pane running `command`, set at rest so the door may put its prompt in.
+async fn door_pane(herdr: &HerdrModel, command: &[String]) -> String {
+  let mut found = None;
+
+  until("the door's pane", || {
+    found = herdr
+      .panes()
+      .into_iter()
+      .find(|pane| pane.command.as_deref() == Some(command))
+      .map(|pane| pane.id);
+    found.is_some()
+  })
+  .await;
+
+  let pane = found.unwrap();
+
+  herdr.agent_status(&pane, "idle");
+
+  pane
 }
 
 // A send whose program blocks on a pipe, as the call that held a role's slot for over an hour did: the door cuts
@@ -153,35 +181,9 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
   let trigger_for_writer = trigger.clone();
   let notes_for_writer = notes.clone();
   let writing = tokio::spawn(async move {
-    let mut pane = None;
+    let pane = door_pane(&herdr_for_writer, &command_for_writer).await;
 
-    for _ in 0..400 {
-      pane = herdr_for_writer
-        .panes()
-        .into_iter()
-        .find(|pane| pane.command.as_ref() == Some(&command_for_writer))
-        .map(|pane| pane.id);
-
-      if pane.is_some() {
-        break;
-      }
-
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    let pane = pane.expect("the door's pane");
-
-    // The pane comes up at rest, so the door may put its prompt in; then it works.
-    herdr_for_writer.agent_status(&pane, "idle");
-
-    for _ in 0..400 {
-      if !herdr_for_writer.typed().is_empty() {
-        break;
-      }
-
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
+    until("the prompt goes in", || !herdr_for_writer.prompts().is_empty()).await;
     herdr_for_writer.agent_status(&pane, "working");
     append(&record_for_writer, &[handed("the work")]);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -192,13 +194,7 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
       ] } })],
     );
     std::fs::write(&trigger_for_writer, "").unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
-      while !notes_for_writer.lock().unwrap().iter().any(|note| note.contains("cut after")) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-      }
-    })
-    .await
-    .expect("the door cuts the blocked call");
+    until("the door cuts the blocked call", || wrote(&notes_for_writer, "cut after")).await;
     append(
       &record_for_writer,
       &[
@@ -213,7 +209,7 @@ async fn cut_and_answered(name: &str, role: &str, watch: Notes, notes: &Arc<Mute
   });
 
   let checking = record.clone();
-  let ended = tokio::time::timeout(Duration::from_secs(20), async {
+  let ended = tokio::time::timeout(SEND_BOUND, async {
     let mut watch = watch;
 
     agency_server::door::resident::put(&ground, &send, &mut watch).await
@@ -335,34 +331,9 @@ async fn the_door_cuts_a_job_send_s_in_process_call_and_the_model_gets_a_result(
   let record_for_writer = record.clone();
   let command_for_writer = command.clone();
   let writing = tokio::spawn(async move {
-    let mut pane = None;
+    let pane = door_pane(&herdr_for_writer, &command_for_writer).await;
 
-    for _ in 0..400 {
-      pane = herdr_for_writer
-        .panes()
-        .into_iter()
-        .find(|pane| pane.command.as_ref() == Some(&command_for_writer))
-        .map(|pane| pane.id);
-
-      if pane.is_some() {
-        break;
-      }
-
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    let pane = pane.expect("the door's pane");
-
-    herdr_for_writer.agent_status(&pane, "idle");
-
-    for _ in 0..400 {
-      if !herdr_for_writer.prompts().is_empty() {
-        break;
-      }
-
-      tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
+    until("the prompt goes in", || !herdr_for_writer.prompts().is_empty()).await;
     herdr_for_writer.agent_status(&pane, "working");
     append(&record_for_writer, &[handed("the work")]);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -374,19 +345,10 @@ async fn the_door_cuts_a_job_send_s_in_process_call_and_the_model_gets_a_result(
     );
 
     // The call has no process to signal, so the door cuts it by putting words into the send.
-    let mut cut = false;
-
-    for _ in 0..600 {
-      if herdr_for_writer.prompts().iter().any(|(_, text)| text.contains("go on without it")) {
-        cut = true;
-
-        break;
-      }
-
-      tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    assert!(cut, "the door put the cut's words into the working send");
+    until("the door put the cut's words into the working send", || {
+      herdr_for_writer.prompts().iter().any(|(_, text)| text.contains("go on without it"))
+    })
+    .await;
 
     // The program ends the waiting call on them and hands the model its result.
     append(
@@ -403,7 +365,7 @@ async fn the_door_cuts_a_job_send_s_in_process_call_and_the_model_gets_a_result(
   });
 
   let checking = record.clone();
-  let ended = tokio::time::timeout(Duration::from_secs(20), async {
+  let ended = tokio::time::timeout(SEND_BOUND, async {
     let mut watch = watch;
 
     agency_server::door::resident::put(&ground, &send, &mut watch).await
@@ -439,8 +401,56 @@ async fn the_door_cuts_a_job_send_s_in_process_call_and_the_model_gets_a_result(
   );
 }
 
-// A program of the test's own whose background shells each write to the output file of the task named, under a
-// `tasks` folder as the program writes its tasks' output, beside a child of its own that is no task's.
+// What the watcher writes for the program as the door calls it, so each write stands at that point of the
+// door's look however slowly the machine runs.
+enum Owed {
+  Nothing,
+  // The answer and the end, once the door has told the send moving again.
+  EndOnMove(Turn),
+  // A call answered at once, unlike every other, each time the door asks whether to stop; then the end.
+  Calls {
+    turn: Turn,
+    began: Instant,
+    made: usize,
+  },
+}
+
+// The program's side of the send.
+struct Turn {
+  herdr: HerdrModel,
+  record: PathBuf,
+  pane: String,
+}
+
+impl Turn {
+  fn answers_and_ends(&self) {
+    append(&self.record, &[answer("the work is done"), send_end()]);
+    self.herdr.agent_status(&self.pane, "idle");
+  }
+}
+
+// Five stall spans.
+const WORKS_FOR: Duration = Duration::from_millis(3_000);
+
+// A call and its result as lines bearing no time: the door's first read dates a send's last move by its last
+// line's time, so a stamped line a slow look reads first would count the look as standing still.
+fn begun(id: &str, command: &str) -> Value {
+  json!({ "type": "assistant", "message": { "content": [
+    { "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } }
+  ] } })
+}
+
+fn resulted(id: &str, text: &str) -> Value {
+  json!({ "type": "user", "message": { "content": [
+    { "type": "tool_result", "tool_use_id": id, "content": text }
+  ] } })
+}
+
+// Letters alone, so no two calls read alike once their numbers are taken out.
+fn lettered(number: usize) -> String {
+  number.to_string().bytes().map(|digit| char::from(b'a' + digit - b'0')).collect()
+}
+
 // A job's send watched for its stall as a job's runner watches it, its stall span shortened so the test waits
 // no real minutes: the changes the door hands over are kept.
 #[derive(Clone)]
@@ -448,6 +458,7 @@ struct Stalls {
   notes: Arc<Mutex<Vec<String>>>,
   changes: Arc<Mutex<Vec<StallChange>>>,
   clock: ToolClock,
+  owed: Arc<Mutex<Owed>>,
 }
 
 impl Watch for Stalls {
@@ -473,13 +484,50 @@ impl Watch for Stalls {
 
   async fn stalled(&mut self, change: &StallChange) {
     self.changes.lock().unwrap().push(change.clone());
+
+    let mut owed = self.owed.lock().unwrap();
+
+    if let (StallChange::Resumed, Owed::EndOnMove(turn)) = (change, &*owed) {
+      turn.answers_and_ends();
+      *owed = Owed::Nothing;
+    }
+  }
+
+  fn stopping(&mut self) -> bool {
+    let mut owed = self.owed.lock().unwrap();
+
+    if let Owed::Calls { turn, began, made } = &mut *owed {
+      if began.elapsed() < WORKS_FOR {
+        let (id, name) = (format!("w{made}"), lettered(*made));
+
+        append(
+          &turn.record,
+          &[begun(&id, &format!("cat {name}.rs")), resulted(&id, &format!("the {name} source"))],
+        );
+        *made += 1;
+      } else {
+        turn.answers_and_ends();
+        *owed = Owed::Nothing;
+      }
+    }
+
+    false
   }
 }
 
-// One job's send put in through the door: where it `stands_still`, its program makes a call blocked on a pipe
-// and answers only once the door has told the stall; else it keeps making calls answered at once, each unlike
-// the last, for several stall spans. Answers the changes the door handed over.
-async fn stall_send(stands_still: bool) -> Vec<StallChange> {
+#[derive(Clone, Copy)]
+enum Plays {
+  // Stands on a call blocked on a pipe, is told, and moves on while still at work.
+  StandsThenMoves,
+  // Stands the same way, and its result, answer and end land together once its screen is at rest.
+  MovesAsItEnds,
+  // Makes calls answered at once for several stall spans.
+  KeepsWorking,
+}
+
+// One job's send put in through the door, its program doing as `plays` says. Answers the changes the door
+// handed over.
+async fn stall_send(plays: Plays) -> Vec<StallChange> {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let config = home.path().join("config");
@@ -503,18 +551,20 @@ async fn stall_send(stands_still: bool) -> Vec<StallChange> {
   );
   let service = common::service(&scratch, &[("AGENCY_SOURCE_DIR", at(&home.path().join("source")))]);
   let ground = Ground::new(&service, &machine, Some(herdr::Herdr::there(herdr_model.socket.clone())));
-  let session = &own_session(if stands_still { "session-stall" } else { "session-working" });
+  let session = &own_session(match plays {
+    Plays::StandsThenMoves => "session-stall",
+    Plays::MovesAsItEnds => "session-stall-ends",
+    Plays::KeepsWorking => "session-working",
+  });
   let record = ClaudeCode::records_under(&config, &cwd, session).swap_remove(0);
   append(&record, &[]);
 
   let command = vec!["bash".to_owned(), "-c".to_owned(), "the work".to_owned()];
   let trigger = home.path().join("go");
-  let script = format!(
-    "while [ ! -e {} ]; do sleep 0.05; done; ( {} ) & while :; do sleep 0.05; done",
-    trigger.display(),
-    BLOCKED
-  );
+  // Past its blocked call the program starts no process, so none of its own reads as the send moving.
+  let script = format!("while [ ! -e {} ]; do sleep 0.05; done; ( {} ) & wait", trigger.display(), BLOCKED);
   let program = Program::spawn_args(&["bash", "-c", &script, "--session-id", session]);
+  let owed = Arc::new(Mutex::new(Owed::Nothing));
   let watch = Stalls {
     notes: Arc::new(Mutex::new(Vec::new())),
     changes: Arc::new(Mutex::new(Vec::new())),
@@ -526,6 +576,7 @@ async fn stall_send(stands_still: bool) -> Vec<StallChange> {
       in_process_ms: 600_000,
       ..clock(200, 600_000, 100)
     },
+    owed: owed.clone(),
   };
   let changes = watch.changes.clone();
 
@@ -560,103 +611,90 @@ async fn stall_send(stands_still: bool) -> Vec<StallChange> {
       settle: Duration::ZERO,
       poll: Duration::from_millis(30),
       redraw: Duration::from_millis(500),
-      submit: Duration::from_secs(5),
+      // The prompt is seen taken only once the blocked call is up.
+      submit: PATIENCE,
       gone: GoneConfirm::default(),
     },
   };
 
-  let herdr_for_writer = herdr_model.clone();
+  let herdr = herdr_model.clone();
   let record_for_writer = record.clone();
   let changes_for_writer = changes.clone();
   let writing = tokio::spawn(async move {
-    let pane = 'found: {
-      for _ in 0..400 {
-        if let Some(pane) = herdr_for_writer
-          .panes()
-          .into_iter()
-          .find(|pane| pane.command.as_ref() == Some(&command))
-        {
-          break 'found pane.id;
-        }
+    let pane = door_pane(&herdr, &command).await;
 
-        tokio::time::sleep(Duration::from_millis(10)).await;
-      }
+    until("the prompt goes in", || !herdr.prompts().is_empty()).await;
 
-      panic!("the door's pane");
+    let turn = Turn {
+      herdr: herdr.clone(),
+      record: record_for_writer.clone(),
+      pane: pane.clone(),
     };
 
-    herdr_for_writer.agent_status(&pane, "idle");
+    if let Plays::KeepsWorking = plays {
+      // Held from before the pane works: the door's next look waits in `stopping` until the calls begin.
+      let mut owed = owed.lock().unwrap();
 
-    for _ in 0..400 {
-      if !herdr_for_writer.typed().is_empty() {
-        break;
-      }
+      herdr.agent_status(&pane, "working");
+      append(&record_for_writer, &[handed("the work")]);
+      *owed = Owed::Calls {
+        turn,
+        began: Instant::now(),
+        made: 0,
+      };
 
-      tokio::time::sleep(Duration::from_millis(10)).await;
+      return program;
     }
 
-    herdr_for_writer.agent_status(&pane, "working");
-    append(&record_for_writer, &[handed("the work")]);
+    herdr.agent_status(&pane, "working");
 
-    let call = |id: &str, command: &str| {
-      json!({ "type": "assistant", "timestamp": stamp(agency_server::now_ms()), "message": { "content": [
-        { "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } }
-      ] } })
-    };
-    let result = |id: &str, text: &str| {
-      json!({ "type": "user", "timestamp": stamp(agency_server::now_ms()), "message": { "content": [
-        { "type": "tool_result", "tool_use_id": id, "content": text }
-      ] } })
-    };
+    let call_at = agency_server::now_ms();
 
-    if stands_still {
-      append(&record_for_writer, &[call("t1", "cat")]);
-      std::fs::write(&trigger, "").unwrap();
+    std::fs::write(&trigger, "").unwrap();
 
-      // The call stands until the door has told its stall, and a while after, so a second telling would come.
-      for _ in 0..300 {
-        if !changes_for_writer.lock().unwrap().is_empty() {
-          break;
-        }
+    let blocked = started(&program, "cat").await;
 
-        tokio::time::sleep(Duration::from_millis(20)).await;
-      }
+    until("the call stands blocked", || {
+      procfs::process::Process::new(blocked)
+        .and_then(|process| process.stat())
+        .is_ok_and(|stat| stat.state == 'S')
+    })
+    .await;
+    append(&record_for_writer, &[handed("the work"), used("t1", "cat", call_at)]);
+    until("the stall is told", || !changes_for_writer.lock().unwrap().is_empty()).await;
 
+    if let Plays::StandsThenMoves = plays {
+      // The call stands a while past its telling, so a second one would come.
       tokio::time::sleep(Duration::from_millis(1_500)).await;
-      append(&record_for_writer, &[result("t1", "killed")]);
+      *owed.lock().unwrap() = Owed::EndOnMove(turn);
+      append(&record_for_writer, &[resulted("t1", "killed")]);
     } else {
-      let files = [
-        "store", "server", "policy", "herdr", "tools", "gateway", "siren", "agent", "host", "link",
-      ];
-
-      for (step, file) in files.iter().cycle().take(20).enumerate() {
-        let id = format!("w{step}");
-
-        append(
-          &record_for_writer,
-          &[call(&id, &format!("cat {file}.rs")), result(&id, &format!("the {file} source"))],
-        );
-        tokio::time::sleep(Duration::from_millis(150)).await;
-      }
+      herdr.agent_status(&pane, "idle");
+      // Looks enough for the door to leave its watch of the working program and wait for the send's end.
+      tokio::time::sleep(Duration::from_millis(500)).await;
+      append(&record_for_writer, &[resulted("t1", "killed"), answer("the work is done"), send_end()]);
     }
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    append(&record_for_writer, &[answer("the work is done"), send_end()]);
-    herdr_for_writer.agent_status(&pane, "idle");
+    program
   });
 
   let notes = watch.notes.clone();
-  let ended = tokio::time::timeout(Duration::from_secs(30), async {
+  let ended = tokio::time::timeout(SEND_BOUND, async {
     let mut watch = watch;
 
     agency_server::door::resident::put(&ground, &send, &mut watch).await
   })
   .await
-  .unwrap_or_else(|_| panic!("the send ends within its bound; notes: {:?}", notes.lock().unwrap()))
+  .unwrap_or_else(|_| {
+    panic!(
+      "the send ends within its bound; changes: {:?}; notes: {:?}",
+      changes.lock().unwrap(),
+      notes.lock().unwrap()
+    )
+  })
   .expect("the send is put in and ended");
 
-  writing.await.unwrap();
-  drop(program);
+  drop(writing.await.unwrap());
 
   assert!(matches!(ended, Ending::Answered { .. }), "the send answered: {ended:?}");
 
@@ -665,7 +703,7 @@ async fn stall_send(stands_still: bool) -> Vec<StallChange> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_door_tells_a_job_send_standing_still_once_and_its_move_after_it() {
-  let changes = stall_send(true).await;
+  let changes = stall_send(Plays::StandsThenMoves).await;
 
   assert_eq!(changes.len(), 2, "one stall and one move, however long it stood: {changes:?}");
 
@@ -680,8 +718,18 @@ async fn the_door_tells_a_job_send_standing_still_once_and_its_move_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_door_tells_the_move_of_a_job_send_whose_last_lines_land_together() {
+  let changes = stall_send(Plays::MovesAsItEnds).await;
+
+  assert!(
+    matches!(changes[..], [StallChange::Stalled(_), StallChange::Resumed]),
+    "the lines that end the send withdraw its stall: {changes:?}"
+  );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_door_tells_nothing_of_a_job_send_that_keeps_working() {
-  let changes = stall_send(false).await;
+  let changes = stall_send(Plays::KeepsWorking).await;
 
   assert!(
     changes.is_empty(),
