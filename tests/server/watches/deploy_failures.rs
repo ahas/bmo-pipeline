@@ -614,7 +614,7 @@ async fn a_running_deployment_past_its_time_is_warned_of_to_each_orderer_and_its
 
   assert!(said.starts_with("WARNING overrun 1: deployment bmo-deploy-9 of web"), "{said}");
   assert!(said.contains("test 20m of 15m, deploy 40m of 30m"), "{said}");
-  assert!(said.contains("Running now: suite (ran 20m, waited 0m)"), "{said}");
+  assert!(said.contains("running suite (ran 20m, waited 0m)"), "{said}");
 
   running["ending"] = json!({ "outcome": "failed", "why": "the gate failed" });
   write(place.path(), &running);

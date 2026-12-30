@@ -83,7 +83,7 @@ async fn one_row_gains_each_kind_is_told_again_until_closed_and_reopens_after_it
 
   assert_eq!(told.len(), 1, "{told:?}");
   assert!(told[0].starts_with("WARNING overrun 1: job 61 of Job#71"), "{}", told[0]);
-  assert!(told[0].contains("test 20m of 15m."), "{}", told[0]);
+  assert!(told[0].contains("over test 20m of 15m;"), "{}", told[0]);
 
   // The stage passes its own time: the same row, told at once, and no long stage notice beside it.
   stand.read(5, 9, &testing(), &lines).await;
@@ -127,7 +127,7 @@ async fn an_ended_job_is_told_again_and_the_switch_off_closes_every_row() {
   let told = stand.told();
 
   assert_eq!(told.len(), 2, "{told:?}");
-  assert!(told[1].contains("Running now: none."), "{}", told[1]);
+  assert!(told[1].contains("running none;"), "{}", told[1]);
 
   stand.switch("false").await;
   stand.warn(&lines, 20).await;
@@ -180,9 +180,9 @@ async fn a_queued_job_names_the_runs_ahead_their_long_tests_and_the_checks_that_
 
   assert!(said.contains("cargo test (ran 0m, waited 20m)"), "{said}");
   assert!(
-    said.contains("Ahead in line: cargo test --workspace in /w/other (20m, log /logs/running, long tests slow_one (300s))."),
+    said.contains("ahead cargo test --workspace in /w/other (20m, log /logs/running, long tests slow_one (300s));"),
     "{said}"
   );
-  assert!(said.contains("Failed and came back: bmo check failed 1x."), "{said}");
-  assert!(said.contains("Records: /logs/running, /logs/failed."), "{said}");
+  assert!(said.contains("returned bmo check failed 1x;"), "{said}");
+  assert!(said.contains("records /logs/running, /logs/failed"), "{said}");
 }
