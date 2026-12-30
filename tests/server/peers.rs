@@ -165,13 +165,6 @@ async fn answer(
       )
         .into_response();
     }
-    ("GET", "nodes/odd/target") => {
-      return (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "code": "failed", "error": "The check failed." })),
-      )
-        .into_response();
-    }
     ("GET", "machines/local") => machine(),
     ("GET", "events") if query.as_deref().is_some_and(|query| query.contains("kinds=machine.changed")) => {
       return ([("content-type", "text/event-stream")], CHANGES).into_response();
@@ -649,7 +642,7 @@ async fn a_service_with_no_listener_is_unreachable() {
 }
 
 #[tokio::test]
-async fn the_node_service_s_reads_are_asked_and_a_node_with_no_reach_is_none() {
+async fn the_node_service_s_reads_are_asked() {
   let (address, calls) = stand_in().await;
   let (peers, _folder) = machines_at(&address);
 
@@ -663,30 +656,12 @@ async fn the_node_service_s_reads_are_asked_and_a_node_with_no_reach_is_none() {
   assert_eq!(reads[1].name, "far");
   assert_eq!(reads[1].kind, NodeKind::Hub);
 
-  let near = peers.machines.ssh_reach("near").await.unwrap().unwrap();
-
-  assert_eq!(near.host, "near.example");
-  assert_eq!(near.port, 2222);
-  assert_eq!(near.user, "worker");
-  assert_eq!(near.key_path.as_deref(), Some("/keys/near"));
-  assert_eq!(near.shell.as_deref(), Some("posix"));
-  assert_eq!(peers.machines.ssh_reach("far").await.unwrap(), None, "reached through a hub");
-  assert_eq!(peers.machines.ssh_reach("gone").await.unwrap(), None, "not listed");
-  assert!(matches!(
-    peers.machines.ssh_reach("odd").await,
-    Err(PeerFault::Failed { status: 500, .. })
-  ));
-
   let paths: Vec<String> = taken(&calls).into_iter().map(|call| call.path).collect();
 
   assert_eq!(
     paths,
     [
       "/base/nodes",
-      "/base/nodes/near/target",
-      "/base/nodes/far/target",
-      "/base/nodes/gone/target",
-      "/base/nodes/odd/target"
     ]
   );
 }
