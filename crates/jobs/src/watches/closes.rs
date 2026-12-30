@@ -1,5 +1,5 @@
 //! Where an item's closes stand (the job service's docs/api.md, 「Where its closes stand」): the record the item
-//! carries, one entry per repository its work was closed in, in the order the change goes live. The record is the
+//! carries, one entry per repository its work was closed in, in the order they were merged. The record is the
 //! whole judgement of a merge — an entry reaches `waiting-batch` only through the `open` the review wrote — so
 //! every reader here judges a commit by its phase alone and reads no review of its own. Where a review reaches
 //! the close it permits the commit it examined through this module, under the supervisors' own caller; where a
@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::deploy_orders;
 use agency_server::queue::orderer::JobService;
 
 /// The phase of a commit the review permitted to merge.
@@ -154,6 +155,17 @@ pub async fn waiting_items(service: &JobService) -> Result<Vec<Value>, String> {
   items(service, &[WAITING_BATCH]).await
 }
 
+/// The ended items with a commit that waits for its deployment and a deploy order, which may still bar another.
+pub async fn ended_ordered(service: &JobService) -> Result<Vec<Value>, String> {
+  let mut items = service
+    .every_page("/items", &[("close", WAITING_BATCH), ("state", ENDED), ("label", deploy_orders::LABEL)])
+    .await?;
+
+  items.retain(|item| item["labels"][deploy_orders::LABEL].is_string());
+
+  Ok(items)
+}
+
 /// The items whose closes merged a commit that waits for its deployment, whether the item has ended or not: an
 /// ended item still carries its entry, which is taken back once its commit stands live.
 pub async fn every_waiting(service: &JobService) -> Result<Vec<Value>, String> {
@@ -184,7 +196,7 @@ async fn moved(service: &JobService, item: i64, moves: Vec<Value>) -> Result<Val
 
 /// Permits each of `permitted` — a repository and the commit the review passed — on `item`, under the supervisors'
 /// own caller, which is the only caller the job service lets open a merge (docs/job-review.md, 「The close's
-/// send」). The entries stand in the order given, which is the order the change goes live.
+/// send」). The entries stand in the order given, which says nothing of their deployment.
 pub async fn permitted(
   supervisor: &JobService,
   item: i64,

@@ -2,6 +2,7 @@ mod after_work;
 mod agency_reached;
 mod cards;
 mod control;
+mod deploy_orders;
 mod door;
 mod events_over;
 mod item_states;

@@ -576,15 +576,14 @@ fn job_of(item: i64, standing: &Standing) -> Value {
 }
 
 /// The close's place in the answer: the repository its entry waits for and the commit it stands on, with every
-/// commit of the change that is not live yet, in the order the change goes live.
+/// commit of the change that is not live yet, in the record's order.
 fn fill_close(member: &mut Value, item: &Value, close: &Close, record: &[Close]) {
   member["repository"] = repository_of(close, item).into();
   member["commit"] = close.commit.clone().into();
   member["waitingCommits"] = json!(waiting_of(item, record));
 }
 
-/// Every commit of the change that is not live yet, each with the repository it waits for, in the order the change
-/// goes live.
+/// Every commit of the change that is not live yet, each with the repository it waits for, in the record's order.
 fn waiting_of(item: &Value, record: &[Close]) -> Vec<Value> {
   record
     .iter()

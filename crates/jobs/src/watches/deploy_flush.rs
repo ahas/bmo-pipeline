@@ -13,6 +13,7 @@ use policy::job_notices::JOB_NOTICES;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
+use crate::deploy_orders::{self, firsts_of};
 use crate::item_states::repository_of;
 use crate::merge_waits;
 use crate::watches::closes;
@@ -119,37 +120,41 @@ pub fn why(items: &[i64]) -> String {
 }
 
 // What one read of the items under a close leaves: the commits still waiting for each repository, every commit
-// of each item not live, and the entries of the item's record whose commit stands deployed no more.
+// of each item not live with what its deploy order says of them, and the entries of the item's record whose commit
+// stands deployed.
 pub(crate) struct Read {
   /// The commits waiting for each repository, each item and commit once, lowest item first.
   pub waiting: BTreeMap<String, Vec<Wait>>,
-  /// The commits of each item not ended that are not live, in the order its record gives.
+  /// The commits not live of each item not ended, and of each ended one whose order can bar something.
   pub chains: Vec<Chain>,
   /// Per item, the repositories whose entry stands live and is taken back.
   pub lived: Vec<(i64, Vec<Option<String>>)>,
+  /// Each item not ended with a repository its order puts after one read live now.
+  pub carried: BTreeSet<(i64, String)>,
 }
 
 // The commits waiting for each repository among `items`. An entry whose commit stands live as `checkouts` read
 // them is not a wait: it is taken back, and the item stops waiting on it. An item that has ended waits for
-// nothing: its live entries are taken back and its other entries are left, so no deployment is made for them. An
-// item whose change spans repositories waits on them in the order its record gives, so a repository is only offered
-// where every repository before it in that item's own change is live: one change goes live in its order, not all
-// at once.
+// nothing: its live entries are taken back and its other entries are left, so no deployment is made for them; its
+// deploy order still bars what it bars.
 pub(crate) async fn waiting(
   items: Vec<Value>,
   checkouts: &BTreeMap<String, PathBuf>,
+  home: &Path,
   deployed: &BTreeMap<String, String>,
 ) -> Read {
   let mut waiting: BTreeMap<String, Vec<Wait>> = BTreeMap::new();
   let mut lived: Vec<(i64, Vec<Option<String>>)> = Vec::new();
+  let mut carried = BTreeSet::new();
   let mut chains = Vec::new();
 
   for item in items {
     let Some(id) = item["id"].as_i64() else { continue };
 
     let ended = matches!(item["state"].as_str(), Some("done" | "dropped" | "merged"));
-    let mut chain = Vec::new();
+    let mut commits = Vec::new();
     let mut lived_of = Vec::new();
+    let mut lived_names = Vec::new();
 
     for close in closes::of(&item) {
       let Some(commit) = close.waiting() else { continue };
@@ -163,20 +168,13 @@ pub(crate) async fn waiting(
         && (running == commit || held_by(checkout, commit, running).await == Some(true))
       {
         lived_of.push(close.repository.clone());
+        lived_names.push(named);
         continue;
       }
+
+      commits.push((named.clone(), commit.to_owned()));
 
       if ended {
-        continue;
-      }
-
-      // Behind a repository of the same change that is not live yet: this one waits for the pass that reads the
-      // one before it live, which takes its entry back and offers this one.
-      let behind = !chain.is_empty();
-
-      chain.push((named.clone(), commit.to_owned()));
-
-      if behind {
         continue;
       }
 
@@ -190,14 +188,30 @@ pub(crate) async fn waiting(
       }
     }
 
+    if !ended && let Some(label) = item["labels"][deploy_orders::LABEL].as_str() {
+      for part in deploy_orders::parts(label, checkouts) {
+        if let deploy_orders::Part::Order(order) = part
+          && lived_names.contains(&order.first)
+        {
+          carried.insert((id, order.then));
+        }
+      }
+    }
+
     if !lived_of.is_empty() {
       lived.push((id, lived_of));
     }
 
-    if !chain.is_empty() {
+    let standing = deploy_orders::standing(&item, &commits, &lived_names, checkouts, home);
+    let bars = !standing.orders.is_empty() || !standing.unreadable.is_empty();
+
+    if !commits.is_empty() && (!ended || bars) {
       chains.push(Chain {
         item,
-        commits: chain,
+        commits,
+        orders: standing.orders,
+        unreadable: standing.unreadable,
+        ended,
       });
     }
   }
@@ -210,17 +224,25 @@ pub(crate) async fn waiting(
     waiting,
     chains,
     lived,
+    carried,
   }
 }
 
 // The progress record of the last run of the repository in `checkout` where that run was of `commit` and ended
 // without going live: main has not moved past what broke it, so a deployment of it would fail again.
 fn failed_at(checkout: &Path, home: &Path, commit: &str) -> Option<Value> {
-  let record = deploy_root(checkout, home).and_then(|root| read_json(&root.join(PROGRESS)))?;
+  let record = run_of(&deploy_root(checkout, home)?, commit)?;
   let outcome = record["ending"]["outcome"].as_str();
+
+  outcome.is_some_and(|outcome| outcome != "live").then_some(record)
+}
+
+// The progress record under `root` where its last run is of `commit` and was not refused.
+fn run_of(root: &Path, commit: &str) -> Option<Value> {
+  let record = read_json(&root.join(PROGRESS))?;
   let of_it = record["commit"].as_str().is_some_and(|run| !run.is_empty() && commit.starts_with(run));
 
-  (of_it && outcome.is_some_and(|outcome| outcome != "live") && record["refused"] != true).then_some(record)
+  (of_it && record["refused"] != true).then_some(record)
 }
 
 // Why the failed run `record` holds main back, in the words a stalled commit's notice gives.
@@ -241,8 +263,8 @@ fn failed_why(record: &Value, commit: &str) -> String {
 /// One read of the clock at `now`: where no flush was kept, `now` kept as the last and nothing started; where the
 /// flush minutes have passed since the last, the items under a close read and judged (`goal_waits`), `now` kept as
 /// the last, and a deployment of main's commit started through `deployments` for every repository that may be
-/// deployed, in the judgement's order, unless main's commit is the one its last run failed at or a change riding in
-/// it has an earlier repository still to go live; then the commits of
+/// deployed, in the judgement's order, unless main's commit is the one its last run failed at or an order puts it
+/// after a repository still to go live; then the commits of
 /// those repositories that are not going live told (`deploy_stalls`). A judgement that cannot be read starts
 /// nothing and keeps no `now`, so the next read makes it again. Nothing where the deployment names no job service. `checkouts` names the checkout each repository is read and
 /// deployed in; a repository with none here is left to its supervisor, told as one nothing deploys.
@@ -269,13 +291,13 @@ pub async fn flush(
     Some(_) => {}
   }
 
-  let read =
-    waiting(closes::every_waiting(&service).await?, checkouts, &deployed_commits(checkouts, home)).await;
+  let deployed = deployed_commits(checkouts, home);
   let Read {
     mut waiting,
     chains,
     lived,
-  } = read;
+    ..
+  } = waiting(closes::every_waiting(&service).await?, checkouts, home, &deployed).await;
   let mut stalls: BTreeMap<String, Stall> = BTreeMap::new();
 
   take_back(vars, &lived).await;
@@ -288,9 +310,8 @@ pub async fn flush(
 
   for repository in &judged.ready {
     let Some(waits) = waiting.get(repository) else { continue };
-    let held_back = ahead(repository, &chains, &judged.ready)
-      .find_map(|earlier| stalls.get(earlier).filter(|stall| !stall.undeployable))
-      .cloned();
+    // One ordered after another is started only once that one is live, and until then stalls as it does.
+    let held_back = firsts_of(&chains, repository).find_map(|first| stalls.get(first)).cloned();
     let stall = match held_back {
       Some(stall) => stall,
       None => flushed_one(repository, waits, checkouts, home, deployments).await,
@@ -299,28 +320,22 @@ pub async fn flush(
     stalls.insert(repository.clone(), stall);
   }
 
+  // An item's repository behind its own order is not timed: the one before it is, and is told.
+  for (repository, waits) in &mut waiting {
+    waits.retain(|wait| {
+      !chains.iter().any(|chain| {
+        chain.number() == wait.id() && chain.orders.iter().any(|order| order.then == *repository)
+      })
+    });
+  }
+
+  waiting.retain(|_, waits| !waits.is_empty());
+
   if let Err(why) = deploy_stalls::told(db, vars, &service, &waiting, &stalls, now).await {
     eprintln!("deploy flush: the waiting commits were not read against the last flush: {why}");
   }
 
   Ok(())
-}
-
-// The repositories `repository` is deployed only after: each one that a change riding in it needs live first and
-// that the order starts ahead of it. Two changes going opposite ways leave the order's first one free.
-fn ahead<'a>(
-  repository: &'a str,
-  chains: &'a [Chain],
-  order: &'a [String],
-) -> impl Iterator<Item = &'a String> {
-  let place = |named: &str| order.iter().position(|ordered| ordered == named);
-
-  chains.iter().filter_map(move |chain| {
-    let ((next, _), later) = chain.commits.split_first()?;
-    let rides = later.iter().any(|(named, _)| named == repository);
-
-    (rides && place(next) < place(repository)).then_some(next)
-  })
 }
 
 // One repository's waiting commits flushed: a deployment of main's commit started in its checkout, unless main's
@@ -376,8 +391,8 @@ async fn flushed_one(
   }
 }
 
-// Every entry whose commit stands deployed is taken back, so an item's record says only what still waits. Whether
-// every one was taken back.
+// Every entry whose commit stands deployed is taken back, so an item's record says only what still waits, its
+// repository named in the item's `live-repositories` first. Whether every one was taken back.
 async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<String>>)]) -> bool {
   let Some(supervisor) = JobService::of_supervisor(vars) else {
     return false;
@@ -387,7 +402,10 @@ async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<St
   for (item, repositories) in lived {
     // Marked before the record that says so is taken back; an item not marked keeps its record.
     let marked = match supervisor.item(*item).await {
-      Ok(Some(found)) => merge_waits::mark_where_merged(&supervisor, &found).await,
+      Ok(Some(found)) => match deploy_orders::mark_live(&supervisor, &found, repositories).await {
+        Ok(()) => merge_waits::mark_where_merged(&supervisor, &found).await,
+        Err(why) => Err(why),
+      },
       Ok(None) => Ok(()),
       Err(why) => Err(why),
     };
@@ -407,7 +425,8 @@ async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<St
   all
 }
 
-// The commit each repository's deployment record says runs, by the name the machine holds the repository by.
+// The commit each repository's deployment record says runs, by the name the machine holds the repository by. The
+// record is written before the run has switched and checked, so a commit its run has not yet ended live is left out.
 pub(crate) fn deployed_commits(
   checkouts: &BTreeMap<String, PathBuf>,
   home: &Path,
@@ -417,8 +436,9 @@ pub(crate) fn deployed_commits(
     .filter_map(|(name, checkout)| {
       let root = deploy_root(checkout, home)?;
       let commit = read_json(&root.join(DEPLOYED))?["commit"].as_str()?.to_owned();
+      let unfinished = run_of(&root, &commit).is_some_and(|run| run["ending"]["outcome"] != "live");
 
-      Some((name.clone(), commit))
+      (!unfinished).then(|| (name.clone(), commit))
     })
     .collect()
 }
@@ -432,11 +452,11 @@ pub struct Follow {
 }
 
 /// The change carried on, read every few seconds beside the deployment watch: every entry whose commit
-/// stands deployed is taken back, and the next repository of that same change is started at once where it may be
-/// deployed (`goal_waits`), the judgement read before the take-back so that one that fails is made again. A change
-/// reaching several repositories in order therefore goes live one behind the other without waiting a flush
+/// stands deployed is taken back, and each repository an item's order puts after one of them is started at once where
+/// it may be deployed (`goal_waits`), the judgement read before the take-back so that one that fails is made again. A
+/// change reaching several repositories in order therefore goes live one behind the other without waiting a flush
 /// period for each, and a repository behind one whose deployment failed is never reached, since the failed
-/// entry stands in the record until a mend takes it and nothing is offered past an entry that is not live.
+/// entry stands in the record until a mend takes it and the order holds while it does.
 /// The hourly flush begins what this pass missed. The items that ended are read only where a deployment
 /// moved to a commit its checkout holds since `state` last handled it, the first pass after a start
 /// counting every deployment as moved; `state` is kept as handled only once every live entry was taken
@@ -467,15 +487,22 @@ pub async fn follow(
     }
   }
 
-  let items = match moved.is_empty() {
+  let unended_only = moved.is_empty();
+  let items = match unended_only {
     true => closes::waiting_items(&service).await?,
     false => closes::every_waiting(&service).await?,
   };
-  let read = waiting(items, checkouts, &deployed).await;
+  let mut read = waiting(items, checkouts, home, &deployed).await;
 
   if !read.lived.is_empty() {
+    // An ended item's order bars here as well.
+    if unended_only {
+      let ended = closes::ended_ordered(&service).await?;
+
+      read.chains.extend(waiting(ended, checkouts, home, &deployed).await.chains);
+    }
+
     let judged = goal_waits::judge(db, &service, &read.chains).await?;
-    let carried: BTreeSet<i64> = read.lived.iter().map(|(item, _)| *item).collect();
     let taken = take_back(vars, &read.lived).await;
 
     if !taken {
@@ -484,10 +511,14 @@ pub async fn follow(
 
     for repository in &judged.ready {
       let Some(waits) = read.waiting.get(repository) else { continue };
-      let behind: Vec<Wait> = waits.iter().filter(|wait| carried.contains(&wait.id())).cloned().collect();
+      let behind: Vec<Wait> = waits
+        .iter()
+        .filter(|wait| read.carried.contains(&(wait.id(), repository.clone())))
+        .cloned()
+        .collect();
 
-      // One that waits behind another is started by the pass that reads that one live.
-      if behind.is_empty() || ahead(repository, &read.chains, &judged.ready).next().is_some() {
+      // One ordered after another still to go live is started by the pass that reads that one live.
+      if behind.is_empty() || firsts_of(&read.chains, repository).next().is_some() {
         continue;
       }
 

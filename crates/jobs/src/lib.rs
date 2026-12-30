@@ -6,6 +6,7 @@ pub mod after_work;
 pub mod agency;
 pub mod apart;
 pub mod clocks;
+pub mod deploy_orders;
 pub mod events;
 pub mod given_plan;
 pub mod item_states;

@@ -21,10 +21,10 @@ use agency_server::queue::settings;
 use serde_json::{Value, json};
 
 use crate::server::after_work::Held;
-use crate::server::watches::goal_waits::{goal, under};
+use crate::server::watches::goal_waits::{deploying, goal, ordered_by, under};
 use crate::support::grounds::FRONT_TOKEN;
 use crate::support::peers::{Peers, item, stand};
-use crate::support::rows::supervisor;
+use crate::support::rows::{repository, supervisor};
 use crate::support::scratch::Scratch;
 
 // The pass with no gate deployed, so a word for a job goes as written. The front stands on a home of the pass's
@@ -1288,11 +1288,17 @@ async fn merged(
   pass(scratch.db(), vars).await.unwrap();
 }
 
-/// Item 81 of goal g1 merged into web and drive while item 82 of the goal is still open on web.
+/// Item 81 of goal g1 merged into web and drive, web ordered first, while item 82 of the goal is still open on web;
+/// the folder of the two repositories' checkouts kept with it.
 async fn first_merge_under_a_goal(
   scratch: &Scratch,
-) -> (Peers, std::collections::BTreeMap<String, String>) {
+) -> (tempfile::TempDir, Peers, std::collections::BTreeMap<String, String>) {
   let (peers, vars) = stand().await;
+  let (folder, checkouts) = deploying(&["web", "drive"]);
+
+  for (name, checkout) in &checkouts {
+    repository(scratch.db(), name, checkout.to_str().unwrap(), &[]).await;
+  }
 
   goal(&peers, "g1", json!({ "account": 1 }));
   settings::set(scratch.db(), CURSOR_KEY, "1").await.unwrap();
@@ -1300,15 +1306,15 @@ async fn first_merge_under_a_goal(
 
   let first = under(81, "leased", "g1", "web", &[("web", "aaaa11112222"), ("drive", "bbbb11112222")]);
 
-  merged(scratch, &peers, &vars, 2, first).await;
+  merged(scratch, &peers, &vars, 2, ordered_by(first, "web>drive")).await;
 
-  (peers, vars)
+  (folder, peers, vars)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_notice_says_what_its_goal_waits_for_and_the_goal_s_last_one_what_may_deploy() {
   let scratch = Scratch::new().await;
-  let (peers, vars) = first_merge_under_a_goal(&scratch).await;
+  let (_folder, peers, vars) = first_merge_under_a_goal(&scratch).await;
   let order = merge_told(&peers, 81);
 
   assert!(order.contains("web waits for goal goal g1: Job#82"), "{order}");
@@ -1328,7 +1334,7 @@ async fn a_merge_notice_says_what_its_goal_waits_for_and_the_goal_s_last_one_wha
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merge_notice_names_the_earlier_repository_of_a_change_riding_in_its_deployment() {
   let scratch = Scratch::new().await;
-  let (peers, vars) = first_merge_under_a_goal(&scratch).await;
+  let (_folder, peers, vars) = first_merge_under_a_goal(&scratch).await;
   let apart = under(84, "leased", "none", "drive", &[("drive", "dddd11112222")]);
 
   merged(&scratch, &peers, &vars, 3, apart).await;

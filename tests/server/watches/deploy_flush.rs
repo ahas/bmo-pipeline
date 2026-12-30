@@ -17,7 +17,7 @@ use agency_server::queue::settings;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
 
-use crate::server::watches::goal_waits::{goal, under};
+use crate::server::watches::goal_waits::{goal, ordered_by, under};
 use crate::support::git::{at, git, web_checkout};
 use crate::support::peers::{item, stand};
 use crate::support::rows::supervisor;
@@ -614,8 +614,8 @@ async fn a_commit_still_waiting_past_the_stale_minutes_is_told_once_with_why_it_
   assert_eq!(rooms, [&json!(-700), &json!(-700), &Value::Null], "{first:#?}");
 }
 
-/// An item whose change spans repositories, each entry `waiting-batch` in the order the change goes live.
-fn waiting_in_order(id: i64, repositories: &[(&str, &str)]) -> Value {
+/// An item whose change spans repositories, each entry `waiting-batch`.
+fn waiting_in_record(id: i64, repositories: &[(&str, &str)]) -> Value {
   item(
     id,
     "leased",
@@ -673,12 +673,10 @@ async fn the_next_repository_of_a_change_is_asked_as_the_one_before_it_went_live
   let home = Path::new("/nonexistent");
 
   settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
-  // The change's own order: `agency` first, `web` behind it, the base commit of each standing in its record.
-  peers
-    .lock()
-    .unwrap()
-    .items
-    .insert(90, waiting_in_order(90, &[("agency", &first_base), ("web", &first_base)]));
+  // The change's own order puts `agency` first and `web` behind it, whatever order the record lists them in.
+  let change = waiting_in_record(90, &[("web", &first_base), ("agency", &first_base)]);
+
+  peers.lock().unwrap().items.insert(90, ordered_by(change, "agency>web"));
 
   // The flush begins the change: the first repository is asked for, and the one behind it is held.
   flush(db, &vars, &checkouts, home, T0 + interval(), minutes(), &deployments)
@@ -709,13 +707,14 @@ async fn the_next_repository_of_a_change_is_asked_as_the_one_before_it_went_live
     )],
     "the next repository follows the one that went live, without waiting for the flush"
   );
-  let stood = peers.lock().unwrap().items[&90]["closeRecord"].clone();
+  let stood = peers.lock().unwrap().items[&90].clone();
 
   assert_eq!(
-    stood,
+    stood["closeRecord"],
     json!([{ "repository": "web", "phase": "waiting-batch", "commit": first_base }]),
     "{stood}"
   );
+  assert_eq!(stood["labels"]["live-repositories"], json!("agency"));
 
   // Nothing is left lived: the same read asks for nothing again.
   follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
@@ -771,11 +770,9 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
     .to_string(),
   )
   .unwrap();
-  peers
-    .lock()
-    .unwrap()
-    .items
-    .insert(91, waiting_in_order(91, &[("agency", &failed_head), ("web", &next_head)]));
+  let change = waiting_in_record(91, &[("agency", &failed_head), ("web", &next_head)]);
+
+  peers.lock().unwrap().items.insert(91, ordered_by(change, "agency>web"));
 
   assert!(
     flushed(&deployments).await.is_empty(),
@@ -796,17 +793,16 @@ async fn a_deployment_that_failed_holds_the_repositories_after_it_until_a_mend()
   assert_eq!(told.len(), 1, "{told:#?}");
   assert!(order(&told[0]).contains("Job#91"), "{}", order(&told[0]));
   assert!(order(&told[0]).contains("bmo-deploy-7"), "{}", order(&told[0]));
+  assert!(told_of(&peers, "deploy-stale:web").is_empty(), "the one behind is not told as waiting");
   follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
   assert!(deployments.started().is_empty(), "nothing stands lived, so no repository is carried on");
 
   // A mend moves main past the failure, and the close of the mend writes the new commit into the record: the
   // change goes on in its order, one repository at a time.
   deployments.mains.insert(failed_place.path().to_path_buf(), "a-mend".to_owned());
-  peers
-    .lock()
-    .unwrap()
-    .items
-    .insert(91, waiting_in_order(91, &[("agency", "a-mend"), ("web", &next_head)]));
+  let change = waiting_in_record(91, &[("agency", "a-mend"), ("web", &next_head)]);
+
+  peers.lock().unwrap().items.insert(91, ordered_by(change, "agency>web"));
   assert_eq!(
     flushed(&deployments).await,
     [(
@@ -1107,6 +1103,7 @@ async fn a_change_is_followed_into_its_next_repository_only_where_its_goal_lets_
   };
   let home = Path::new("/nonexistent");
   let change = under(81, "leased", "g1", "web", &[("web", &first), ("drive", "bbbb2222")]);
+  let change = ordered_by(change, "web>drive");
 
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
   goal(&peers, "g1", json!({ "account": 1 }));
@@ -1159,11 +1156,9 @@ async fn a_repository_carrying_the_later_half_of_a_change_is_started_once_the_ea
 
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
   settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
-  peers
-    .lock()
-    .unwrap()
-    .items
-    .insert(81, under(81, "leased", "none", "web", &[("web", &second), ("drive", "bbbb2222")]));
+  let change = under(81, "leased", "none", "web", &[("web", &second), ("drive", "bbbb2222")]);
+
+  peers.lock().unwrap().items.insert(81, ordered_by(change, "web>drive"));
   peers.lock().unwrap().items.insert(83, waiting(83, "drive", "cccc3333"));
 
   flush(db, &vars, &checkouts, home, T0 + interval(), minutes(), &deployments)
@@ -1174,4 +1169,94 @@ async fn a_repository_carrying_the_later_half_of_a_change_is_started_once_the_ea
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
   follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
   assert_eq!(started(&deployments), [drive.path().to_path_buf()]);
+}
+
+#[tokio::test]
+async fn repositories_with_no_order_are_started_together_and_following_starts_neither_again() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let drive = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+  let checkouts: BTreeMap<String, PathBuf> = [
+    ("web".to_owned(), place.path().to_path_buf()),
+    ("drive".to_owned(), drive.path().to_path_buf()),
+  ]
+  .into();
+  let deployments = StandIn {
+    mains: [
+      (place.path().to_path_buf(), second.clone()),
+      (drive.path().to_path_buf(), "drive-main".to_owned()),
+    ]
+    .into(),
+    ..StandIn::default()
+  };
+  let home = Path::new("/nonexistent");
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
+  settings::set(db, LAST_KEY, &T0.to_string()).await.unwrap();
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(92, waiting_in_record(92, &[("web", &second), ("drive", "bbbb2222")]));
+
+  flush(db, &vars, &checkouts, home, T0 + interval(), minutes(), &deployments)
+    .await
+    .unwrap();
+  assert_eq!(deployments.started().len(), 2);
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
+  follow(db, &vars, &checkouts, home, &deployments, &Follow::default()).await.unwrap();
+  assert!(deployments.started().is_empty());
+}
+
+#[tokio::test]
+async fn a_commit_is_live_only_once_its_run_ended_live_and_its_entry_goes_only_once_the_item_says_so() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let drive = tempfile::tempdir().unwrap();
+  let (_, second) = web_checkout(place.path(), root.path());
+  let checkouts: BTreeMap<String, PathBuf> = [
+    ("web".to_owned(), place.path().to_path_buf()),
+    ("drive".to_owned(), drive.path().to_path_buf()),
+  ]
+  .into();
+  let deployments = StandIn {
+    mains: [(drive.path().to_path_buf(), "drive-main".to_owned())].into(),
+    ..StandIn::default()
+  };
+  let home = Path::new("/nonexistent");
+  let state = Follow::default();
+  let run = |ending: Value| {
+    let record = json!({ "unit": "bmo-deploy-4", "commit": second, "refused": false, "ending": ending });
+
+    std::fs::write(root.path().join("deploy-progress.json"), record.to_string()).unwrap();
+  };
+  let record = || peers.lock().unwrap().items[&93]["closeRecord"].as_array().unwrap().len();
+  let change = waiting_in_record(93, &[("web", &second), ("drive", "bbbb2222")]);
+
+  std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
+  peers.lock().unwrap().items.insert(93, ordered_by(change, "web>drive"));
+  run(Value::Null);
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
+  assert_eq!(record(), 2, "the run has written what runs and not yet ended");
+  assert!(deployments.started().is_empty());
+
+  run(json!({ "outcome": "live" }));
+  // The label's write is answered as failed, so the entry stays.
+  peers.lock().unwrap().lost.insert("PATCH /items".to_owned());
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
+  assert_eq!(record(), 2);
+
+  peers.lock().unwrap().lost.clear();
+  deployments.started();
+  follow(db, &vars, &checkouts, home, &deployments, &state).await.unwrap();
+  assert_eq!(record(), 1);
+  assert_eq!(peers.lock().unwrap().items[&93]["labels"]["live-repositories"], json!("web"));
 }

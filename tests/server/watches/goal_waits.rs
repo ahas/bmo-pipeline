@@ -3,8 +3,9 @@
 //! for, and the earlier repositories a change riding in a deployment needs live first.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use agency_jobs::deploy_orders::Bar;
 use agency_jobs::watches::goal_waits::{Judged, read};
 use agency_server::queue::orderer::JobService;
 use sea_orm::DatabaseConnection;
@@ -45,9 +46,46 @@ fn put(peers: &Peers, item: Value) {
 }
 
 async fn judged(db: &DatabaseConnection, vars: &BTreeMap<String, String>) -> Judged {
+  judged_in(db, vars, &BTreeMap::new()).await
+}
+
+async fn judged_in(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  checkouts: &BTreeMap<String, PathBuf>,
+) -> Judged {
   let service = JobService::of(vars).unwrap();
 
-  read(db, &service, &BTreeMap::new(), Path::new("/nonexistent")).await.unwrap()
+  read(db, &service, checkouts, Path::new("/nonexistent")).await.unwrap()
+}
+
+/// A checkout for each of `names` under one folder, each declaring a deploy root of its own.
+pub fn deploying(names: &[&str]) -> (tempfile::TempDir, BTreeMap<String, PathBuf>) {
+  let folder = tempfile::tempdir().unwrap();
+  let checkouts = names
+    .iter()
+    .map(|name| {
+      let checkout = folder.path().join(name);
+      let root = folder.path().join(format!("{name}-root"));
+
+      std::fs::create_dir_all(&checkout).unwrap();
+      std::fs::write(
+        checkout.join("testbed.toml"),
+        format!("name = \"{name}\"\n\n[deploy]\nroot = \"{}\"\n", root.display()),
+      )
+      .unwrap();
+
+      ((*name).to_owned(), checkout)
+    })
+    .collect();
+
+  (folder, checkouts)
+}
+
+/// `item` with the deploy order `order`.
+pub fn ordered_by(mut item: Value, order: &str) -> Value {
+  item["labels"]["deploy-order"] = json!(order);
+  item
 }
 
 /// Each held commit as its item, its repository and the items it waits for.
@@ -125,30 +163,122 @@ async fn an_item_with_nothing_to_merge_there_before_a_deployment_is_not_waited_f
 }
 
 #[tokio::test]
-async fn a_change_riding_in_a_deployment_has_its_earlier_repository_deployed_first() {
+async fn a_change_riding_in_a_deployment_has_the_repository_its_order_puts_first_deployed_first() {
   let scratch = Scratch::new().await;
   let (peers, vars) = stand().await;
+  let (_folder, checkouts) = deploying(&["web", "drive"]);
+  // The record lists the repositories opposite to the order, which the order wins over.
+  let change = under(81, "leased", "g1", "web", &[("drive", "bbbb2222"), ("web", "aaaa1111")]);
 
   goal(&peers, "g1", json!({ "account": 1 }));
-  put(&peers, under(81, "leased", "g1", "web", &[("web", "aaaa1111"), ("drive", "bbbb2222")]));
+  put(&peers, ordered_by(change, "web>drive"));
   put(&peers, under(82, "open", "g1", "web", &[]));
   put(&peers, under(83, "leased", "g1", "drive", &[("drive", "cccc3333")]));
 
-  let waiting = judged(scratch.db(), &vars).await;
+  let waiting = judged_in(scratch.db(), &vars, &checkouts).await;
 
   assert!(waiting.ready.is_empty(), "{waiting:?}");
   assert_eq!(
     held(&waiting),
-    [(81, "web", vec![82]), (81, "drive", vec![82]), (83, "drive", vec![82])],
+    [(81, "drive", vec![82]), (81, "web", vec![82]), (83, "drive", vec![82])],
     "the later repository waits with the earlier one, the goal's other commit there with it"
   );
 
   put(&peers, under(84, "leased", "none", "drive", &[("drive", "dddd4444")]));
 
-  let released = judged(scratch.db(), &vars).await;
+  let released = judged_in(scratch.db(), &vars, &checkouts).await;
 
   assert_eq!(released.ready, ["web", "drive"]);
   assert!(released.held.is_empty(), "{released:?}");
+}
+
+#[tokio::test]
+async fn orders_that_make_a_circle_bar_every_repository_of_it_and_what_is_ordered_after_it() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let (_folder, checkouts) = deploying(&["brain", "chat", "drive", "web", "voice"]);
+  let change = |id: i64, first: &str, then: &str| {
+    let item = under(id, "leased", "none", first, &[(first, "aaaa1111"), (then, "bbbb2222")]);
+
+    ordered_by(item, &format!("{first}>{then}"))
+  };
+
+  put(&peers, change(81, "web", "drive"));
+  put(&peers, change(82, "drive", "chat"));
+  put(&peers, change(83, "chat", "web"));
+  put(&peers, change(84, "chat", "brain"));
+  put(&peers, under(85, "leased", "none", "voice", &[("voice", "cccc3333")]));
+
+  let judged = judged_in(scratch.db(), &vars, &checkouts).await;
+  let ring = Bar::Ring {
+    repositories: vec!["chat".to_owned(), "drive".to_owned(), "web".to_owned()],
+    items: vec![81, 82, 83],
+  };
+
+  assert_eq!(judged.ready, ["voice"]);
+  assert_eq!(
+    judged.barred,
+    ["brain", "chat", "drive", "web"].map(|name| (name.to_owned(), ring.clone())).into()
+  );
+}
+
+#[tokio::test]
+async fn an_order_whose_first_repository_is_not_about_to_go_live_bars_the_later_one() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let (_folder, checkouts) = deploying(&["web", "drive", "chat"]);
+  let ended = under(81, "done", "none", "web", &[("web", "aaaa1111"), ("drive", "bbbb2222")]);
+  let mut open = under(83, "leased", "none", "chat", &[("chat", "dddd4444")]);
+
+  open["closeRecord"]
+    .as_array_mut()
+    .unwrap()
+    .push(json!({ "repository": "web", "phase": "open", "commit": "eeee5555" }));
+  put(&peers, ordered_by(ended, "web>drive"));
+  put(&peers, under(82, "leased", "none", "drive", &[("drive", "cccc3333")]));
+  put(&peers, ordered_by(open, "web>chat"));
+
+  let judged = judged_in(scratch.db(), &vars, &checkouts).await;
+  let unmet = |then: &str, item: i64| Bar::Unmet {
+    first: "web".to_owned(),
+    then: then.to_owned(),
+    item,
+  };
+
+  assert!(judged.ready.is_empty(), "an ended item's commit starts nothing: {judged:?}");
+  assert_eq!(
+    judged.barred,
+    [("chat".to_owned(), unmet("chat", 83)), ("drive".to_owned(), unmet("drive", 81))].into()
+  );
+
+  put(&peers, under(84, "leased", "none", "web", &[("web", "ffff6666")]));
+
+  let judged = judged_in(scratch.db(), &vars, &checkouts).await;
+
+  assert_eq!(
+    judged.ready,
+    ["web", "drive"],
+    "another item waits for the ended item's first repository"
+  );
+}
+
+#[tokio::test]
+async fn a_label_that_cannot_be_read_bars_every_repository_of_its_item() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let (_folder, checkouts) = deploying(&["web", "drive"]);
+  let item = under(81, "leased", "none", "web", &[("web", "aaaa1111"), ("drive", "bbbb2222")]);
+
+  put(&peers, ordered_by(item, "web first"));
+
+  let judged = judged_in(scratch.db(), &vars, &checkouts).await;
+  let why = Bar::Unreadable {
+    part: "web first".to_owned(),
+    item: 81,
+  };
+
+  assert!(judged.ready.is_empty(), "{judged:?}");
+  assert_eq!(judged.barred, ["drive", "web"].map(|name| (name.to_owned(), why.clone())).into());
 }
 
 #[tokio::test]
@@ -182,7 +312,8 @@ async fn an_ended_item_still_holding_a_record_is_not_read() {
   assert!(
     reads
       .iter()
-      .all(|query| !["done", "dropped", "merged"].iter().any(|state| query.contains(state))),
+      .filter(|query| ["done", "dropped", "merged"].iter().any(|state| query.contains(state)))
+      .all(|query| query.contains("label=deploy-order")),
     "{reads:?}"
   );
 }

@@ -9,6 +9,7 @@ use bmo_agency_client::GoalWait;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
+use crate::deploy_orders::{self, Bar, Order, firsts_of};
 use crate::item_states::repository_of;
 use crate::job_end::{REASON_CLOSE_WAIT, WAIT_REASON_LABEL};
 use crate::job_rows;
@@ -26,10 +27,20 @@ const NO_GOAL: &str = "none";
 /// The state of a goal that holds no deployment back any more.
 const GOAL_DONE: &str = "done";
 
-/// The merged commits of one item that are not live, each with its repository, in the order they go live.
+/// The merged commits of one item that are not live, each with its repository, and what its deploy order says of
+/// them. An ended item's is read for what it bars alone: it starts no deployment and waits for no goal.
 pub struct Chain {
   pub item: Value,
   pub commits: Vec<(String, String)>,
+  pub orders: Vec<Order>,
+  pub unreadable: Vec<String>,
+  pub ended: bool,
+}
+
+impl Chain {
+  pub fn number(&self) -> i64 {
+    number(&self.item)
+  }
 }
 
 /// A commit that waits for its goal.
@@ -43,10 +54,12 @@ pub struct Held {
 /// What may be deployed now.
 #[derive(Debug, Default, PartialEq)]
 pub struct Judged {
-  /// The repositories that may be deployed, each after every repository a change riding in it needs live first.
+  /// The repositories that may be deployed, each after every repository an order puts before it.
   pub ready: Vec<String>,
-  /// The commits of every other repository with a commit waiting.
+  /// The commits of the repositories a goal holds back.
   pub held: Vec<Held>,
+  /// The repositories a deploy order keeps from being deployed, and why.
+  pub barred: BTreeMap<String, Bar>,
 }
 
 /// The judgement over every commit that waits for its deployment as the job service and this machine's
@@ -65,20 +78,26 @@ async fn chains_of(
   checkouts: &BTreeMap<String, PathBuf>,
   home: &Path,
 ) -> Result<Vec<Chain>, String> {
-  // An ended item waits for nothing, and reading one costs a git run for each of its commits.
-  let items = closes::waiting_items(service).await?;
+  // An ended item waits for nothing, and reading one costs a git run for each of its commits, so only those whose
+  // deploy order can bar something are read.
+  let mut items = closes::waiting_items(service).await?;
+
+  items.extend(closes::ended_ordered(service).await?);
+
   let deployed = deploy_flush::deployed_commits(checkouts, home);
 
-  Ok(deploy_flush::waiting(items, checkouts, &deployed).await.chains)
+  Ok(deploy_flush::waiting(items, checkouts, home, &deployed).await.chains)
 }
 
 /// How one item's waiting commits stand.
 #[derive(Debug, Default, PartialEq)]
 pub struct ItemStanding {
-  /// The repositories to deploy now for them, in order, the earlier repositories riding changes need among them.
+  /// The repositories to deploy now for them, in order, those an order puts before them among them.
   pub ready: Vec<String>,
-  /// What holds each of its other repositories back.
+  /// The goals holding its other repositories back.
   pub held: Vec<GoalWait>,
+  /// Those of its repositories a deploy order keeps back, and why.
+  pub barred: Vec<(String, Bar)>,
 }
 
 /// The judgement as it stands on the commits of `item`.
@@ -99,44 +118,45 @@ pub async fn of_item(
     .map(|held| held.wait.clone())
     .collect();
   let mut ready: Vec<String> = Vec::new();
+  let mut barred: Vec<(String, Bar)> = Vec::new();
 
   for close in closes::of(item).iter().filter(|close| close.waiting().is_some()) {
     let Some(named) = repository_of(close, item) else { continue };
     let named = closes::canonical_repository(&checkouts, &named);
 
-    if !ready.contains(&named) && !held.iter().any(|wait| wait.repository == named) {
+    if let Some(why) = judged.barred.get(&named) {
+      barred.push((named, why.clone()));
+    } else if !ready.contains(&named) && !held.iter().any(|wait| wait.repository == named) {
       ready.push(named);
     }
   }
 
-  let mut grew = true;
+  let mut at = 0;
 
-  while grew {
-    grew = false;
-
-    for chain in &chains {
-      let Some(last) = chain.commits.iter().rposition(|(repository, _)| ready.contains(repository)) else {
-        continue;
-      };
-
-      for (repository, _) in &chain.commits[..last] {
-        if judged.ready.contains(repository) && !ready.contains(repository) {
-          ready.push(repository.clone());
-          grew = true;
-        }
+  while let Some(then) = ready.get(at).cloned() {
+    for first in firsts_of(&chains, &then) {
+      if judged.ready.contains(first) && !ready.contains(first) {
+        ready.push(first.clone());
       }
     }
+
+    at += 1;
   }
 
   ready.sort_by_key(|named| judged.ready.iter().position(|ordered| ordered == named).unwrap_or(usize::MAX));
 
-  Ok(ItemStanding { ready, held })
+  Ok(ItemStanding {
+    ready,
+    held,
+    barred,
+  })
 }
 
-/// The judgement over `chains`. A commit of an item under a goal waits while another item of that goal still has
-/// work to do on its repository, or on a repository the item's own change needs live before it. One commit free to
-/// go takes its whole repository with it, and every repository the changes riding there need first. The goals are
-/// read only where a commit stands under one, and a read the job service fails is an error.
+/// The judgement over `chains`. What a deploy order bars is not deployed (`deploy_orders::barred`). A commit of an item
+/// under a goal waits while another item of that goal still has work to do on its repository, or on a repository the
+/// item's own order puts before it. One commit free to go takes its whole repository with it, and every repository an
+/// order puts before that one. The goals are read only where a commit stands under one, and a read the job service
+/// fails is an error.
 pub async fn judge(
   db: &DatabaseConnection,
   service: &JobService,
@@ -146,29 +166,33 @@ pub async fn judge(
   let under: Vec<Option<&str>> = chains
     .iter()
     .map(|chain| {
-      let id = goal_named(&chain.item)?;
+      let id = goal_named(&chain.item).filter(|_| !chain.ended)?;
       let goal = goals.get(id)?;
 
-      goal.holds(number(&chain.item)).then_some(id)
+      goal.holds(chain.number()).then_some(id)
     })
     .collect();
   let mut blockers = own_blockers(db, service, &goals, chains, &under).await?;
 
   carry_forward(chains, &under, &mut blockers);
 
-  let ready = released(chains, &under, &blockers);
+  let barred = deploy_orders::barred(chains);
+  let ready = released(chains, &under, &blockers, &barred);
   let held = chains
     .iter()
     .zip(&under)
     .filter_map(|(chain, goal)| goal.map(|goal| (chain, goal)))
     .flat_map(|(chain, goal)| {
-      let waiting = chain.commits.iter().filter(|(repository, _)| !ready.contains(repository));
+      let waiting = chain
+        .commits
+        .iter()
+        .filter(|(repository, _)| !ready.contains(repository) && !barred.contains_key(repository));
 
       waiting.filter_map(|(repository, commit)| {
         let items = blockers.get(&(goal.to_owned(), repository.clone()))?;
 
         Some(Held {
-          item: number(&chain.item),
+          item: chain.number(),
           commit: commit.clone(),
           wait: GoalWait {
             goal: goal.to_owned(),
@@ -184,6 +208,7 @@ pub async fn judge(
   Ok(Judged {
     ready: ordered(chains, ready),
     held,
+    barred,
   })
 }
 
@@ -230,7 +255,11 @@ fn goal_path(id: &str) -> Result<String, String> {
 
 // Each goal a chain's item names that still holds deployments back; a goal deleted or done is left out.
 async fn goals_of(service: &JobService, chains: &[Chain]) -> Result<BTreeMap<String, Goal>, String> {
-  let named: BTreeSet<&str> = chains.iter().filter_map(|chain| goal_named(&chain.item)).collect();
+  let named: BTreeSet<&str> = chains
+    .iter()
+    .filter(|chain| !chain.ended)
+    .filter_map(|chain| goal_named(&chain.item))
+    .collect();
   let mut goals = BTreeMap::new();
 
   for id in named {
@@ -425,8 +454,7 @@ async fn pending_waits(
   Ok(pending)
 }
 
-// A commit waiting for items holds back the later commits of the same change under the same goal, and with them
-// every commit of that goal in their repositories.
+// A repository a goal holds back holds back, under that goal, the repositories an item's order puts after it.
 fn carry_forward(chains: &[Chain], under: &[Option<&str>], blockers: &mut Blockers) {
   let mut grew = true;
 
@@ -435,35 +463,36 @@ fn carry_forward(chains: &[Chain], under: &[Option<&str>], blockers: &mut Blocke
 
     for (chain, goal) in chains.iter().zip(under) {
       let Some(goal) = goal else { continue };
-      let mut carried = BTreeSet::new();
 
-      for (repository, _) in &chain.commits {
-        let pair = ((*goal).to_owned(), repository.clone());
-
-        carried.extend(blockers.get(&pair).into_iter().flatten().copied());
-
-        if carried.is_empty() {
+      for order in &chain.orders {
+        let Some(carried) = blockers.get(&((*goal).to_owned(), order.first.clone())).cloned() else {
           continue;
-        }
-
-        let held = blockers.entry(pair).or_default();
+        };
+        let held = blockers.entry(((*goal).to_owned(), order.then.clone())).or_default();
         let before = held.len();
 
-        held.extend(carried.iter().copied());
+        held.extend(carried);
         grew |= held.len() > before;
       }
     }
   }
 }
 
-// The repositories with a commit free to go, and the earlier repositories of every change riding in one of them.
-fn released(chains: &[Chain], under: &[Option<&str>], blockers: &Blockers) -> BTreeSet<String> {
+// The repositories with a commit free to go, and every repository an order puts before one of them.
+fn released(
+  chains: &[Chain],
+  under: &[Option<&str>],
+  blockers: &Blockers,
+  barred: &BTreeMap<String, Bar>,
+) -> BTreeSet<String> {
   let mut ready: BTreeSet<String> = chains
     .iter()
     .zip(under)
+    .filter(|(chain, _)| !chain.ended)
     .flat_map(|(chain, goal)| {
       chain.commits.iter().filter(move |(repository, _)| {
-        goal.is_none_or(|goal| !blockers.contains_key(&(goal.to_owned(), repository.clone())))
+        !barred.contains_key(repository)
+          && goal.is_none_or(|goal| !blockers.contains_key(&(goal.to_owned(), repository.clone())))
       })
     })
     .map(|(repository, _)| repository.clone())
@@ -473,13 +502,9 @@ fn released(chains: &[Chain], under: &[Option<&str>], blockers: &Blockers) -> BT
   while grew {
     grew = false;
 
-    for chain in chains {
-      let Some(last) = chain.commits.iter().rposition(|(repository, _)| ready.contains(repository)) else {
-        continue;
-      };
-
-      for (repository, _) in &chain.commits[..last] {
-        grew |= ready.insert(repository.clone());
+    for order in chains.iter().flat_map(|chain| &chain.orders) {
+      if ready.contains(&order.then) {
+        grew |= ready.insert(order.first.clone());
       }
     }
   }
@@ -487,24 +512,16 @@ fn released(chains: &[Chain], under: &[Option<&str>], blockers: &Blockers) -> BT
   ready
 }
 
-// The repositories in the order the changes go live, by name where no change says; two changes going opposite
-// ways are broken by name.
+// The repositories each after those an order puts before it, by name where no order says. None of them stands in a
+// circle, which is barred.
 fn ordered(chains: &[Chain], mut left: BTreeSet<String>) -> Vec<String> {
   let mut order = Vec::with_capacity(left.len());
 
-  while !left.is_empty() {
-    let follows = |repository: &String| {
-      chains.iter().any(|chain| {
-        chain
-          .commits
-          .iter()
-          .position(|(named, _)| named == repository)
-          .is_some_and(|place| chain.commits[..place].iter().any(|(earlier, _)| left.contains(earlier)))
-      })
-    };
-    let next = left.iter().find(|repository| !follows(repository)).or_else(|| left.first()).cloned();
-    let Some(next) = next else { break };
-
+  while let Some(next) = left
+    .iter()
+    .find(|repository| !firsts_of(chains, repository).any(|first| left.contains(first)))
+    .cloned()
+  {
     left.remove(&next);
     order.push(next);
   }
