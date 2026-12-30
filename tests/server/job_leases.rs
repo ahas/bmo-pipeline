@@ -639,7 +639,9 @@ async fn an_ended_job_a_later_one_took_over_tells_nothing_and_the_later_one_s_en
     assert_eq!(kept, [(5, Kept::Superseded), (7, Kept::Renewed)], "{case}");
     assert!(!lease_kept(&scratch, 5).await, "{case}");
     assert_eq!(
-      scratch.count(r#"SELECT COUNT(*) FROM "notices" WHERE "key" = 'job-awaits-close:105'"#, vec![]).await,
+      scratch
+        .count(r#"SELECT COUNT(*) FROM "notices" WHERE "key" = 'job-awaits-close:105'"#, vec![])
+        .await,
       0,
       "{case}: the notice taken back"
     );
@@ -655,7 +657,9 @@ async fn an_ended_job_a_later_one_took_over_tells_nothing_and_the_later_one_s_en
       "{case}: what the running job holds fixed is never let go"
     );
 
-    scratch.run(r#"UPDATE "jobs" SET "state" = 'ended', "lease_kept" = true WHERE "id" = 7"#, vec![]).await;
+    scratch
+      .run(r#"UPDATE "jobs" SET "state" = 'ended', "lease_kept" = true WHERE "id" = 7"#, vec![])
+      .await;
     peers.lock().unwrap().calls.clear();
     close_overdue(7).await;
     pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();

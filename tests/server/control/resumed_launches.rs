@@ -233,7 +233,9 @@ async fn a_new_job_of_an_item_takes_back_the_notice_that_it_awaits_its_close() {
   resumed_by(&scratch, "noticed-supervisor").await;
 
   assert_eq!(
-    scratch.count(r#"SELECT COUNT(*) FROM "notices" WHERE "key" = 'job-awaits-close:51'"#, vec![]).await,
+    scratch
+      .count(r#"SELECT COUNT(*) FROM "notices" WHERE "key" = 'job-awaits-close:51'"#, vec![])
+      .await,
     0
   );
 }

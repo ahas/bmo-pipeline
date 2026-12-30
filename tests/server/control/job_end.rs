@@ -477,7 +477,10 @@ async fn a_stopped_job_a_later_one_took_over_gives_no_lease_back() {
 
   let heard = heard.lock().unwrap();
 
-  assert!(heard.calls.iter().all(|call| call.method != Method::DELETE), "the lease is the later job's");
+  assert!(
+    heard.calls.iter().all(|call| call.method != Method::DELETE),
+    "the lease is the later job's"
+  );
   assert_eq!(heard.item, ["leased"]);
 }
 
