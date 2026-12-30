@@ -43,6 +43,35 @@ pub async fn live_in_checkout(db: &DatabaseConnection, checkout: &str) -> Result
   .await
 }
 
+// The later job of the row's item: from then on the item's lease is that job's, whatever its state.
+const SUPERSEDED: &str = r#"EXISTS (SELECT 1 FROM "jobs" AS "later"
+       WHERE "later"."item_id" = "jobs"."item_id" AND "later"."item_id" > 0 AND "later"."id" > "jobs"."id")"#;
+
+/// Whether a later job of the item was written after `job`.
+pub async fn superseded(db: &DatabaseConnection, job: i64, item: i64) -> Result<bool, Fault> {
+  let row = one(
+    db,
+    r#"SELECT 1 AS "one" FROM "jobs" WHERE "item_id" = $2 AND "item_id" > 0 AND "id" > $1 LIMIT 1"#,
+    vec![job.into(), item.into()],
+  )
+  .await?;
+
+  Ok(row.is_some())
+}
+
+/// An ended job's kept lease let go where a later job of its item exists, in the one statement that reads it;
+/// whether it was.
+pub async fn let_lease_go_if_superseded(db: &DatabaseConnection, job: i64) -> Result<bool, Fault> {
+  let written = store::run(
+    db,
+    &format!(r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1 AND {SUPERSEDED}"#),
+    vec![job.into()],
+  )
+  .await?;
+
+  Ok(written > 0)
+}
+
 /// The items jobs hold: every one a job is at work on or under review for, and every one an ended job kept its lease
 /// of: `item_id`.
 pub async fn items_held(db: &DatabaseConnection) -> Result<Vec<QueryResult>, Fault> {

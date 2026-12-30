@@ -354,6 +354,7 @@ impl Route for CreateJob {
     written.commit().await.map_err(|why| Refused::failed(why.to_string()))?;
     crate::watches::queue_idle::agent_told_let_go(db, item_id).await;
     crate::watches::queue_idle::no_candidate_told_let_go(db, item_id).await;
+    close_owed_let_go(call.ground(), item_id).await;
 
     stop_superseded(call.ground(), &RunStops::of_call(&call), item_id, id).await?;
 
@@ -917,6 +918,15 @@ async fn written_job(
   }
 
   Ok(id)
+}
+
+// The notice that an earlier job's item awaits its close, taken back as the item's new job is written.
+async fn close_owed_let_go(ground: &Ground, item_id: i64) {
+  let key = format!("{}{item_id}", crate::job_leases::CLOSE_OWED);
+
+  if let Err(why) = agency_server::outbox::let_go(&ground.db, ground.vars(), &key).await {
+    eprintln!("job of item #{item_id}: the notice {key} was not let go: {why}");
+  }
 }
 
 // A new job of the item ends every job of it still live (docs/api.md, 「assignments and jobs」): one

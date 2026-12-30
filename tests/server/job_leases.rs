@@ -574,3 +574,133 @@ async fn an_ended_job_s_lease_is_given_back_once_the_run_carrying_its_commit_fai
 
   assert_eq!(pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap(), [(6, Kept::Renewed)]);
 }
+
+// Job 5 ended on item 105 with lease 15 kept, and nothing else.
+async fn one_ended(scratch: &Scratch) {
+  running_and_ended(scratch).await;
+  scratch.run(r#"DELETE FROM "jobs" WHERE "id" <> 5"#, vec![]).await;
+}
+
+// A later job of item 105 running on the lease its earlier job kept.
+async fn later_job(scratch: &Scratch, worker: &str, resumed_from: Option<i64>) {
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+                             "started_at", "prompt", "resumed_from")
+         VALUES (7, 105, 15, 'harness', 7, $1, 'running', 1, 'work', $2)"#,
+      vec![worker.to_owned().into(), resumed_from.into()],
+    )
+    .await;
+}
+
+async fn lease_kept(scratch: &Scratch, job: i64) -> bool {
+  scratch
+    .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "lease_kept""#, vec![job.into()])
+    .await
+    == 1
+}
+
+#[tokio::test]
+async fn an_ended_job_a_later_one_took_over_tells_nothing_and_the_later_one_s_end_is_told_once() {
+  use crate::support::peers::{item, stand};
+
+  for (resumed_from, worker) in [(Some(5), "w1"), (None, "w1"), (None, "w2")] {
+    let case = format!("resumed from {resumed_from:?} on {worker}");
+    let scratch = Scratch::new().await;
+    let (peers, vars) = stand().await;
+    let told = || {
+      let held = peers.lock().unwrap();
+
+      held.instructed().iter().filter(|body| body["kind"] == "job-awaits-close:105").count()
+    };
+    let close_overdue = async |job: i64| {
+      pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+      agency_server::queue::settings::set(scratch.db(), &format!("job_close_mark:{job}"), "1")
+        .await
+        .unwrap();
+      pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+    };
+
+    one_ended(&scratch).await;
+    {
+      let mut held = peers.lock().unwrap();
+
+      held.items.insert(105, item(105, "leased", json!({})));
+      held.leases = [15].into();
+    }
+    close_overdue(5).await;
+    assert_eq!(told(), 1, "{case}");
+
+    later_job(&scratch, worker, resumed_from).await;
+    peers.lock().unwrap().calls.clear();
+
+    let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+
+    assert_eq!(kept, [(5, Kept::Superseded), (7, Kept::Renewed)], "{case}");
+    assert!(!lease_kept(&scratch, 5).await, "{case}");
+    assert_eq!(
+      scratch.count(r#"SELECT COUNT(*) FROM "notices" WHERE "key" = 'job-awaits-close:105'"#, vec![]).await,
+      0,
+      "{case}: the notice taken back"
+    );
+    assert_eq!(peers.lock().unwrap().withdrawn().len(), 1, "{case}");
+    assert!(
+      peers
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|call| call.path == "/leases/15")
+        .all(|call| !call.body["frozen"].is_null()),
+      "{case}: what the running job holds fixed is never let go"
+    );
+
+    scratch.run(r#"UPDATE "jobs" SET "state" = 'ended', "lease_kept" = true WHERE "id" = 7"#, vec![]).await;
+    peers.lock().unwrap().calls.clear();
+    close_overdue(7).await;
+    pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+    assert_eq!(told(), 1, "{case}: the later job's end is told once");
+  }
+}
+
+#[tokio::test]
+async fn a_failed_deployment_gives_back_no_lease_a_later_job_holds() {
+  use crate::support::peers::{item, stand};
+
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let place = tempfile::tempdir().unwrap();
+  let root = tempfile::tempdir().unwrap();
+  let (first, second) = web_checkout(place.path(), root.path());
+
+  repository(scratch.db(), "web", &at(place.path()), &[]).await;
+  one_ended(&scratch).await;
+  later_job(&scratch, "w1", Some(5)).await;
+  std::fs::write(
+    root.path().join("deploy-progress.json"),
+    json!({ "unit": "bmo-deploy-3", "commit": second, "refused": false, "ending": { "outcome": "failed" } })
+      .to_string(),
+  )
+  .unwrap();
+
+  {
+    let mut held = peers.lock().unwrap();
+    let waits = json!({
+      "labels": { "wait-reason": "close-wait" },
+      "closeRecord": [{ "repository": "web", "phase": "waiting-batch", "commit": first }],
+    });
+
+    held.items.insert(105, item(105, "leased", waits));
+    held.leases = [15].into();
+  }
+
+  let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
+
+  assert_eq!(kept, [(5, Kept::Superseded), (7, Kept::Renewed)]);
+  assert!(!lease_kept(&scratch, 5).await);
+
+  let held = peers.lock().unwrap();
+
+  assert_eq!(held.leases, [15].into());
+  assert_eq!(held.items[&105]["labels"]["wait-reason"], "close-wait");
+}

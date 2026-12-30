@@ -218,6 +218,27 @@ async fn resumed_by(scratch: &Scratch, holder: &str) -> (Value, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_job_of_an_item_takes_back_the_notice_that_it_awaits_its_close() {
+  let scratch = Scratch::new().await;
+
+  ended_at(&scratch, "noticed-supervisor", 5, "stopped", None, Some(2)).await;
+  scratch
+    .run(
+      r#"INSERT INTO "notices" ("key", "route", "body", "keep", "instruction_id", "owed_at", "told_at")
+         VALUES ('job-awaits-close:51', 'instruction', '{}', 'standing', 7, 1, 2)"#,
+      vec![],
+    )
+    .await;
+
+  resumed_by(&scratch, "noticed-supervisor").await;
+
+  assert_eq!(
+    scratch.count(r#"SELECT COUNT(*) FROM "notices" WHERE "key" = 'job-awaits-close:51'"#, vec![]).await,
+    0
+  );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resume_takes_the_seat_of_the_stage_its_job_stopped_at_and_names_that_job() {
   type Ended = (i64, &'static str, Option<&'static str>, Option<i64>);
 

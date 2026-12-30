@@ -56,7 +56,8 @@ pub fn keeps_lease(member: &Value) -> bool {
 }
 
 /// A job's end delivered: its lease kept for the item's close where it ended, which the lease pass renews
-/// until the close ends it, or given back to the job service where it was stopped; and its report queued for
+/// until the close ends it, or given back to the job service where it was stopped and no later job of its item
+/// exists; and its report queued for
 /// the room's supervisor. Each call stands on its own, and a call that fails is said and never fails the job.
 pub async fn delivered(ground: &Ground, member: &Value) {
   if keeps_lease(member)
@@ -98,7 +99,7 @@ pub async fn delivered_with(
     permission_withdrawn(vars, id_of(member), item, "with its end").await;
   }
 
-  if !keeps_lease(member) {
+  if !keeps_lease(member) && !lease_passed_on(db, member).await {
     return_lease(vars, member).await;
   }
 
@@ -177,6 +178,20 @@ pub(crate) async fn permission_withdrawn(vars: &BTreeMap<String, String>, job: i
     }
     Err(why) => eprintln!("job {job}: its item #{item}'s permission was not withdrawn: {why}"),
   }
+}
+
+// Whether the job's lease is a later job's of its item now. One that cannot be read is left: a lease nobody
+// renews runs out by itself.
+async fn lease_passed_on(db: &DatabaseConnection, member: &Value) -> bool {
+  let Some(item) = member["itemId"].as_i64().filter(|item| *item > 0) else {
+    return false;
+  };
+
+  crate::job_rows::superseded(db, id_of(member), item).await.unwrap_or_else(|why| {
+    eprintln!("job {}: its lease was not returned, a later job not being read: {why:?}", id_of(member));
+
+    true
+  })
 }
 
 /// The lease a stopped job's item was held by, given back, so the item is open again for a rerun. A lease

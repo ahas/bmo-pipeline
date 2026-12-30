@@ -457,6 +457,30 @@ async fn a_stopped_job_gives_its_lease_back_so_its_item_is_open_for_a_rerun() {
   assert_eq!(order, "Job#2224 stopped");
 }
 
+#[tokio::test]
+async fn a_stopped_job_a_later_one_took_over_gives_no_lease_back() {
+  let scratch = Scratch::new().await;
+  let (address, heard) = served().await;
+  let mut stopped = member(Some("Superseded."), Some("stopped"));
+
+  stopped["state"] = json!("stopped");
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+                             "started_at", "prompt")
+         VALUES (906370, 2224, 64, 'harness', 2, 'bmo-agency', 'running', 1, 'work')"#,
+      vec![],
+    )
+    .await;
+
+  delivered_with(scratch.db(), &peers(&address), &NoBrain, &stopped).await;
+
+  let heard = heard.lock().unwrap();
+
+  assert!(heard.calls.iter().all(|call| call.method != Method::DELETE), "the lease is the later job's");
+  assert_eq!(heard.item, ["leased"]);
+}
+
 // A job's end keeps its item a waiting reason at this moment, on either road the end takes (docs/api.md,
 // 「item states」): the code the item's `wait-reason` label keeps, `close-wait` where the job ended and the
 // item is not closed, `job-stopped` where it ended any other way and went back to the queue.

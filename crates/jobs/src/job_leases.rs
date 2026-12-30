@@ -9,7 +9,8 @@
 //! orderer, the span counted from the moment its commit went live where one waited, unless its commit waits for its
 //! repository's batch deployment (docs/agent-control.md, 「An item's change is told to its orderer」). Where the
 //! run that carried that commit ended without going live, the lease is given back, so a free seat asks for the
-//! item again. A running job's lease holds fixed what its launch read of the item, and an ended job's holds
+//! item again. An ended job whose item has a later job lets its kept lease go and neither renews, gives back nor
+//! tells anything of it: the lease is the later job's. A running job's lease holds fixed what its launch read of the item, and an ended job's holds
 //! nothing fixed (docs/repositories.md, 「An agent an item names」). A deployment that names no job service keeps
 //! nothing.
 
@@ -28,6 +29,7 @@ use crate::given_plan::PLAN_LABEL;
 use crate::item_states::deploy_failed;
 use crate::job_end::{REASON_DEPLOY_FAILED, WAIT_REASON_LABEL};
 use crate::job_notices;
+use crate::job_rows;
 use crate::watches::queue_idle::merged_awaiting_deploy;
 use agency_server::Refusal;
 use agency_server::deployed::local_checkouts;
@@ -151,6 +153,8 @@ pub enum Kept {
   Closed,
   /// An ended job's lease given back, the run that carried its item's commit having ended without going live.
   Returned,
+  /// An ended job's kept lease let go untouched, a later job of its item existing.
+  Superseded,
   /// Neither: the item is another holder's or no longer open, or the job service could not be asked; why.
   Left(String),
 }
@@ -164,7 +168,8 @@ struct Leasing<'a> {
   home: &'a Path,
 }
 
-// The lease an ended job kept for its close: given back where the deployment failed, else renewed until the close.
+// The lease an ended job kept for its close: let go where a later job of the item holds it now, given back where the
+// deployment failed, else renewed until the close.
 async fn ended_lease(
   leasing: &Leasing<'_>,
   id: i64,
@@ -180,7 +185,15 @@ async fn ended_lease(
     home,
   } = leasing;
 
-  Ok(if tells.deploy_failed(item, checkouts, home).await {
+  let failed = tells.deploy_failed(item, checkouts, home).await;
+
+  // Asked right before the lease is touched: a job may have been launched since the pass read its rows.
+  if job_rows::let_lease_go_if_superseded(db, id).await? {
+    println!("job {id}: a later job of item #{item} holds lease {lease} now");
+    return Ok(Kept::Superseded);
+  }
+
+  Ok(if failed {
     match service.give_back(lease).await {
       Ok(()) => {
         run(db, r#"UPDATE "jobs" SET "lease_kept" = false WHERE "id" = $1"#, vec![id.into()]).await?;
@@ -289,7 +302,7 @@ async fn running_lease(leasing: &Leasing<'_>, row: Running<'_>) -> Result<Kept, 
 
 /// One pass over the running jobs, each one's lease renewed or taken again, and the ended jobs whose lease
 /// stands for the item's close, each one's renewed, given back where its commit's run failed, or let go once the
-/// service holds it no more. Deploy records are read under `home`. Answers each job with what was done; nothing
+/// service holds it no more or a later job of its item exists. Deploy records are read under `home`. Answers each job with what was done; nothing
 /// where the deployment names no job service.
 pub async fn pass(
   db: &DatabaseConnection,
@@ -348,7 +361,7 @@ pub async fn pass(
       let done = ended_lease(&leasing, id, item, lease, &mut checkouts).await?;
 
       // A lease that ended lets its close mark go with this pass; one not read keeps its item owed as it stood.
-      if !matches!(done, Kept::Closed | Kept::Returned) {
+      if !matches!(done, Kept::Closed | Kept::Returned | Kept::Superseded) {
         ended.insert(id);
         unclosed.insert(item);
       }
