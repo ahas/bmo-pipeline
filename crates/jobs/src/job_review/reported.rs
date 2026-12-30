@@ -2,6 +2,7 @@ use super::account::{recorded_report, settled_report};
 use super::checks::{Heard, Told, kept_checks, named_checks, tell_check, told_done, with_live_checks};
 use super::heads::{checkout_states, held_checkouts, held_heads, tell_heads};
 use super::paid::with_paid_calls;
+use super::times::with_stage_times;
 use super::plan::{settled_plan, settles_plan};
 use super::questions::put_blocked;
 use super::record::{entry, parts_entry};
@@ -156,7 +157,11 @@ pub async fn reported(
   // line the orderer is told names no words.
   let written_words = match asked {
     true => words.to_owned(),
-    false => with_paid_calls(ground, id, told_with(words, &standing.found)).await,
+    false => {
+      let timed = with_stage_times(ground, id, &standing, told_with(words, &standing.found)).await;
+
+      with_paid_calls(ground, id, timed).await
+    }
   };
   let written_words = with_live_checks(written_words, named_checks(&said));
 

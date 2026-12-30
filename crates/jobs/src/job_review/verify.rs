@@ -2,6 +2,7 @@ use super::checks::{Heard, Told, kept_checks, tell_check, with_live_checks};
 use super::diffs::{Verdict, changed_diff, last_verdict, since_content};
 use super::heads::{head_labels, held_checkouts, held_heads, unmerged};
 use super::paid::with_paid_calls;
+use super::times::with_stage_times;
 use super::plan::{check_stage_after, plan_asked, rework_on};
 use super::questions::escalated;
 use super::record::{entry, entry_at, orderer_said};
@@ -135,7 +136,11 @@ pub(super) async fn verifier_passed(
   // Where the verifier's report is the final one, the checks the work named ride under it in the record.
   let written_words = match merges {
     true => words.to_owned(),
-    false => with_live_checks(with_paid_calls(ground, id, words.to_owned()).await, &kept),
+    false => {
+      let timed = with_stage_times(ground, id, standing, words.to_owned()).await;
+
+      with_live_checks(with_paid_calls(ground, id, timed).await, &kept)
+    }
   };
 
   entry(ground.vars(), id, standing, "report", &written_words, &standing.worker, labels).await;

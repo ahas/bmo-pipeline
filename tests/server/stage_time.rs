@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agency_jobs::agency::RunWaits;
+use agency_jobs::stage_times;
 use agency_jobs::stage_time::{
   ACCOUNTS_KEY, Account, Doing, Line, Part, count, doing, steps_waiting, waits_in_line,
 };
@@ -375,4 +376,38 @@ async fn a_testbed_runs_wait_for_its_turn_counts_to_the_line_and_its_run_to_the_
 
   stand.read(3, 5, &running, &lines("holders", json!(T0))).await;
   assert_eq!(counted().await, [STEP * 2, STEP * 2, STEP * 3, 0]);
+}
+
+#[tokio::test]
+async fn a_report_says_each_stage_s_time_and_why_one_is_far_over_its_target() {
+  let stand = Stand::new().await;
+  let lines = Lines(Some(json!({})));
+  let checking = [wait("job-61", true, false, &["cargo test"], &[])];
+
+  // Stage 2 checks for 40 minutes, four times a target of 10; a target opens no warning of its own.
+  stand.read(1, 8, &checking, &lines).await;
+  stand
+    .change(&format!(r#"UPDATE "runs" SET "finished_at" = {}"#, T0 + STEP * 10))
+    .await;
+  stand
+    .change(&format!(
+      r#"INSERT INTO "runs" ("id", "agent", "work_unit", "depth", "started_at", "finished_at", "stage")
+         VALUES (103, 'worker', 'job-61', 0, {}, {}, 1)"#,
+      T0 - STEP * 3,
+      T0 - STEP
+    ))
+    .await;
+
+  let key = |stage| Some(if stage == 1 { "investigation" } else { "implementation" }.to_owned());
+  let told = stage_times::told(stand.scratch.db(), 61, T0 + STEP * 10, key).await.unwrap().unwrap();
+
+  assert!(!told.contains("investigation"), "a stage nothing was counted on: {told}");
+  assert!(
+    told.contains(
+      "- 2. implementation: 50m of a target 10m (model 0m, checks 40m, waiting in line 0m, other commands 0m, \
+       other waiting 10m), waited 5m before it began; far over its target, mostly checks"
+    ),
+    "{told}"
+  );
+  assert!(stand.told().iter().all(|one| !one.contains("target")));
 }

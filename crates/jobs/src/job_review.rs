@@ -12,6 +12,7 @@ mod merge_hold;
 mod moves;
 mod opening;
 mod paid;
+mod times;
 mod plan;
 mod questions;
 mod record;

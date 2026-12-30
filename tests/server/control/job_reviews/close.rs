@@ -617,7 +617,7 @@ async fn the_final_report_carries_the_paid_calls_once() {
   peers.lock().unwrap().items.insert(143, item(143, "leased", json!({ "roomId": -5 })));
   peers.lock().unwrap().reviews.entry(143).or_default().push(json!({
     "id": 1, "kind": "report", "stage": 2, "ref": "job:90", "actorName": "worker", "labels": {},
-    "body": "The work before the stop.\n\n## Paid calls\n\n- Permit 2: an earlier count",
+    "body": "The work before the stop.\n\n## Time by stage\n\n- an earlier time\n\n## Paid calls\n\n- Permit 2: an earlier count",
   }));
   running_at(&scratch, "worker-pd", 97, 143, &fixed_plan(), 2).await;
   scratch.run(r#"UPDATE "jobs" SET "resumed_from" = 90 WHERE "id" = 97"#, vec![]).await;
@@ -642,6 +642,7 @@ async fn the_final_report_carries_the_paid_calls_once() {
     .try_get("", "report")
     .unwrap();
   assert!(!kept.contains("## Paid calls"), "the earlier section is not carried on: {kept}");
+  assert!(!kept.contains("## Time by stage"), "the earlier section is not carried on: {kept}");
 
   said_done(&ground, 97, &[]).await;
   agency_jobs::job_review::reported(&ground, 97, "The result passes.", None, true).await;
