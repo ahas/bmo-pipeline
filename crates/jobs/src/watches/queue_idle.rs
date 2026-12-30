@@ -102,9 +102,7 @@ pub async fn pass(
   let reading =
     agency_server::watches::availability::read(db, data, &standing.agents, &standing.carrying).await;
 
-  standing.unusable = reading.unusable.clone();
-  standing.limited = reading.limited.clone();
-  standing.peak = reading.peak.clone();
+  standing.judged_by(&reading);
 
   standing.asks = crate::queue::take::holding(db, now).await.unwrap_or_else(|why| {
     eprintln!("queue: the standing asks were not read: {}", why.detail);

@@ -18,19 +18,14 @@ pub fn may_ask(standing: &Standing, agent: &RoleAgent) -> bool {
   standing.machine_held.is_empty() && seat_ready(standing, agent) && standing.offers(agent)
 }
 
-/// Whether the seat may ask for anything at all, a stage of a running job included: it is switched on, on a road
-/// naming a provider and a model, carrying no run, usable now, of a place, not at rest, not held back by its engine
-/// serving all of its runs at once, and not held off. The machine's room holds no stage
+/// Whether the seat may ask for anything at all, a stage of a running job included: it can work now, on a road
+/// naming a provider and a model, of a place, and not held off. The machine's room holds no stage
 /// (docs/agent-control.md, 「A seat asks where all of these hold」).
 pub(super) fn seat_ready(standing: &Standing, agent: &RoleAgent) -> bool {
-  agent.enabled
+  standing.takes_work(agent)
     && agent.provider.is_some()
     && agent.model.is_some()
-    && !standing.carrying.contains(&agent.name)
-    && !standing.unusable.contains_key(&agent.name)
     && agent.place.is_some()
-    && !standing.rests(agent)
-    && !standing.limited.contains(&agent.name)
     && !standing.held_off.iter().any(|seat| seat == &agent.name)
 }
 

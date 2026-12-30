@@ -1439,7 +1439,10 @@ async fn a_launch_naming_a_model_takes_a_free_agent_of_its_role_on_that_model() 
   assert!(why.contains("agent=scout-09") && why.contains("filed under account 7"), "{why}");
 
   scratch
-    .run(r#"UPDATE "role_agents" SET "owner_account" = 1 WHERE "name" = 'scout-09'"#, vec![])
+    .run(
+      r#"UPDATE "role_agents" SET "owner_account" = 1, "rest" = 0 WHERE "name" = 'scout-09'"#,
+      vec![],
+    )
     .await;
 
   let (status, launched) = run_job(port, token, fifth, 75, on_model("example-q38fn")).await;
@@ -1476,6 +1479,61 @@ async fn a_launch_naming_a_model_takes_a_free_agent_of_its_role_on_that_model() 
 
   assert_eq!((status, refused["code"].as_str()), (422, Some("agent-ambiguous")), "{refused}");
   assert!(why.contains("scout-01") && why.contains("scout-09"), "{why}");
+}
+
+// A seat at rest takes no launch by a model or a role: the next seat that can work takes it, or the launch is
+// refused; an `agent` label still takes it (docs/role-agents.md, 「A seat at rest」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_by_model_or_role_passes_over_a_seat_at_rest() {
+  let scratch = Scratch::new().await;
+  crate::support::rows::harness(scratch.db()).await;
+  let home = tempfile::tempdir().unwrap();
+  let data = home.path().join("data");
+  let token = "secret";
+
+  std::fs::create_dir_all(&data).unwrap();
+  crate::support::rows::seats(
+    scratch.db(),
+    "scout",
+    &[("claude-code", "example-model-a"), ("claude-code", "example-model-a")],
+  )
+  .await;
+  scratch
+    .run(r#"UPDATE "role_agents" SET "rest" = 1 WHERE "name" = 'scout-01'"#, vec![])
+    .await;
+
+  crate::support::grounds::standalone(&data);
+  let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
+  let port = server.port;
+  let db = scratch.db();
+  let on_model = || item_labelled(json!({ "model": "example-model-a", "role": "scout" }));
+
+  let first = assigned_in(port, token, home.path(), db, 70).await;
+  let (status, launched) = run_job(port, token, first, 70, on_model()).await;
+
+  assert_eq!((status, launched["agentName"].as_str()), (201, Some("scout-02")), "{launched}");
+
+  at_work(&scratch, 70).await;
+
+  let second = assigned_in(port, token, home.path(), db, 71).await;
+
+  for item in [on_model(), item_labelled(json!({ "role": "scout" }))] {
+    let (status, refused) = run_job(port, token, second, 71, item).await;
+    let why = refused["error"].as_str().unwrap_or_default();
+
+    assert_eq!((status, refused["code"].as_str()), (409, Some("agent-busy")), "{refused}");
+    assert!(
+      why.contains("scout-01, which rests") && why.contains("scout-02, which carries job"),
+      "{why}"
+    );
+  }
+
+  assert_eq!(scratch.count(r#"SELECT COUNT(*) FROM "jobs" WHERE "item_id" = 71"#, vec![]).await, 0);
+
+  let named = item_labelled(json!({ "agent": "scout-01" }));
+  let (status, launched) = run_job(port, token, second, 71, named).await;
+
+  assert_eq!((status, launched["agentName"].as_str()), (201, Some("scout-01")), "{launched}");
 }
 
 // A launch runs in the queue the job service holds its item in, whatever the caller's copy of the item says: a
@@ -1525,8 +1583,8 @@ async fn a_launch_runs_in_the_queue_the_job_service_holds_its_item_in() {
 
   scratch
     .run(
-      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "owner_account", "place")
-         SELECT 'scout-p3', "role", 'deepseek', 'deepseek-flash', "owner_account", 'project-3'
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "owner_account", "place", "rest")
+         SELECT 'scout-p3', "role", 'deepseek', 'deepseek-flash', "owner_account", 'project-3', 0
          FROM "role_agents" WHERE "name" = 'scout-01'"#,
       vec![],
     )

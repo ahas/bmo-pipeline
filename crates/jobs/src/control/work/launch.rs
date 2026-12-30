@@ -12,6 +12,7 @@ use crate::given_plan::Unplanned;
 use crate::pipeline_graph;
 use crate::seats;
 use crate::sessions::{self};
+use crate::watches::queue_idle::Standing;
 use agency_server::control::{Call, Refused, Route, answer, bad};
 use agency_server::now_ms;
 use agency_server::order_run::dispatch;
@@ -268,8 +269,9 @@ impl Route for CreateJob {
     // that carries a run is refused now rather than queued to start once the agent frees. The agent is chosen
     // and the job written in one transaction holding every candidate's row, so two launches never take one
     // free agent.
+    let standing = seat.standing(call.ground()).await?;
     let written = db.begin().await.map_err(|why| Refused::failed(why.to_string()))?;
-    let item_agent = seat.take(&written, item_id).await?;
+    let item_agent = seat.take(&written, item_id, standing).await?;
     let role = item_agent.role.clone();
     // The job starts on the road its agent runs on now; where the item names a model alone, the road that model
     // picked the agent by is the first one (`RoleAgent::runs`).
@@ -523,23 +525,45 @@ async fn first_wait(
 }
 
 /// What the item `POST /jobs` is handed names its job's agent by (docs/repositories.md, 「An agent an item
-/// names」), before the launch takes one: the agent its `agent` label names alone, or the candidates of its role
-/// for the model its `model` label names, by name.
+/// names」), before the launch takes one: the agent its `agent` label names alone, or the candidates of its role,
+/// on the model its `model` label names where it names one.
 struct Seat {
   candidates: Vec<agency_server::role_agents::Seated>,
-  /// The role and the model asked, for an item naming a model.
-  asked: Option<(String, String)>,
+  asked: Asked,
+}
+
+/// What the launch takes its agent by.
+enum Asked {
+  /// The agent by name, which is taken whenever it is free, at rest or not.
+  Named,
+  Model {
+    role: String,
+    model: String,
+  },
+  Role(String),
 }
 
 impl Seat {
+  /// Which of the candidates can work, as read ahead of the transaction; none for an agent asked by name.
+  async fn standing(&self, ground: &Ground) -> Result<Option<Standing>, Refused> {
+    if matches!(self.asked, Asked::Named) {
+      return Ok(None);
+    }
+
+    let agents = self.candidates.iter().map(|agent| RoleAgent::clone(agent)).collect();
+
+    Ok(Some(Standing::of_seats(ground, agents).await?))
+  }
+
   /// The agent the job is launched on, taken inside the transaction that writes the job: every candidate's row
   /// held in name order, so a launch at once with this one waits and then finds the agent this one took busy;
-  /// then the first candidate free (docs/role-agents.md, 「When an agent is busy」). 409 `agent-busy` where none
-  /// is, naming the rule, its limit and what each carries.
+  /// then the first candidate free, and able to work where it was not asked by name (docs/role-agents.md, 「When
+  /// an agent is busy」). 409 `agent-busy` where none is, naming the rule, its limit and why each was passed.
   async fn take<C: sea_orm::ConnectionTrait>(
     self,
     db: &C,
     item_id: i64,
+    mut standing: Option<Standing>,
   ) -> Result<agency_server::role_agents::Seated, Refused> {
     let Seat { candidates, asked } = self;
 
@@ -548,26 +572,39 @@ impl Seat {
     }
 
     let carried = agency_server::agent_capacity::carried(db, None).await?;
-    let mut busy: Vec<String> = vec![];
+    // A seat busy at the earlier reading was not judged, so it stays busy though it has freed since.
+    if let Some(standing) = standing.as_mut() {
+      standing.carrying.extend(carried.full());
+    }
+
+    let mut passed: Vec<String> = vec![];
 
     for agent in candidates {
-      if carried.takes_more(&agent.name) {
+      let free = carried.takes_more(&agent.name);
+
+      if free && standing.as_ref().is_none_or(|standing| standing.takes_work(&agent)) {
         return Ok(agent);
       }
 
-      busy.push(carried.told(&agent.name));
+      passed.push(match free {
+        true => format!("{}, which rests or cannot be used now", agent.name),
+        false => carried.told(&agent.name),
+      });
     }
 
+    let passed = passed.join("; ");
     let rule = agency_server::agent_capacity::rule();
     let sentence = match asked {
-      None => format!(
-        "Job#{item_id} names the agent {}, and {rule}; launch it once the agent is free",
-        busy.join("; ")
+      Asked::Named => {
+        format!("Job#{item_id} names the agent {passed}, and {rule}; launch it once the agent is free")
+      }
+      Asked::Model { role, model } => format!(
+        "Job#{item_id} names {MODEL_LABEL}={model} for the {role} role, and no agent of that role on it takes it \
+         now: {passed}, and {rule}; launch it once one of them can"
       ),
-      Some((role, model)) => format!(
-        "Job#{item_id} names {MODEL_LABEL}={model} for the {role} role, and every agent of that role on it is \
-         busy: {}, and {rule}; launch it once one of them is free",
-        busy.join("; ")
+      Asked::Role(role) => format!(
+        "Job#{item_id} runs as the {role} role, and no agent of that role takes it now: {passed}, and {rule}; \
+         launch it once one of them can"
       ),
     };
 
@@ -642,7 +679,10 @@ async fn item_seat(
     Ok(ItemSeats::Model { model, candidates }) if !candidates.is_empty() => {
       return Ok(Seat {
         candidates,
-        asked: Some((role.to_owned(), model)),
+        asked: Asked::Model {
+          role: role.to_owned(),
+          model,
+        },
       });
     }
     Ok(ItemSeats::Model { model, .. }) => {
@@ -684,7 +724,7 @@ async fn item_seat(
     Ok(ItemSeats::Named(agent)) if agent.entry().is_some() || follow => {
       return Ok(Seat {
         candidates: vec![*agent],
-        asked: None,
+        asked: Asked::Named,
       });
     }
     Ok(ItemSeats::Named(agent)) => (
@@ -700,7 +740,7 @@ async fn item_seat(
     Ok(ItemSeats::Role { candidates }) if !candidates.is_empty() => {
       return Ok(Seat {
         candidates,
-        asked: None,
+        asked: Asked::Role(role.to_owned()),
       });
     }
     // A project's item takes no seat of another queue, so listing the role's agents would only mislead.

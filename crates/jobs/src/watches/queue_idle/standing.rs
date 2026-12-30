@@ -5,10 +5,12 @@ use crate::agency;
 use crate::item_states::deploy_failed;
 use agency_server::Refusal;
 use agency_server::deployed::local_checkouts;
+use agency_server::places::Ground;
 use agency_server::queue::orderer::ORDERED_BY;
 use agency_server::queue::orderer::{JobService, ordered_by_of};
 use agency_server::repositories::{ACCOUNT_LABEL, named_by};
 use agency_server::role_agents::RoleAgent;
+use agency_server::watches::availability::{self, Reading};
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -154,6 +156,44 @@ pub struct Standing {
 }
 
 impl Standing {
+  /// The standing of `agents` alone, as far as `takes_work` reads it, for a seat chosen outside the queue's look.
+  /// The reading of which seats can be used asks their engines, so it is made only where some seat is switched
+  /// on, not at rest and free.
+  pub async fn of_seats(ground: &Ground, agents: Vec<RoleAgent>) -> Result<Standing, Refusal> {
+    let carrying = agency_server::agent_capacity::carried(&ground.db, None).await?.full();
+    let mut standing = Standing {
+      carrying,
+      agents,
+      ..Standing::default()
+    };
+
+    if standing.agents.iter().any(|agent| standing.takes_work(agent)) {
+      let reading =
+        availability::read(&ground.db, &ground.roots.data, &standing.agents, &standing.carrying).await;
+
+      standing.judged_by(&reading);
+    }
+
+    Ok(standing)
+  }
+
+  /// What a reading of the seats says of which can be used, kept on the standing.
+  pub fn judged_by(&mut self, reading: &Reading) {
+    self.unusable = reading.unusable.clone();
+    self.limited = reading.limited.clone();
+    self.peak = reading.peak.clone();
+  }
+
+  /// Whether a seat can work now: switched on, carrying no run, usable, its engine not full, and not at rest.
+  /// Whether it serves a given piece of work, by its model, role, place, account or node, is the caller's to say.
+  pub fn takes_work(&self, agent: &RoleAgent) -> bool {
+    agent.enabled
+      && !self.carrying.contains(&agent.name)
+      && !self.unusable.contains_key(&agent.name)
+      && !self.limited.contains(&agent.name)
+      && !self.rests(agent)
+  }
+
   /// Whether a checkout the assignee names, or a checkout of the repository it names, is free, or the repository
   /// it names makes one for every launch, as each on this machine does; for an item naming none, an empty
   /// workbench of the repository marked to take host work, which its launch adds where none is marked
@@ -248,12 +288,12 @@ impl Standing {
     agent.rest || self.peak.contains_key(&agent.name)
   }
 
-  /// Whether an agent is idle here but for the items it could take: free, able to be used now, and not at rest.
+  /// Whether an agent is idle here but for the items it could take: free, and able to work now.
   /// A seat at rest takes no work of its own, so it is never the idle agent an item could start on nor one the
   /// owner is told of as having nothing to take, though a run naming it still goes out on it
   /// (`docs/role-agents.md`, 「A seat at rest」).
   pub fn free_agent(&self, agent: &RoleAgent) -> bool {
-    self.free_now(agent) && !self.unusable.contains_key(&agent.name) && !self.rests(agent)
+    self.free_now(agent) && self.takes_work(agent)
   }
 }
 

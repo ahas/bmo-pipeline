@@ -673,9 +673,7 @@ async fn looked(front: &Arc<Front>) -> Result<(), String> {
   .await;
   let now = agency_server::now_ms();
 
-  standing.unusable = reading.unusable.clone();
-  standing.limited = reading.limited.clone();
-  standing.peak = reading.peak.clone();
+  standing.judged_by(&reading);
   standing.asks = holding(&ground.db, now).await.map_err(|why| why.detail)?;
 
   pass(&ground.db, vars, front, &standing, now).await
