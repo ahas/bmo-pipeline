@@ -1141,11 +1141,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
   .expect("the note was offered to the job's send");
 
   assert!(offered.words.starts_with("Job#8,"), "the note opens with the head: {}", offered.words);
-  assert!(
-    offered.words.contains("Note on the item by chat-agent,"),
-    "{}",
-    offered.words
-  );
+  assert!(offered.words.contains("Note on the item by chat-agent,"), "{}", offered.words);
   assert!(offered.words.ends_with("Also cover the console's screen."), "{}", offered.words);
   listening.said(offered, AsideOutcome::Delivered);
 
