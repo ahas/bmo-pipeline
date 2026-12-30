@@ -684,7 +684,7 @@ async fn no_seat_asks_while_the_machine_holds_launches() {
   );
 
   let mut roomless = standing(vec![item(47, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
-  roomless.machine_held = vec!["jobs in progress 8 >= 8".to_owned()];
+  roomless.room.machine = vec!["jobs in progress 8 >= 8".to_owned()];
 
   take::pass(db, &vars, &front, &roomless, now_ms()).await.expect("the take ran");
 

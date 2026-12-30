@@ -31,6 +31,12 @@ impl Ask {
     format!("{ASK_OWED}{}@{}", self.item, self.agent)
   }
 
+  /// Whether a kept answer lapsed by the item's moment moving to `changed_at`. An item labelled to start now keeps
+  /// it, since the label itself is such a change.
+  pub fn lapsed_by(&self, changed_at: i64, start_now: bool) -> bool {
+    !start_now && changed_at != self.item_changed.unwrap_or_default()
+  }
+
   /// The kind its notice stands under in the orderer's room: the seat's own, so the asks one seat puts in turn are
   /// one notice there — an ask that comes while the notice of the seat's earlier ask has still to reach a send
   /// takes that notice's place instead of adding one (docs/agent-control.md, 「The ask is told once and replaced,

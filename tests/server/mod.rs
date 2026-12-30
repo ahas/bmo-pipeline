@@ -39,6 +39,7 @@ mod sessions_over;
 mod slots_over;
 mod stage_time;
 mod supply;
+mod test_line;
 mod watches;
 mod words;
 mod work_checks;

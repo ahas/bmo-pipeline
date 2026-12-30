@@ -132,7 +132,7 @@ async fn a_stage_is_asked_about_while_the_machine_holds_launches() {
     .unwrap();
 
   let mut roomless = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
-  roomless.machine_held = vec!["available memory 1.5GB < 4GB".to_owned()];
+  roomless.room.machine = vec!["available memory 1.5GB < 4GB".to_owned()];
 
   for _ in 0..2 {
     take::pass(db, &vars, &front, &roomless, now_ms()).await.expect("the take looked");
@@ -190,7 +190,7 @@ async fn a_seat_keeping_an_answer_asks_about_stages_alone() {
   agency_jobs::queue::stage_waits::write(db, &a_stage_wait(71, 41, "implementation"))
     .await
     .unwrap();
-  read.machine_held = vec!["available memory 1.5GB < 4GB".to_owned()];
+  read.room.machine = vec!["available memory 1.5GB < 4GB".to_owned()];
   take::pass(db, &vars, &front, &read, now_ms())
     .await
     .expect("the take looked with no room");
@@ -201,7 +201,7 @@ async fn a_seat_keeping_an_answer_asks_about_stages_alone() {
   assert_eq!(asked[0]["itemId"], 41);
   assert_eq!(ask_state(db, 46).await, take::PENDING);
 
-  read.machine_held = vec![];
+  read.room.machine = vec![];
   read.free = vec!["w1".to_owned()];
   take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked with room");
   assert_eq!(peers.bodies("POST /leases").len(), 0, "nothing is launched beside the open stage ask");
@@ -868,7 +868,7 @@ async fn a_stage_answered_with_its_own_seat_holds_that_seat_off() {
     .await;
 
   let held_off = async || {
-    agency_jobs::watches::queue_idle::held(db, &agency_server::peers::machines::NoMachines, vec![])
+    agency_jobs::watches::queue_idle::held(db, &agency_server::peers::machines::NoMachines, vec![], None)
       .await
       .unwrap()
       .held_off

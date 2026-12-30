@@ -2,7 +2,7 @@ use super::ask::Ask;
 use super::held_text::waits_said;
 use super::{
   CODE_AGENTS_ASKING, CODE_ANSWER, CODE_CHECKOUT, CODE_COULD_START, CODE_FAILED, CODE_KEPT, CODE_LAUNCH,
-  CODE_LIMIT, CODE_NO_SEAT, CODE_ROOM, CODE_WAIT, PENDING,
+  CODE_LIMIT, CODE_NO_SEAT, CODE_WAIT, PENDING,
 };
 use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, open_of, serves};
@@ -12,10 +12,10 @@ use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Whether a seat may ask about an item: the machine has room for a launch, the seat may ask at all, and the
-/// account whose open item it would be offered for has it (docs/agent-control.md, 「A launch waits for room」).
+/// Whether a seat may ask about an item: the seat may ask at all, and the account whose open item it would be
+/// offered for has it. What holds a launch holds it item by item (`top_item`).
 pub fn may_ask(standing: &Standing, agent: &RoleAgent) -> bool {
-  standing.machine_held.is_empty() && seat_ready(standing, agent) && standing.offers(agent)
+  seat_ready(standing, agent) && standing.offers(agent)
 }
 
 /// Whether the seat may ask for anything at all, a stage of a running job included: it can work now, on a road
@@ -70,11 +70,8 @@ pub fn held_by(standing: &Standing, item: &Open, ask: Option<&Ask>) -> Option<(&
 fn kept_held(standing: &Standing, item: &Open, ask: &Ask) -> (&'static str, String) {
   let seat = format!("the seat {} holds the supervisor's answer `start`", ask.agent);
 
-  if !standing.machine_held.is_empty() {
-    return (
-      CODE_ROOM,
-      format!("{seat}; the machine has no room for a launch: {}", standing.machine_held.join("; ")),
-    );
+  if let Some(held) = standing.room.held(item.start_now) {
+    return (held.code, format!("{seat}; {}", held.said()));
   }
 
   if !standing.free_for(item.assignee.as_deref()) {
@@ -100,7 +97,8 @@ pub(super) fn stands_to_ask(fresh: &Value, was: &Open) -> Option<Open> {
 }
 
 /// The item `agent` would ask about now: the top of what its place serves, in the queue's order, that it could take
-/// and that nothing holds (docs/agent-control.md, 「A free seat asks for the top item of its place」).
+/// and that nothing holds, a launch of it held by nothing either (docs/agent-control.md, 「A free seat asks for the
+/// top item of its place」).
 pub fn top_item<'a>(
   standing: &Standing,
   agent: &RoleAgent,
@@ -113,7 +111,9 @@ pub fn top_item<'a>(
     .collect();
 
   askable.sort_by_key(|item| item.ordered());
-  askable.into_iter().find(|item| held_by(standing, item, held.get(&item.id)).is_none())
+  askable.into_iter().find(|item| {
+    standing.room.held(item.start_now).is_none() && held_by(standing, item, held.get(&item.id)).is_none()
+  })
 }
 
 /// Whether `agent` may take the stage waiting under `wait`: of its place and role, on the model the stage names

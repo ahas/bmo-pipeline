@@ -42,7 +42,7 @@ pub const ACCOUNTS_KEY: &str = "job_stage_time:";
 const LIVE: &str = r#"j."state" IN ('starting', 'running', 'reviewing')"#;
 
 /// The testbed's binary, whose `status` verb tells its lines.
-const TESTBED: &str = "bmo-testbed";
+pub(crate) const TESTBED: &str = "bmo-testbed";
 
 /// What a send of a job is doing at one reading, the one that wins among a stage's several sends first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -378,7 +378,7 @@ impl Line for Testbed {
 }
 
 // The JSON a testbed verb answers in time.
-async fn answered(mut asked: tokio::process::Command) -> Option<Value> {
+pub(crate) async fn answered(mut asked: tokio::process::Command) -> Option<Value> {
   let output = asked.stdin(std::process::Stdio::null()).kill_on_drop(true).output();
   let output = tokio::time::timeout(Duration::from_secs(STAGE_TIME.testbed_seconds), output)
     .await
@@ -399,19 +399,27 @@ fn stands_in(entry: &Value, checkouts: &[PathBuf]) -> bool {
     .is_some_and(|at| checkouts.iter().any(|checkout| Path::new(at).starts_with(checkout)))
 }
 
-/// How many steps of `checkouts` wait in the lanes of `status`: each entry of theirs waiting here, and each placed
-/// elsewhere that does not run there yet and whose process stands in no line here.
-pub fn steps_waiting(status: &Value, checkouts: &[PathBuf]) -> usize {
+/// The entries of the lanes of `status` that wait and those that run: each standing here, and each placed
+/// elsewhere whose process stands in no line here, by whether it runs there yet.
+pub(crate) fn in_lanes(status: &Value) -> (Vec<Value>, Vec<Value>) {
   let lanes = listed(&status["queues"]["items"]);
   let entries = |list: &str| lanes.iter().flat_map(|lane| listed(&lane[list])).collect::<Vec<_>>();
-  let (holders, waiting) = (entries("holders"), entries("waiting"));
-  let here: BTreeSet<i64> =
-    holders.iter().chain(&waiting).filter_map(|entry| entry["pid"].as_i64()).collect();
-  let moved = entries("placed").into_iter().filter(|entry| {
-    entry["heldAt"].is_null() && entry["pid"].as_i64().is_none_or(|pid| !here.contains(&pid))
-  });
+  let (mut running, mut waiting) = (entries("holders"), entries("waiting"));
+  let here: BTreeSet<i64> = running.iter().chain(&waiting).filter_map(|entry| entry["pid"].as_i64()).collect();
+  let (there_waiting, there_running): (Vec<Value>, Vec<Value>) = entries("placed")
+    .into_iter()
+    .filter(|entry| entry["pid"].as_i64().is_none_or(|pid| !here.contains(&pid)))
+    .partition(|entry| entry["heldAt"].is_null());
 
-  waiting.into_iter().chain(moved).filter(|entry| stands_in(entry, checkouts)).count()
+  waiting.extend(there_waiting);
+  running.extend(there_running);
+
+  (waiting, running)
+}
+
+/// How many steps of `checkouts` wait in the lanes of `status`.
+pub fn steps_waiting(status: &Value, checkouts: &[PathBuf]) -> usize {
+  in_lanes(status).0.iter().filter(|entry| stands_in(entry, checkouts)).count()
 }
 
 /// Whether what `checkouts` have in the testbed's lines only waits: an entry of theirs, or of a folder under one,

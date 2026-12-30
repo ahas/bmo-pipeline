@@ -338,7 +338,9 @@ impl Route for CreateAssignment {
         item_id,
         holder: &holder,
         role: &role,
-        seats_a_job: true,
+        takes: crate::control::support_growth::Takes::NewJob {
+          start_now: crate::start_room::start_now(&asked["item"]["labels"]),
+        },
       };
 
       if let crate::control::support_growth::Growth::Grown(grown) =

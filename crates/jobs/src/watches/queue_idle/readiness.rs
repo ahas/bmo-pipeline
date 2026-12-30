@@ -280,14 +280,11 @@ pub fn why_waiting(standing: &Standing, item: &Open, idle: &[&RoleAgent]) -> Why
     return Why::system(crate::queue::take::CODE_NO_SEAT, why.no_account.clone());
   }
 
-  // The machine has no room for a launch, so nothing is asked for and nothing carried out until it has. A screen
-  // has fixed words of its own for this code; the figure each reason names stands in the sentence (docs/
-  // agent-control.md, 「A launch waits for room」).
-  if !standing.machine_held.is_empty() {
-    return Why::system(
-      crate::queue::take::CODE_ROOM,
-      format!("the machine has no room for a launch: {}", standing.machine_held.join("; ")),
-    );
+  // The machine or the test line holds the launch, so nothing is asked for and nothing carried out until it lets
+  // go. A screen has fixed words of its own for each code; the figure each reason names stands in the sentence
+  // (docs/agent-control.md, 「A launch waits for room」).
+  if let Some(held) = standing.room.held(item.start_now) {
+    return Why::system(held.code, held.said());
   }
 
   if !standing.free_for(item.assignee.as_deref()) {

@@ -125,6 +125,13 @@ pub async fn resting_jobs(db: &DatabaseConnection) -> Result<Vec<QueryResult>, F
   .await
 }
 
+/// When the latest job went out.
+pub async fn last_started(db: &DatabaseConnection) -> Result<Option<i64>, Fault> {
+  let row = one(db, r#"SELECT max("started_at") AS "at" FROM "jobs""#, vec![]).await?;
+
+  Ok(row.and_then(|row| row.try_get::<Option<i64>>("", "at").ok().flatten()))
+}
+
 /// Whether a job went out for an agent since `since`.
 pub async fn went_out_for(db: &DatabaseConnection, agent: &str, since: i64) -> Result<bool, Fault> {
   let row = one(

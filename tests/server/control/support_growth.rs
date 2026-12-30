@@ -4,6 +4,10 @@
 //! the data root's workbench, or an empty folder for host work; and what an ended job left is parked on its branch
 //! and its copy taken away (「A support checkout after its job」).
 
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+
 use agency_jobs::control::preamble::Bench;
 use agency_server::places::checkouts::{clear_after_job, ensure_support_checkout};
 use agency_server::places::job_trees::take_away;
@@ -13,9 +17,9 @@ use policy::fill_marks;
 use policy::job_prompt::JOB_PROMPT;
 use serde_json::{Value, json};
 
-use crate::support::access::seeded_front;
+use crate::support::access::{front, seeded_front};
 use crate::support::git::{at, git, init_repository};
-use crate::support::grounds::ground_on;
+use crate::support::grounds::{ground_on, seeded_with, standalone};
 use crate::support::rows::{repository, seats};
 use crate::support::scratch::Scratch;
 
@@ -23,6 +27,27 @@ const TOKEN: &str = "secret";
 
 async fn assign(port: u16, item_id: i64) -> (u16, Value) {
   assign_to(port, item_id, Some("helper")).await
+}
+
+// An assignment of an item of `helper` carrying `labels` beside its own.
+async fn assign_labelled(port: u16, item_id: i64, mut labels: Value) -> (u16, Value) {
+  labels["model"] = json!("claude-opus-5");
+  labels["role"] = json!("worker");
+
+  let answer = reqwest::Client::new()
+    .post(format!("http://127.0.0.1:{port}/assignments"))
+    .bearer_auth(TOKEN)
+    .json(&json!({
+      "itemId": item_id,
+      "holderName": "harness",
+      "assigneeName": "helper",
+      "item": { "title": "A harmless item", "brief": "Answer that nothing is to be done.", "notes": [], "labels": labels },
+    }))
+    .send()
+    .await
+    .unwrap();
+
+  (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
 }
 
 // An assignment of an item to the repository named, or to the one host work goes to where none is named.
@@ -663,4 +688,87 @@ async fn an_item_naming_no_repository_starts_in_an_empty_workbench_with_none_mar
     (422, Some("no-host-repository"), true),
     "{refused}"
   );
+}
+
+// A `bmo-testbed` on the ground's `PATH` whose `status` answers the lanes the test wrote, so a launch reads a line of
+// the test's own.
+struct TestLine(tempfile::TempDir);
+
+impl TestLine {
+  fn new() -> Self {
+    let bin = tempfile::tempdir().unwrap();
+    let program = bin.path().join("bmo-testbed");
+    let status = bin.path().join("status.json");
+
+    std::fs::write(&program, format!("#!/bin/sh\nexec /bin/cat '{}'\n", status.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    TestLine(bin)
+  }
+
+  fn stands(&self, waiting: usize, running: usize) {
+    let runs = |count: usize| vec![json!({}); count];
+    let status = json!({
+      "queues": { "items": [{ "holders": runs(running), "waiting": runs(waiting), "placed": [] }] },
+    });
+
+    std::fs::write(self.0.path().join("status.json"), status.to_string()).unwrap();
+  }
+
+  fn unreadable(&self) {
+    std::fs::remove_file(self.0.path().join("status.json")).unwrap();
+  }
+
+  async fn front(&self, scratch: &Scratch, home: &std::path::Path) -> u16 {
+    let path = self.0.path().to_string_lossy().into_owned();
+    let vars = BTreeMap::from([("PATH".to_owned(), path)]);
+
+    standalone(&home.join("data"));
+
+    let ground = seeded_with(scratch.db(), home, &vars).await;
+
+    front(Arc::new(ground)).await
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_test_line_holds_a_new_job_but_one_labelled_to_start_now() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let line = TestLine::new();
+
+  std::fs::create_dir_all(home.path().join("data")).unwrap();
+  helper(&scratch, home.path()).await;
+
+  let port = line.front(&scratch, home.path()).await;
+  let code = |answer: &(u16, Value)| (answer.0, answer.1["code"].as_str().unwrap_or_default().to_owned());
+  let held = (422, "test-line-held".to_owned());
+  let started = (201, String::new());
+
+  line.stands(2, 2);
+  assert_eq!(code(&assign(port, 61).await), held, "as many wait as go");
+  assert_eq!(code(&assign_labelled(port, 62, json!({ "start-now": "true" })).await), started);
+
+  line.stands(1, 2);
+  assert_eq!(code(&assign(port, 63).await), started, "the line shortened");
+
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "run_id", "run_name", "room_id", "state", "started_at", "prompt")
+         VALUES (901, 63, 9, 'harness', 10, 'helper-w2', 100, 'job-901', 5, 'running', $1, 'work')"#,
+      vec![agency_server::now_ms().into()],
+    )
+    .await;
+
+  let (status, answer) = assign(port, 64).await;
+
+  assert_eq!(status, 422, "a run waits and a job has just started: {answer}");
+  assert!(answer["error"].as_str().unwrap_or_default().contains("between starts"), "{answer}");
+
+  line.stands(0, 2);
+  assert_eq!(code(&assign(port, 65).await), started, "no run waits, so no gap is kept");
+
+  line.unreadable();
+  assert_eq!(code(&assign(port, 66).await), started, "a line not read holds nothing");
 }

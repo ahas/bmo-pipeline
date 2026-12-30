@@ -10,6 +10,8 @@ use serde_json::Value;
 use store::{all, one, run};
 
 use crate::control::work::{held, write_hold};
+use crate::queue::take::CODE_ROOM;
+use crate::start_room::{self, Held};
 use agency_server::control::Refused;
 use agency_server::now_ms;
 use agency_server::places::Ground;
@@ -26,9 +28,16 @@ pub(crate) struct Holding<'a> {
   pub item_id: i64,
   pub holder: &'a str,
   pub role: &'a str,
-  /// Whether the checkout seats a job of its own; a loan to a job already running adds none, so the machine's
-  /// count of jobs does not hold it back.
-  pub seats_a_job: bool,
+  pub takes: Takes,
+}
+
+/// What a support checkout is held for.
+pub(crate) enum Takes {
+  /// A job of its own, `start_now` where its item is labelled to start now.
+  NewJob { start_now: bool },
+  /// A loan to a job already running, which adds no job: the machine's count of jobs and the test line do not
+  /// hold it back.
+  Loan,
 }
 
 /// A checkout held: the checkout, and its assignment as the routes answer it.
@@ -100,7 +109,8 @@ fn slot_of(checkout: &str, repository: &str) -> Option<i64> {
 /// A support checkout of a repository on this machine that nothing holds, recorded where it was not and held for
 /// the item; none where the repository's base stands on a node. The holder's own last free slot of the repository
 /// comes first, else the lowest-numbered free one. Refused 422 `machine-room-held` where the machine has no room,
-/// naming each reason, said on the error stream too.
+/// and for a new job `test-line-held` where the test line holds it, naming each reason, said on the error stream
+/// too.
 pub(crate) async fn grow(
   ground: &Ground,
   repository: &Repository,
@@ -111,25 +121,36 @@ pub(crate) async fn grow(
   }
 
   let db = &ground.db;
-  let room = if holding.seats_a_job {
-    agency_server::watches::machine::launch_room(db, ground.peers.machines.as_ref()).await?
-  } else {
-    agency_server::watches::machine::loan_room(db, ground.peers.machines.as_ref()).await?
+  let nodes = ground.peers.machines.as_ref();
+  let held_by = match holding.takes {
+    Takes::NewJob { start_now } => {
+      let line = crate::test_line::read(ground.vars(), &ground.roots.home).await;
+
+      start_room::read(db, nodes, line, now_ms()).await?.held(start_now)
+    }
+    Takes::Loan => {
+      let room = agency_server::watches::machine::loan_room(db, nodes).await?;
+
+      room.held.then(|| Held {
+        code: CODE_ROOM,
+        reasons: room.reasons.join("; "),
+      })
+    }
   };
 
-  if room.held {
-    let error = format!(
-      "No checkout of {} is held while the machine is short: {}",
-      repository.name,
-      room.reasons.join("; ")
-    );
+  if let Some(held) = held_by {
+    let what = match held.code {
+      CODE_ROOM => "the machine is short",
+      _ => "the test line is long",
+    };
+    let error = format!("No checkout of {} is held while {what}: {}", repository.name, held.reasons);
 
     eprintln!(
-      "{}: no support checkout held for item #{}: machine-room-held: {error}",
-      repository.name, holding.item_id
+      "{}: no support checkout held for item #{}: {}: {error}",
+      repository.name, holding.item_id, held.code
     );
 
-    return Err(Refused::new(StatusCode::UNPROCESSABLE_ENTITY, error).with_code("machine-room-held"));
+    return Err(Refused::new(StatusCode::UNPROCESSABLE_ENTITY, error).with_code(held.code));
   }
 
   // The repository's row held for the transaction, so two launches at once never take one slot twice.

@@ -93,7 +93,8 @@ pub async fn pass(
     Ok(open) => open,
     Err(why) => return not_looked(db, vars, front, &why, now).await,
   };
-  let mut standing = match held(db, nodes, open).await {
+  let line = crate::test_line::read(vars, &front.ground().roots.home).await;
+  let mut standing = match held(db, nodes, open, line).await {
     Ok(standing) => standing,
     Err(why) => return not_looked(db, vars, front, &why.detail, now).await,
   };
@@ -236,7 +237,8 @@ pub async fn agents_changed(
   }
 
   let standing = match open_items(&service, db, home).await {
-    Ok(open) => held(db, nodes, open).await.map_err(|why| why.detail),
+    // Only the items no launch takes are told here, which the test line has no say in.
+    Ok(open) => held(db, nodes, open, None).await.map_err(|why| why.detail),
     Err(why) => Err(why),
   };
 

@@ -3,6 +3,8 @@ use super::readiness::{Resting, notices_off, serves};
 use super::{WAITING_WHY_LABEL, parent_of, room_of};
 use crate::agency;
 use crate::item_states::deploy_failed;
+use crate::start_room::{self, StartRoom};
+use crate::test_line::Counts;
 use agency_server::Refusal;
 use agency_server::deployed::local_checkouts;
 use agency_server::places::Ground;
@@ -54,6 +56,8 @@ pub struct Open {
   pub waiting_for: Vec<crate::queue::take::Wait>,
   /// The moment the item last changed, what a wait that names nothing is counted from.
   pub changed_at: i64,
+  /// Whether it is labelled to start past every limit but memory and disk.
+  pub start_now: bool,
 }
 
 impl Open {
@@ -133,10 +137,10 @@ pub struct Standing {
   /// the one sentence the platform owner is told. None where the look has run
   /// (docs/agent-control.md, 「A take that cannot work an item says so」).
   pub stalled: Option<String>,
-  /// Why a launch stands held for the machine's room, each reason with its figure; empty where the machine has
-  /// room. While it is not, no seat asks for an item and no kept answer is carried out; a stage of a running job
-  /// is still asked about (docs/agent-control.md, 「A launch waits for room」).
-  pub machine_held: Vec<String>,
+  /// What holds a new job's start. While it holds an item, no seat asks for that item and no kept answer of its
+  /// is carried out; a stage of a running job is still asked about (docs/agent-control.md, 「A launch waits for
+  /// room」).
+  pub room: StartRoom,
   /// The agents holding a job of their own that rests — its program resting on its own
   /// background work, or its send waiting on shell commands alone — by the agent's name. Such a seat is free for
   /// one more job and is no idle agent: the tellings that name what is idle say what its job waits on instead
@@ -338,6 +342,7 @@ pub async fn held(
   db: &DatabaseConnection,
   nodes: &dyn agency_server::peers::machines::Machines,
   open: Vec<Open>,
+  line: Option<Counts>,
 ) -> Result<Standing, Refusal> {
   // The queue offers each account's seats to its own items alone.
   let open = for_accounts(db, open).await?;
@@ -463,9 +468,9 @@ pub async fn held(
     .filter(|worker| worker.takes_jobs() && !busy.contains(&worker.name))
     .map(|worker| worker.name)
     .collect();
-  // The machine's room, read once for the whole standing: the one reading a launch is refused by, and a reason of
+  // What holds a start, read once for the whole standing: the one reading a launch is refused by, and a reason of
   // its own, never a want of checkouts (docs/agent-control.md, 「A launch waits for room」).
-  let room = agency_server::watches::machine::launch_room(db, nodes).await?;
+  let room = start_room::read(db, nodes, line, agency_server::now_ms()).await?;
   let growing = agency_server::repositories::every(db)
     .await?
     .into_iter()
@@ -491,7 +496,7 @@ pub async fn held(
     limited: BTreeSet::new(),
     peak: BTreeMap::new(),
     asks: BTreeMap::new(),
-    machine_held: room.reasons,
+    room,
     resting,
     held_off,
     accounts,
@@ -594,6 +599,7 @@ pub fn open_of(item: &Value, paused: bool) -> Option<Open> {
       .map(crate::queue::take::waits_of)
       .unwrap_or_default(),
     changed_at: item["changedAt"].as_i64().unwrap_or_default(),
+    start_now: start_room::start_now(&item["labels"]),
     queue,
   })
 }

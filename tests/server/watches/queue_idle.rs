@@ -13,6 +13,7 @@ use agency_jobs::watches::queue_idle::{
   DRAFT_TOLD_PREFIX, Draft, Open, Resting, Standing, approval_instruction, draft_of, drafts_due, held,
   idle_agents, reasons, unlaunchable,
 };
+use agency_jobs::start_room::StartRoom;
 use agency_server::agent_roles::job_role;
 use agency_server::queue::orderer::Orderer;
 use agency_server::role_agents::RoleAgent;
@@ -308,7 +309,7 @@ fn only_a_reason_someone_outside_must_be_told_to_the_orderer() {
   let no_room = {
     let mut held = one_coder();
 
-    held.machine_held.push("the machine's memory is full".to_owned());
+    held.room.machine.push("the machine's memory is full".to_owned());
     held
   };
 
@@ -403,7 +404,10 @@ fn an_item_waits_on_the_machine_s_room_with_each_figure() {
   let mut held = Standing {
     agents: vec![coder("coder-a", "opus")],
     roles: vec!["coder".to_owned()],
-    machine_held: vec!["available memory 3GB < 4GB".to_owned(), "jobs in progress 8 >= 8".to_owned()],
+    room: StartRoom {
+      machine: vec!["available memory 3GB < 4GB".to_owned(), "jobs in progress 8 >= 8".to_owned()],
+      ..StartRoom::default()
+    },
     held_off: vec![],
     ..standing(vec![for_coder(1)], &["w1"])
   };
@@ -415,7 +419,7 @@ fn an_item_waits_on_the_machine_s_room_with_each_figure() {
     short.text
   );
 
-  held.machine_held.clear();
+  held.room.machine.clear();
 
   assert_ne!(
     why_waiting(&held, &held.open[0], &[]).kind,
@@ -475,7 +479,7 @@ async fn a_checkout_a_hold_stands_on_is_not_free() {
     )
     .await;
 
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open(1, Some("w1"))])
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open(1, Some("w1"))], None)
     .await
     .unwrap();
 
@@ -502,7 +506,7 @@ async fn a_repository_on_this_machine_counts_as_free_and_the_machine_s_room_is_i
     )
     .await;
 
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![]).await.unwrap();
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![], None).await.unwrap();
 
   assert!(standing.free_for(Some("grown")) && !standing.free_for(Some("noded")));
 
@@ -516,14 +520,14 @@ async fn a_repository_on_this_machine_counts_as_free_and_the_machine_s_room_is_i
   .await
   .unwrap();
 
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![]).await.unwrap();
+  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![], None).await.unwrap();
 
   assert!(
     standing.free_for(Some("grown")),
     "a machine short of room is said as its own reason, never as a checkout wanting"
   );
   assert_eq!(
-    standing.machine_held,
+    standing.room.machine,
     ["available memory 3GB < 4GB".to_owned()],
     "the standing carries the machine's own reason with its figure, which is what an item's line says while the
      machine is short"

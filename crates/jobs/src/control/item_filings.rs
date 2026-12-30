@@ -11,6 +11,7 @@
 //! One request is filed once: an item's `asked-messages` and `asked-session` labels say what asked for it and who
 //! filed it, and a filing that an unfinished item of the same supervisor answers already is refused.
 
+use policy::machine_room::MACHINE_ROOM;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -577,6 +578,20 @@ impl Route for FileItem {
     // on the platform's (docs/api.md, 「assignments and jobs」).
     let supervisor = agency_server::supervisors::named(&call.ground().db, &ask.agent_name).await?;
     let account = supervisor.as_ref().and_then(|supervisor| supervisor.owner_account);
+
+    // The label passes the limits on new work, so no job labels what it files (docs/api.md, 「assignments and jobs」).
+    if supervisor.is_none() && crate::start_room::start_now(&labels) {
+      return Err(
+        Refused::new(
+          StatusCode::FORBIDDEN,
+          format!(
+            "the label {} is a supervisor's to set, and {} is none",
+            MACHINE_ROOM.start_now.label, ask.agent_name
+          ),
+        )
+        .with_code("start-now-supervisors"),
+      );
+    }
 
     for name in goes_to.into_iter().chain(lent.iter().map(String::as_str)) {
       agency_server::access::works_on(call.ground(), account, name).await?;

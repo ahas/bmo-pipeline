@@ -662,3 +662,74 @@ async fn a_look_s_stale_list_takes_no_kept_answer_back_but_a_paused_queue_does()
 
   assert_eq!(held.kept().await.state, "withdrawn");
 }
+
+// A kept answer waits while the test line holds new jobs. Labelling the item to start now passes the line, and the
+// change the label makes to the item does not take the answer back: it goes out with no question put again.
+#[tokio::test]
+async fn labelling_an_item_to_start_now_sends_its_kept_answer_out_past_a_long_line() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let home = tempfile::TempDir::new().unwrap();
+  let _relations = crate::support::relations::Stub::on(db, &home.path().join("data")).await;
+  let front = crate::support::grounds::front_seeded(db, home.path()).await;
+  let service = JobService::of(&vars).expect("the job service");
+
+  seat_row(&scratch, "coder-a", true).await;
+  repository(db, "w1", "/checkouts/w1", &[("owner_account", ACCOUNT.into())]).await;
+  supports(db, "w1", 1).await;
+  tell_launch_held(
+    db,
+    &LaunchHeld {
+      at: 1,
+      held: vec!["available memory 2GB < 4GB".to_owned()],
+    },
+  )
+  .await
+  .unwrap();
+  peers.set(
+    48,
+    json!({
+      "id": 48, "title": "Mend", "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1",
+      "labels": { "account": "7" },
+    }),
+  );
+
+  let ask = stand_an_ask(&scratch, 48, "coder-a", 908).await;
+
+  take::answered(db, &vars, &front, &service, ask.question, START, None)
+    .await
+    .expect("the answer was read");
+  tell_launch_held(
+    db,
+    &LaunchHeld {
+      at: 2,
+      held: vec![],
+    },
+  )
+  .await
+  .unwrap();
+
+  let held_by_line = |start_now: bool| {
+    let listed = Open {
+      changed_at: peers.changed_at(48),
+      start_now,
+      ..item(48, GLOBAL_PLACE)
+    };
+    let mut read = standing(vec![listed], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+    read.room.line = vec!["test line: 9 waiting".to_owned()];
+    read
+  };
+
+  take::pass(db, &vars, &front, &held_by_line(false), now_ms()).await.expect("the take ran");
+
+  assert_eq!(peers.bodies("POST /leases").len(), 1, "the line holds the kept answer");
+
+  peers.change(48, |item| item["labels"]["start-now"] = json!("true"));
+  take::pass(db, &vars, &front, &held_by_line(true), now_ms()).await.expect("the take ran");
+
+  assert_eq!(peers.bodies("POST /leases").len(), 2, "the launch is taken up past the line");
+  assert_eq!(peers.bodies("POST /questions").len(), 0, "the supervisor is not asked a second time");
+}

@@ -1305,3 +1305,38 @@ async fn work_of_no_room_and_no_repository_from_a_project_s_room_is_told_to_name
     assert_eq!(status, 201, "{more}: {answer}");
   }
 }
+
+// The label passes the limits on new work, so a job filing an item cannot set it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_supervisor_files_an_item_labelled_to_start_now() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (jobs, raised) = job_service().await;
+  let vars = BTreeMap::from([
+    ("BMO_JOB_URL".to_owned(), jobs),
+    ("BMO_JOB_TOKEN".to_owned(), "job-token".to_owned()),
+  ]);
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let _relations = Stub::on(scratch.db(), &home.path().join("data")).await;
+
+  rows(&scratch, home.path()).await;
+
+  let port = front(ground.clone()).await;
+
+  for (from, expected) in [("no-supervisor", 403), ("sup-seven", 201)] {
+    let (status, answer) = send(
+      port,
+      reqwest::Method::POST,
+      "/item-filings",
+      None,
+      None,
+      json!({ "agentName": from, "title": "t", "goal": "g", "queueName": "todo",
+              "labels": { "start-now": "true" } }),
+    )
+    .await;
+
+    assert_eq!(status, expected, "{from}: {answer}");
+  }
+
+  assert_eq!(raised.lock().unwrap().len(), 1, "the refused filing raised nothing");
+}

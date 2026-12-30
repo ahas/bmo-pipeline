@@ -5,9 +5,10 @@ use super::ends::{Named, wait_come};
 use super::held_text::{Wait, kept, waiting_whole, waits_of};
 use super::launch::{changed_by_try, checkout_repositories, launched, repository_of, running};
 use super::matching::stage_wait_set;
-use super::{ANSWERING, ASK_REFUSED_OWED, CODE_ROOM, PENDING, START, WAIT, WAITING_FOR_LABEL, outcome};
+use super::{ANSWERING, ASK_REFUSED_OWED, PENDING, START, WAIT, WAITING_FOR_LABEL, outcome};
 use crate::agency;
 use crate::queue::stage_waits::{self, StageWait};
+use crate::start_room;
 use crate::watches::queue_idle::{
   Open, Standing, WAITING_WHY_LABEL, for_accounts, notices_off, open_of, serves,
 };
@@ -25,7 +26,7 @@ use std::sync::Arc;
 
 /// What a try of a kept answer tells the look about the answers after it.
 pub(super) enum Carried {
-  /// The machine had no room for this one, so none after it is tried.
+  /// The machine's room or the test line held this one, so none after it that they hold too is tried.
   NoRoom,
   Done,
 }
@@ -67,15 +68,17 @@ pub(super) async fn carried_out(
     return Ok(Carried::Done);
   }
 
+  let start_now = start_room::start_now(&item["labels"]);
+
   // Changed since this look read the queue: the answer was given for the item as it stood before.
-  if item["changedAt"].as_i64().unwrap_or_default() != ask.item_changed.unwrap_or_default() {
+  if ask.lapsed_by(item["changedAt"].as_i64().unwrap_or_default(), start_now) {
     return Ok(Carried::Done);
   }
 
   // The block still stands: the answer is kept as it is, and which block it is says itself on the item's line.
   let assignee = item["assigneeName"].as_str().filter(|name| !name.is_empty());
 
-  if !standing.machine_held.is_empty() || !standing.free_for(assignee) {
+  if standing.room.held(start_now).is_some() || !standing.free_for(assignee) {
     return Ok(Carried::Done);
   }
 
@@ -93,7 +96,7 @@ pub(super) async fn carried_out(
       held_on(db, ask.id, &stop.said, changed).await.map_err(|why| why.detail)?;
       println!("queue: item #{} is kept a while longer: {}", ask.item, stop.said);
 
-      if stop.code.as_deref() == Some(CODE_ROOM) {
+      if stop.holds_launches() {
         return Ok(Carried::NoRoom);
       }
     }
@@ -481,7 +484,10 @@ pub(super) async fn still_kept_for(
       item["state"] == "open"
         && !notices_off(&item)
         && item["queueName"] == ask.place.as_str()
-        && item["changedAt"].as_i64().unwrap_or_default() == ask.item_changed.unwrap_or_default()
+        && !ask.lapsed_by(
+          item["changedAt"].as_i64().unwrap_or_default(),
+          start_room::start_now(&item["labels"]),
+        )
         && still_serves(db, seat, &item).await?,
     )
   };

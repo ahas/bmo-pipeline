@@ -219,7 +219,7 @@ impl Borrower {
         item_id: self.item,
         holder: &holder,
         role: agency_server::agent_roles::job_role(),
-        seats_a_job: false,
+        takes: crate::control::support_growth::Takes::Loan,
       };
 
       match crate::control::support_growth::grow(ground, &of, holding).await {

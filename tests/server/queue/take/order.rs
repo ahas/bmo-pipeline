@@ -124,13 +124,25 @@ fn a_resting_seat_a_seat_of_no_place_and_a_seat_whose_engine_is_full_ask_nothing
   assert!(!take::may_ask(&carrying, &here), "a seat carrying a run is not free to ask");
 
   // The same room a launch is refused by stops the asking, so a supervisor is not asked to spend an answer the
-  // machine cannot take (docs/agent-control.md, 「A launch waits for room」).
-  let mut roomless = standing(vec![], vec![]);
-  roomless.machine_held = vec!["jobs in progress 8 >= 8".to_owned()];
-  assert!(
-    !take::may_ask(&roomless, &here),
-    "a seat asks for nothing while the machine holds launches, with its figure said on the item"
-  );
+  // machine cannot take, and so does a long test line; an item labelled to start now passes both but memory and
+  // disk (docs/agent-control.md, 「A launch waits for room」).
+  let normal = item(1, GLOBAL_PLACE);
+  let urgent = Open {
+    start_now: true,
+    ..item(2, GLOBAL_PLACE)
+  };
+  let top = |read: &Standing| take::top_item(read, &here, &read.open, &BTreeMap::new()).map(|item| item.id);
+  let mut held = standing(vec![normal, urgent], vec![here.clone()]);
+
+  held.room.machine = vec!["jobs in progress 8 >= 8".to_owned()];
+  assert_eq!(top(&held), Some(2), "the machine holds the item that waits its turn");
+
+  held.room.machine = vec![];
+  held.room.line = vec!["test line: 9 waiting".to_owned()];
+  assert_eq!(top(&held), Some(2), "and so does the test line");
+
+  held.room.urgent = vec!["available memory 1GB < 4GB".to_owned()];
+  assert_eq!(top(&held), None, "neither starts while memory is short");
 }
 
 // What an item held by a kept answer says: the machine's own figure while its room is short, the checkout that
@@ -141,12 +153,12 @@ fn a_kept_answer_says_which_block_holds_it() {
   let mut item = item(31, GLOBAL_PLACE);
   let mut read = standing(vec![item.clone()], vec![]);
 
-  read.machine_held = vec!["available memory 1.5GB < 4GB".to_owned()];
+  read.room.machine = vec!["available memory 1.5GB < 4GB".to_owned()];
   let (code, said) = take::held_by(&read, &item, Some(&held_start)).expect("the kept answer holds it");
   assert_eq!(code, take::CODE_ROOM);
   assert!(said.contains("available memory 1.5GB < 4GB") && !said.contains("asked"), "{said}");
 
-  read.machine_held = vec![];
+  read.room.machine = vec![];
   read.free = vec![];
   let (code, said) = take::held_by(&read, &item, Some(&held_start)).expect("still held");
   assert_eq!(code, take::CODE_CHECKOUT, "{said}");

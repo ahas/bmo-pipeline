@@ -100,6 +100,9 @@ pub const CODE_LAUNCH: &str = "launch-refused";
 /// The machine has no room for a launch: no seat asks about an item, and a kept answer waits (docs/agent-control.md, 「A launch
 /// waits for room」). A screen has fixed words of its own for this code.
 pub const CODE_ROOM: &str = "machine-room-held";
+/// The testbed's line, or the gap between starts beside it, holds new jobs: no seat asks about an item, and a kept
+/// answer waits (docs/agent-control.md, 「A launch waits for the test line」). A screen has fixed words for this code.
+pub const CODE_LINE: &str = "test-line-held";
 /// The answer `start` stands kept for a checkout of the item's repository to free.
 pub const CODE_CHECKOUT: &str = "checkout-held";
 /// The answer `start` stands kept and is carried out on the take's own next look.
@@ -297,8 +300,8 @@ async fn item_ask_tended(
   // A kept answer holds only while the item stands as it did when the answer was given and the seat still
   // waits to carry it: an item changed or put on hold, or a seat resting, switched off, or given another job, is
   // asked about again.
-  let changed = ask.state == PENDING
-    && item.is_some_and(|item| item.changed_at != ask.item_changed.unwrap_or_default());
+  let changed =
+    ask.state == PENDING && item.is_some_and(|item| ask.lapsed_by(item.changed_at, item.start_now));
   let unable = ask.state == PENDING
     && (seat.is_some_and(|seat| seat.rest || !seat.enabled)
       || standing.carrying.contains(&ask.agent)
@@ -606,10 +609,19 @@ pub async fn pass(
 
   // A seat whose stage ask stood open as the look began launches nothing on its kept answer: a `start` for the
   // stage may have been read above.
+  let mut short = false;
+
   for ask in kept.iter().filter(|ask| !opened.contains(ask.agent.as_str())) {
+    let start_now = items.get(&ask.item).is_some_and(|item| item.start_now);
+
+    // Room freed before the next try would go to a less urgent item; one labelled to start now passes more.
+    if short && !start_now {
+      continue;
+    }
+
     match carried_out(db, vars, front, &service, ask, standing, now).await {
-      // Room freed before the next try would go to a less urgent item.
-      Ok(Carried::NoRoom) => break,
+      Ok(Carried::NoRoom) if start_now => break,
+      Ok(Carried::NoRoom) => short = true,
       Ok(Carried::Done) => {}
       Err(why) => {
         eprintln!("queue: the answer kept for item #{} did not go out: {why}", ask.item);
@@ -695,7 +707,8 @@ async fn looked(front: &Arc<Front>) -> Result<(), String> {
   let Some(service) = JobService::of(vars) else { return Ok(()) };
 
   let open = crate::watches::queue_idle::open_items(&service, &ground.db, &ground.roots.home).await?;
-  let mut standing = crate::watches::queue_idle::held(&ground.db, ground.peers.machines.as_ref(), open)
+  let line = crate::test_line::read(vars, &ground.roots.home).await;
+  let mut standing = crate::watches::queue_idle::held(&ground.db, ground.peers.machines.as_ref(), open, line)
     .await
     .map_err(|why| why.detail)?;
   let reading = agency_server::watches::availability::read(

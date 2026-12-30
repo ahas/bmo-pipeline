@@ -1,5 +1,5 @@
 use super::matching::job_item;
-use super::{CODE_CHECKOUT, CODE_ROOM, LEASE_TTL_MS};
+use super::{CODE_CHECKOUT, CODE_LINE, CODE_ROOM, LEASE_TTL_MS};
 use crate::job_end::WAIT_REASON_LABEL;
 use agency_server::control::Front;
 use agency_server::queue::orderer::JobService;
@@ -154,10 +154,15 @@ impl Stop {
     }
   }
 
-  /// Whether the answer is kept for this: the machine's room, or every checkout of the item's repository standing
-  /// at work. Both pass by themselves, and neither is the supervisor's to answer twice.
+  /// Whether the answer is kept for this: the machine's room, the test line, or every checkout of the item's
+  /// repository standing at work. Each passes by itself, and none is the supervisor's to answer twice.
   pub fn will_pass(&self) -> bool {
-    matches!(self.code.as_deref(), Some(CODE_ROOM) | Some(CODE_CHECKOUT))
+    self.holds_launches() || self.code.as_deref() == Some(CODE_CHECKOUT)
+  }
+
+  /// Whether what stopped it holds the launches after it too.
+  pub fn holds_launches(&self) -> bool {
+    matches!(self.code.as_deref(), Some(CODE_ROOM) | Some(CODE_LINE))
   }
 }
 

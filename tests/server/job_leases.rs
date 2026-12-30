@@ -218,6 +218,7 @@ async fn a_running_job_s_item_waits_on_no_free_worker() {
     scratch.db(),
     &agency_server::peers::machines::NoMachines,
     vec![open(21), open(23), open(30)],
+    None,
   )
   .await
   .unwrap();

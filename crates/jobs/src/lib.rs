@@ -34,6 +34,8 @@ pub mod seats;
 pub mod sessions;
 pub mod stage_time;
 pub mod stage_times;
+pub mod start_room;
+pub mod test_line;
 pub mod words;
 pub mod work_check_store;
 pub mod work_checks;
