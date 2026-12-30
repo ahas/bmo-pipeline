@@ -13,7 +13,6 @@ use agency_server::door::aside;
 use agency_server::door::resident::AsideOutcome;
 use agency_server::events::Named;
 use agency_server::places::Ground;
-use agency_server::run_groups::{KeptShell, keep};
 use agency_server::run_waits::{self, HOLDING_COMMAND, HOLDING_WORK, RestRun};
 use agent_host::identity::ProcessIdentity;
 use agent_session::{Aside, SessionId, Sessions};
@@ -25,6 +24,7 @@ use axum::{Json, Router};
 use bmo_agency_client::{
   AgencyClient, EventsMissed, SendWords, Session, SessionScope, WordsSaid, WordsTaken,
 };
+use run_groups::{KeptShell, keep};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 

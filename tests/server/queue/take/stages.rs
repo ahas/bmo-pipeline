@@ -872,7 +872,7 @@ async fn a_stage_answered_with_its_own_seat_holds_that_seat_off() {
     .await;
 
   let held_off = async || {
-    agency_jobs::watches::queue_idle::held(db, &agency_server::peers::machines::NoMachines, vec![], None)
+    agency_jobs::watches::queue_idle::held(db, &peers::machines::NoMachines, vec![], None)
       .await
       .unwrap()
       .held_off
@@ -898,7 +898,7 @@ async fn a_stage_answered_with_its_own_seat_holds_that_seat_off() {
 // A job waiting for a road or a supply gave its seat back and promises it to no stage: the seat asks as usual.
 #[tokio::test]
 async fn a_seat_of_a_job_waiting_for_a_road_or_a_supply_is_promised_to_no_stage() {
-  for kind in [agency_server::job_hold::ROAD, agency_server::job_hold::SUPPLY] {
+  for kind in [server_base::job_hold::ROAD, server_base::job_hold::SUPPLY] {
     seat_promised_to_a_waiting_job(kind).await;
   }
 }
@@ -978,7 +978,7 @@ async fn a_parked_job_promises_no_seat_beside_a_moved_stage_and_a_job_waiting_fo
   scratch
     .run(
       r#"UPDATE "jobs" SET "held_kind" = $1, "held_for" = 'waiting' WHERE "id" = 83"#,
-      vec![agency_server::job_hold::ROAD.into()],
+      vec![server_base::job_hold::ROAD.into()],
     )
     .await;
   stage_job(&scratch, 75, 41, json!({})).await;
@@ -1025,7 +1025,7 @@ async fn forgetting_a_job_s_busy_waits_leaves_its_waits_for_a_seat() {
   let mut old = serde_json::to_value(a_stage_wait(71, 41, "review")).unwrap();
 
   old.as_object_mut().unwrap().remove("busy");
-  agency_server::queue::settings::set(db, &format!("{}71:review", stage_waits::PREFIX), &old.to_string())
+  server_base::settings::set(db, &format!("{}71:review", stage_waits::PREFIX), &old.to_string())
     .await
     .unwrap();
 
@@ -1424,7 +1424,7 @@ async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
   let begun =
     json!({ "files": [{ "repository": "web", "path": "src/a.rs" }], "saidAt": now_ms(), "begunAt": 1 });
 
-  agency_server::queue::settings::set(db, "item_changes:43", &begun.to_string())
+  server_base::settings::set(db, "item_changes:43", &begun.to_string())
     .await
     .unwrap();
   assert!(

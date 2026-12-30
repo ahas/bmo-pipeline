@@ -58,7 +58,7 @@ impl Carrier for Walks<'_> {
       prompt: prompt.to_owned(),
       log: RunLog::new(Target {
         agent: "helper".to_owned(),
-        kind: agency_server::run_log::AgentKind::Unnamed,
+        kind: run_log::AgentKind::Unnamed,
         run: "job-7".to_owned(),
         chat_id: None,
         job_id: Some(7),
@@ -224,7 +224,7 @@ async fn a_road_that_stopped_answering_leaves_the_job_s_run_log_as_the_handoff_t
   let ground = standing_naming(&scratch, home.path(), &vars).await;
   let mut log = RunLog::new(Target {
     agent: "helper".to_owned(),
-    kind: agency_server::run_log::AgentKind::Unnamed,
+    kind: run_log::AgentKind::Unnamed,
     run: "job-7".to_owned(),
     chat_id: None,
     job_id: Some(7),
@@ -234,7 +234,7 @@ async fn a_road_that_stopped_answering_leaves_the_job_s_run_log_as_the_handoff_t
   log
     .write(
       scratch.db(),
-      agency_server::run_log::lines::Line {
+      run_log::lines::Line {
         kind: "text",
         text: "Edited src/area.rs; its tests still fail.".to_owned(),
         ..Default::default()

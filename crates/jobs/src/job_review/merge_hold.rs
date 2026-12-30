@@ -11,9 +11,9 @@ use agency_server::control::Refused;
 use agency_server::places::Ground;
 use agency_server::queue::merge_order::LABEL;
 use agency_server::queue::orderer::JobService;
-use agency_server::queue::settings;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
+use server_base::settings;
 
 // The item and its judged label; none where it carries none.
 async fn read(

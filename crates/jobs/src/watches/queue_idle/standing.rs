@@ -5,16 +5,16 @@ use crate::agency;
 use crate::item_states::deploy_failed;
 use crate::start_room::{self, StartRoom};
 use crate::test_line::Counts;
-use agency_server::Refusal;
-use agency_server::deployed::local_checkouts;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::ORDERED_BY;
 use agency_server::queue::orderer::{JobService, ordered_by_of};
-use agency_server::repositories::{ACCOUNT_LABEL, named_by};
 use agency_server::role_agents::RoleAgent;
 use agency_server::watches::availability::{self, Reading};
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
+use server_base::Refusal;
+use server_base::deployed::local_checkouts;
+use server_base::repositories::{ACCOUNT_LABEL, named_by};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use store::all;
@@ -232,7 +232,7 @@ impl Standing {
   pub fn knows(&self, assignee: &str) -> bool {
     let held = |name: &str| self.known.iter().any(|known| known == name);
 
-    held(assignee) || agency_server::repositories::now_named(assignee).is_some_and(|now| held(&now))
+    held(assignee) || server_base::repositories::now_named(assignee).is_some_and(|now| held(&now))
   }
 
   /// The agents switched on, of the item's role, whose road runs `model`, in the item's queue: the
@@ -342,7 +342,7 @@ pub async fn for_accounts(db: &DatabaseConnection, open: Vec<Open>) -> Result<Ve
 /// judged by and the alarm's own rows, the open items split by whether their queue gives a lease.
 pub async fn held(
   db: &DatabaseConnection,
-  nodes: &dyn agency_server::peers::machines::Machines,
+  nodes: &dyn peers::machines::Machines,
   open: Vec<Open>,
   line: Option<Counts>,
 ) -> Result<Standing, Refusal> {
@@ -457,7 +457,7 @@ pub async fn held(
 
   let workers = agency_server::queue::workers::workers(db).await?;
   let known = workers.iter().map(|worker| worker.name.clone()).collect();
-  let host = agency_server::repositories::host(db).await?.map(|repository| repository.name);
+  let host = server_base::repositories::host(db).await?.map(|repository| repository.name);
   let repositories = workers
     .iter()
     .filter(|worker| worker.is_support())
@@ -472,11 +472,11 @@ pub async fn held(
     .collect();
   // What holds a start, read once for the whole standing: the one reading a launch is refused by, and a reason of
   // its own, never a want of checkouts (docs/agent-control.md, 「A launch waits for room」).
-  let room = start_room::read(db, nodes, line, agency_server::now_ms()).await?;
-  let growing = agency_server::repositories::every(db)
+  let room = start_room::read(db, nodes, line, server_base::now_ms()).await?;
+  let growing = server_base::repositories::every(db)
     .await?
     .into_iter()
-    .filter(agency_server::repositories::Repository::grows)
+    .filter(server_base::repositories::Repository::grows)
     .map(|repository| repository.name)
     .collect();
   let same_files = crate::same_files::launches(db)
@@ -588,7 +588,7 @@ pub fn open_of(item: &Value, paused: bool) -> Option<Open> {
   };
   let first = first_node.map(|node| node.key.as_str()).unwrap_or_default();
   let first_role = first_node.map(|node| node.agent.as_str()).unwrap_or_default();
-  let seat = agency_server::repositories::stage_seat(&item["labels"], first, first_role, true);
+  let seat = server_base::repositories::stage_seat(&item["labels"], first, first_role, true);
 
   Some(Open {
     id: item["id"].as_i64()?,

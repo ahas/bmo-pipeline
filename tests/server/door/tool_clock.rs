@@ -23,8 +23,8 @@ use agency_server::door::resident::{Ending, ResidentRun, Seat, Timings, Watch};
 use agency_server::door::stall::{Progress, StallChange, StallClock};
 use agency_server::door::stand::Interrupt;
 use agency_server::door::tool_clock::{
-  BackgroundCall, BackgroundClock, CallVerdict, ClockNote, Counts, NoQuestion, Owns, QuestionWait,
-  RestCall, RestClock, SilentCall, SilentClock, ToolClock, WaitedWork, Watch as ToolWatch, end_processes,
+  BackgroundCall, BackgroundClock, CallVerdict, Counts, NoQuestion, Owns, QuestionWait, RestCall,
+  RestClock, SilentCall, SilentClock, ToolClock, WaitedWork, Watch as ToolWatch, end_processes,
   task_processes,
 };
 use agency_server::job_run::claude::send::work_clocks;
@@ -32,6 +32,7 @@ use agency_server::places::Ground;
 use agent_session::JobMark;
 use harness_providers::Machine;
 use harness_providers::claude_code::ClaudeCode;
+use run_log::notes::ClockNote;
 use serde_json::{Value, json};
 
 use crate::support::common;

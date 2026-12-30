@@ -5,11 +5,11 @@ use super::reap::{ending, noted};
 use super::row::{job, noted_line, publish};
 use super::send_end::Ended;
 use crate::seats;
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::run_ledger::Spent;
 use agent_session::Sessions;
 use policy::job_handoff::JOB_HANDOFF;
+use server_base::now_ms;
 use std::sync::Arc;
 use store::{one, run};
 
@@ -36,11 +36,9 @@ pub(super) async fn finish<S: Sessions + 'static>(
   // A move's hold goes on to the stage's handing back; an end of any other kind lets it go here.
   let turn = moved.is_some().then_some(turn);
   // The alike-call run the job's sends shared is let go with the job.
-  let _ = agency_server::queue::settings::forget(
-    &ground.db,
-    &agency_server::job_run::claude::send::job_clock_key(id),
-  )
-  .await;
+  let _ =
+    server_base::settings::forget(&ground.db, &agency_server::job_run::claude::send::job_clock_key(id))
+      .await;
 
   // What it kept of its checks is let go with it, and a mark put on it is cleared.
   let item = one(&ground.db, r#"SELECT "item_id" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
@@ -227,12 +225,11 @@ pub(crate) async fn written_end(
   // What the job's sends kept between them goes with the job: a word that its work is done no send's end took, the
   // heads its words named, the close it was handed, and the mark of the words its reports told.
   let _ = crate::job_review::forget_said(&ground.db, id).await;
-  let _ = agency_server::queue::settings::forget(&ground.db, &crate::job_review::work_heads_key(id)).await;
-  let _ =
-    agency_server::queue::settings::forget(&ground.db, &crate::job_review::handed_close_key(id)).await;
-  let _ = agency_server::queue::settings::forget(&ground.db, &crate::words::told_key(id)).await;
-  let _ = agency_server::queue::settings::forget(&ground.db, &crate::work_checks::kept_key(id)).await;
-  let _ = agency_server::queue::settings::forget(&ground.db, &crate::merge_waits::said_key(id)).await;
+  let _ = server_base::settings::forget(&ground.db, &crate::job_review::work_heads_key(id)).await;
+  let _ = server_base::settings::forget(&ground.db, &crate::job_review::handed_close_key(id)).await;
+  let _ = server_base::settings::forget(&ground.db, &crate::words::told_key(id)).await;
+  let _ = server_base::settings::forget(&ground.db, &crate::work_checks::kept_key(id)).await;
+  let _ = server_base::settings::forget(&ground.db, &crate::merge_waits::said_key(id)).await;
 
   if let Ok((member, _)) = job(&ground.db, id).await
     && let Some(item) = member["itemId"].as_i64()

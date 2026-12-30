@@ -24,7 +24,7 @@ use agency_server::outbox::{Keep, Notice};
 use agency_server::overrun_settings;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
-use agency_server::queue::settings;
+use server_base::settings;
 
 use crate::agency;
 use crate::agency::RunWaits;
@@ -610,7 +610,7 @@ async fn keep_time(db: &DatabaseConnection, job: i64) -> Result<(), String> {
     .map_err(|why| why.detail)?
     .and_then(|row| row.try_get::<Option<i64>>("", "ended_at").ok().flatten());
   let mut time = JobTime {
-    ended_at: ended.unwrap_or_else(agency_server::now_ms),
+    ended_at: ended.unwrap_or_else(server_base::now_ms),
     ..Default::default()
   };
 
@@ -628,7 +628,7 @@ async fn keep_time(db: &DatabaseConnection, job: i64) -> Result<(), String> {
 
 async fn expire_times(db: &DatabaseConnection) -> Result<(), String> {
   let days = i64::try_from(STAGE_TIME.ended_keep_days).unwrap_or(i64::MAX);
-  let oldest = agency_server::now_ms().saturating_sub(days.saturating_mul(86_400_000));
+  let oldest = server_base::now_ms().saturating_sub(days.saturating_mul(86_400_000));
 
   for job in settings::numbered(db, TIMES_KEY).await.map_err(|why| why.detail)? {
     let key = format!("{TIMES_KEY}{job}");
@@ -878,11 +878,11 @@ pub async fn count(
 
 /// The clock's reading. A test's ground reads nothing, and a reading of the run waits that fails changes nothing.
 pub async fn pass(ground: &Ground) -> Result<(), String> {
-  if agency_server::peers::named::test_ground(ground.vars()) {
+  if peers::named::test_ground(ground.vars()) {
     return Ok(());
   }
 
   let waits = agency::run_waits().await?;
 
-  count(&ground.db, ground.vars(), &waits, &Testbed, agency_server::now_ms()).await
+  count(&ground.db, ground.vars(), &waits, &Testbed, server_base::now_ms()).await
 }

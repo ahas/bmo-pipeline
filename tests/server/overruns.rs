@@ -37,9 +37,7 @@ impl Stand {
   }
 
   async fn switch(&self, on: &str) {
-    agency_server::queue::settings::set(self.scratch.db(), "overrun_watch", on)
-      .await
-      .unwrap();
+    server_base::settings::set(self.scratch.db(), "overrun_watch", on).await.unwrap();
   }
 
   async fn warn(&self, lines: &Told, reading: i64) {

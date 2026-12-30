@@ -59,4 +59,11 @@ pub(super) async fn running_job_of(db: &sea_orm::DatabaseConnection, item: i64) 
   }
 }
 
-agency_server::moved!(StopJob);
+agency_server::moved!(StopJob {
+  id: "createJobStops",
+  tag: "assignments-and-jobs",
+  summary: "Stop a job, by its id or by its item, as a supervisor asks: its send asked to end first, and the job answered once that send has ended, however long that takes.",
+  body: JobStopAsk,
+  answers: [200: Job],
+  codes: ["bad-request", "forbidden", "no-job", "conflict"],
+});

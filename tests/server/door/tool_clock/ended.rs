@@ -17,7 +17,7 @@ fn answered_with(id: &str, at: i64, is_error: bool, text: &str) -> Value {
 #[tokio::test]
 async fn a_shell_command_that_ended_is_handed_over_with_its_outcome_and_the_runners_counts() {
   let mut watch = ToolWatch::new(clock(60_000, 60_000, 100));
-  let began = agency_server::now_ms();
+  let began = server_base::now_ms();
   let command = "bmo-testbed cargo test -p agency-server 2>&1 | tail -20";
   let mut records = vec![used("t1", command, began)];
 
@@ -78,7 +78,7 @@ async fn a_rested_command_that_ended_is_handed_over_with_what_its_log_counted_at
   let script = format!("exec 3>{}; printf 'running the suite\\n' >&3; sleep 1000", log.display());
   let program = with_tasks(dir.path(), &[("bbrowser", &script)]);
   written(&log, "running the suite").await;
-  let began = agency_server::now_ms();
+  let began = server_base::now_ms();
   let calls = [rested("bbrowser", "bmo-testbed bun test tests/browser/todo.test.ts", Some(began))];
   let mut resting = resting(i64::MAX / 4, i64::MAX / 4);
   let mut now = began;
@@ -117,7 +117,7 @@ async fn a_rested_command_that_ended_is_handed_over_with_what_its_log_counted_at
 /// round rests on it.
 #[tokio::test]
 async fn a_command_answered_with_its_launch_into_the_background_is_not_handed_over_as_ended() {
-  let began = agency_server::now_ms();
+  let began = server_base::now_ms();
   let program = std::process::id() as i32;
 
   for (id, text) in [
@@ -169,7 +169,7 @@ async fn a_check_sent_to_the_background_and_failing_each_time_marks_the_job() {
     written(&dir.path().join(format!("round{round}.log")), "running the suite").await;
   }
 
-  let began = agency_server::now_ms();
+  let began = server_base::now_ms();
   let still = Checkouts {
     print: "one".to_owned(),
     changed_at: began,

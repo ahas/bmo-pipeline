@@ -71,4 +71,18 @@ impl Route for ReadItemStates {
   }
 }
 
-agency_server::moved!(ReadItemStates);
+agency_server::moved!(ReadItemStates {
+  id: "readItemStates",
+  summary: "Where each item named stands on its whole road: one kebab-case code, and the facts of that state; the words a person reads are the consumer's.",
+  params: [
+    Param {
+      name: "itemIds",
+      place: "query",
+      required: true,
+      kind: "string",
+      description: "the item numbers, a comma between each two, at most 500",
+    },
+  ],
+  answers: [200: ItemStates],
+  codes: ["bad-request", "item-ids-unsaid", "too-many-items", "item-ids-not-numbers", "unknown-query"],
+});

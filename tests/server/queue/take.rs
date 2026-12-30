@@ -16,13 +16,13 @@ use agency_jobs::queue::take;
 use agency_jobs::queue::take::{Ask, START, WAIT};
 use agency_jobs::watches::queue_idle::{Open, Standing, WAITING_WHY_LABEL};
 use agency_server::control::Front;
+use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::GLOBAL_PLACE;
 use agency_server::queue::orderer::{JobService, Orderer};
 use agency_server::role_agents::RoleAgent;
 use agency_server::run_pickup::{InFlight, keep};
 use agency_server::watches::machine::{LaunchHeld, tell_launch_held};
-use agency_server::{now_ms, outbox};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -31,6 +31,7 @@ use policy::fill_marks;
 use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
+use server_base::now_ms;
 
 use crate::support::grounds::FRONT_TOKEN;
 use crate::support::line::TestLine;
@@ -682,7 +683,7 @@ async fn minute_pass(
     vars,
     &crate::support::gates::none(),
     std::path::Path::new("/nonexistent"),
-    &agency_server::peers::machines::NoMachines,
+    &peers::machines::NoMachines,
     front,
   )
   .await

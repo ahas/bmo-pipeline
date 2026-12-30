@@ -10,7 +10,6 @@ use super::standing::{Standing, standing};
 use super::verify::verification_content;
 use crate::job_handoff::outside;
 use crate::pipeline_graph::{self};
-use agency_server::job_facts::CLOSE;
 use agency_server::job_listener::Resumed;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
@@ -19,6 +18,7 @@ use policy::fill_marks;
 use policy::job_review::{Examiner, JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
+use server_base::job_facts::CLOSE;
 use std::collections::BTreeMap;
 
 // The reference every entry of a job's review is written under.

@@ -50,7 +50,7 @@ async fn jobs(State(calls): State<Calls>, method: Method, uri: Uri, body: Bytes)
 }
 
 async fn seeded(scratch: &Scratch) {
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   scratch
     .run(
@@ -192,8 +192,8 @@ async fn a_launched_job_s_lease_holds_fixed_the_labels_and_fields_its_launch_rea
     .map(|label| (*label).to_owned())
     .collect();
   for node in &agency_jobs::pipeline_graph::default().node {
-    labels.push(agency_server::repositories::stage_agent_label(&node.key));
-    labels.push(agency_server::repositories::stage_model_label(&node.key));
+    labels.push(server_base::repositories::stage_agent_label(&node.key));
+    labels.push(server_base::repositories::stage_model_label(&node.key));
   }
   assert_eq!(frozen["labels"], json!(labels));
   assert_eq!(frozen["fields"], json!(["assigneeName", "scope"]));
@@ -216,7 +216,7 @@ async fn a_running_job_s_item_waits_on_no_free_worker() {
   };
   let standing = agency_jobs::watches::queue_idle::held(
     scratch.db(),
-    &agency_server::peers::machines::NoMachines,
+    &peers::machines::NoMachines,
     vec![open(21), open(23), open(30)],
     None,
   )
@@ -356,7 +356,7 @@ async fn an_item_moved_under_a_running_job_is_told_once_to_its_orderer_and_the_c
 
   assert_eq!(told_101, 2, "held, then dropped");
   assert_eq!(
-    agency_server::queue::settings::get(scratch.db(), "job_moved_told:1").await.unwrap(),
+    server_base::settings::get(scratch.db(), "job_moved_told:1").await.unwrap(),
     None,
     "the mark let go once the job no longer runs"
   );
@@ -395,7 +395,7 @@ async fn an_ended_job_s_item_left_leased_is_told_once_for_its_lease() {
   let mark_of = |job: i64| {
     let db = scratch.db();
 
-    async move { agency_server::queue::settings::get(db, &format!("job_close_mark:{job}")).await.unwrap() }
+    async move { server_base::settings::get(db, &format!("job_close_mark:{job}")).await.unwrap() }
   };
 
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
@@ -406,15 +406,13 @@ async fn an_ended_job_s_item_left_leased_is_told_once_for_its_lease() {
   assert!(awaiting(&peers).is_empty(), "not told before the wait has passed");
 
   // The older word `seen` is read as the present moment, so it tells nothing yet either.
-  agency_server::queue::settings::set(scratch.db(), "job_close_mark:6", "seen")
-    .await
-    .unwrap();
+  server_base::settings::set(scratch.db(), "job_close_mark:6", "seen").await.unwrap();
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   assert!(awaiting(&peers).is_empty());
   assert!(mark_of(6).await.unwrap().parse::<i64>().unwrap() > 1);
 
   for job in [5, 6] {
-    agency_server::queue::settings::set(scratch.db(), &format!("job_close_mark:{job}"), "1")
+    server_base::settings::set(scratch.db(), &format!("job_close_mark:{job}"), "1")
       .await
       .unwrap();
   }
@@ -440,16 +438,8 @@ async fn an_ended_job_s_item_left_leased_is_told_once_for_its_lease() {
   // The close ends the lease: the mark let go.
   peers.lock().unwrap().leases.remove(&15);
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
-  assert_eq!(
-    agency_server::queue::settings::get(scratch.db(), "job_close_mark:5").await.unwrap(),
-    None
-  );
-  assert!(
-    agency_server::queue::settings::get(scratch.db(), "job_close_mark:6")
-      .await
-      .unwrap()
-      .is_some()
-  );
+  assert_eq!(server_base::settings::get(scratch.db(), "job_close_mark:5").await.unwrap(), None);
+  assert!(server_base::settings::get(scratch.db(), "job_close_mark:6").await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -484,13 +474,11 @@ async fn an_ended_job_s_item_whose_commit_waits_for_its_deployment_is_never_told
   }
 
   // The wait is counted from the moment the commit goes live: while it waits the mark is renewed, however old.
-  agency_server::queue::settings::set(scratch.db(), "job_close_mark:5", "1")
-    .await
-    .unwrap();
+  server_base::settings::set(scratch.db(), "job_close_mark:5", "1").await.unwrap();
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   assert!(
-    agency_server::queue::settings::get(scratch.db(), "job_close_mark:5")
+    server_base::settings::get(scratch.db(), "job_close_mark:5")
       .await
       .unwrap()
       .unwrap()
@@ -512,9 +500,7 @@ async fn an_ended_job_s_item_whose_commit_waits_for_its_deployment_is_never_told
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   assert!(peers.lock().unwrap().instructed().is_empty(), "counted from the commit going live");
 
-  agency_server::queue::settings::set(scratch.db(), "job_close_mark:5", "1")
-    .await
-    .unwrap();
+  server_base::settings::set(scratch.db(), "job_close_mark:5", "1").await.unwrap();
   pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
   assert_eq!(peers.lock().unwrap().instructed().len(), 1, "told once the wait has passed");
 }
@@ -548,9 +534,7 @@ async fn an_ended_job_s_lease_is_given_back_once_the_run_carrying_its_commit_fai
   let kept = pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
 
   assert_eq!(kept, [(5, Kept::Renewed), (6, Kept::Renewed)], "no run has failed");
-  agency_server::queue::settings::set(scratch.db(), "job_close_mark:6", "1")
-    .await
-    .unwrap();
+  server_base::settings::set(scratch.db(), "job_close_mark:6", "1").await.unwrap();
 
   std::fs::write(
     root.path().join("deploy-progress.json"),
@@ -616,7 +600,7 @@ async fn an_ended_job_a_later_one_took_over_tells_nothing_and_the_later_one_s_en
     };
     let close_overdue = async |job: i64| {
       pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();
-      agency_server::queue::settings::set(scratch.db(), &format!("job_close_mark:{job}"), "1")
+      server_base::settings::set(scratch.db(), &format!("job_close_mark:{job}"), "1")
         .await
         .unwrap();
       pass(scratch.db(), &vars, Path::new(HOME)).await.unwrap();

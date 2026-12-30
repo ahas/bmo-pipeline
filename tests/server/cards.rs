@@ -312,7 +312,7 @@ async fn a_run_stopped_while_it_waits_for_its_grant_gives_its_demand_back_and_ho
   until(&shared, |stand_in| stand_in.reads.values().any(|reads| *reads > 2)).await;
   assert!(!waiting.is_finished(), "a run not stopped waits for its grant");
 
-  agency_server::queue::settings::set(
+  server_base::settings::set(
     scratch.db(),
     &format!("{}{run}", agency_server::queue::running::EXECUTION_CANCEL_PREFIX),
     "1",
@@ -929,7 +929,7 @@ async fn running_job(scratch: &Scratch, id: i64) {
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
                              "state", "started_at", "prompt")
          VALUES ($1, 40, 1, 'harness', 1, 'helper', 'running', $2, 'work')"#,
-      vec![id.into(), agency_server::now_ms().into()],
+      vec![id.into(), server_base::now_ms().into()],
     )
     .await;
 }

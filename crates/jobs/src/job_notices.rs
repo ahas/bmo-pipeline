@@ -655,7 +655,7 @@ pub async fn long_starts(
     return Ok(0);
   }
 
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
   let span = agency_server::notice_settings::STARTING_SECONDS.millis(db).await;
   let rows = store::all(
     db,
@@ -713,7 +713,7 @@ pub async fn unowed_waits(
     r#"SELECT "id", "held_for" FROM "jobs" WHERE "held_for" IS NOT NULL AND "wait_unowed_at" <= $1
          AND "item_id" > 0 AND "state" IN ('starting', 'running', 'reviewing')
        ORDER BY "id""#,
-    vec![(agency_server::now_ms() - grace).into()],
+    vec![(server_base::now_ms() - grace).into()],
   )
   .await
   .map_err(|why| why.detail)?;
@@ -760,7 +760,7 @@ pub async fn long_waits(
     return Ok(0);
   }
 
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
   let fault = |why: store::Fault| why.detail;
 
   store::run(
@@ -1069,7 +1069,7 @@ pub async fn long_reviews(
     eprintln!("queue: a review's long wait is not told: no job service or no receiver is named");
   }
 
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
   let fault = |why: store::Fault| why.detail;
   clocks_reset(db, now).await?;
 

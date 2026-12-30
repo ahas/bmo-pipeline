@@ -1,16 +1,16 @@
 use super::readiness::notices_off;
 use super::tell::kept_marks;
 use super::{DRAFT_TOLD_PREFIX, parent_of, room_of};
-use agency_server::Refusal;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::queue::orderer::ORDERED_BY;
 use agency_server::queue::orderer::{JobService, Orderer, ordered_by_of};
-use agency_server::queue::settings;
 use policy::fill_marks;
 use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
+use server_base::Refusal;
+use server_base::settings;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A draft as the pass reads it.
@@ -136,7 +136,7 @@ pub async fn tell_drafts(db: &DatabaseConnection, vars: &BTreeMap<String, String
     let orderer = service.orderer_of(&draft.as_item()).await?;
 
     outbox::owe(db, vars, Notice::instruction(approval_instruction(draft, &orderer), Keep::Once)).await?;
-    settings::set(db, &format!("{DRAFT_TOLD_PREFIX}{}", draft.id), &agency_server::now_ms().to_string())
+    settings::set(db, &format!("{DRAFT_TOLD_PREFIX}{}", draft.id), &server_base::now_ms().to_string())
       .await
       .map_err(fault)?;
     println!("queue: draft #{} awaits approval, owed to its orderer", draft.id);

@@ -149,7 +149,7 @@ impl Route for CloseOverrun {
       filed_well(ground, &ask, item, &row).await?;
     }
 
-    let now = agency_server::now_ms();
+    let now = server_base::now_ms();
     let finding = Finding {
       by: &ask.agent_name,
       found: ask.found.trim(),
@@ -177,4 +177,11 @@ impl Route for CloseOverrun {
   }
 }
 
-agency_server::moved!(CloseOverrun);
+agency_server::moved!(CloseOverrun {
+  id: "createOverrunClosings",
+  tag: "assignments-and-jobs",
+  summary: "Close an overrun a supervisor was warned of: what it found, the cause, what it did and the evidence.",
+  body: OverrunCloseAsk,
+  answers: [200: OverrunClosed],
+  codes: ["bad-request", "forbidden", "no-overrun", "conflict", "fix-already-filed", "upstream-failed"],
+});

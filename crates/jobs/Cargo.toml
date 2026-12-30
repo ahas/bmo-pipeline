@@ -22,15 +22,20 @@ bmo-gate-client.workspace = true
 bmo-job-client.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 clap.workspace = true
+command-reading = { path = "../../../agency/crates/command-reading" }
 credential.workspace = true
 futures-util.workspace = true
 glob.workspace = true
+peers = { path = "../../../agency/crates/peers" }
 policy = { path = "../../../agency/crates/policy" }
 regex = "1.11.1"
 reqwest.workspace = true
+run-groups = { path = "../../../agency/crates/run-groups" }
+run-log = { path = "../../../agency/crates/run-log" }
 sea-orm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+server-base = { path = "../../../agency/crates/server-base" }
 sha2.workspace = true
 sse-stream.workspace = true
 store = { path = "../../../agency/crates/store" }

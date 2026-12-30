@@ -15,7 +15,7 @@ pub(super) async fn with_stage_times(
   let pipeline = standing.pipeline();
   let key_of = |stage| stage_key(&pipeline, stage, standing.stages.len()).map(str::to_owned);
 
-  match stage_times::told(&ground.db, id, agency_server::now_ms(), key_of).await {
+  match stage_times::told(&ground.db, id, server_base::now_ms(), key_of).await {
     Ok(Some(section)) => format!("{report}{section}"),
     Ok(None) => report,
     Err(why) => {

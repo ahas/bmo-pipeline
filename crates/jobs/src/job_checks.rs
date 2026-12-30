@@ -23,11 +23,11 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use agency_server::command_reading::shell;
 use agency_server::door::tool_clock::FinishedRun;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
-use agency_server::queue::settings;
+use command_reading::shell;
+use server_base::settings;
 
 use crate::job_notices::{self, Order};
 

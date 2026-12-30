@@ -19,7 +19,6 @@ use agency_server::job_listener::Resumed;
 use agency_server::lines::chat::{ChatRun, Door, RoomContext, compose_stand_in};
 use agency_server::lines::standing::GatewayModel;
 use agency_server::lines::worker::Reasoning;
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::road::Road;
 use agency_server::stand_in::Step;
@@ -30,6 +29,7 @@ use harness_providers::claude_code::ClaudeCode;
 use policy::resident_run::RESIDENT_RUN;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{Value, json};
+use server_base::now_ms;
 use sha2::{Digest, Sha256};
 
 use crate::support::grounds::seeded_with;
@@ -315,13 +315,9 @@ async fn a_word_said_in_a_review_step_stands_through_the_send_s_end() {
   let review = &policy::job_review::JOB_REVIEW;
 
   standing_on_registered(&scratch, home.path(), 43, 430).await;
-  agency_server::queue::settings::set(
-    scratch.db(),
-    agency_server::notice_settings::ORDERER_EXAMINES_ROW,
-    "false",
-  )
-  .await
-  .unwrap();
+  server_base::settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+    .await
+    .unwrap();
   scratch
     .run(
       r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'question', "review_check" = 'promises',

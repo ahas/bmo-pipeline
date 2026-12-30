@@ -6,9 +6,9 @@ use std::sync::Arc;
 use agency_jobs::given_plan::{Unplanned, implementation_stage, plan, pointed};
 use agency_jobs::watches::queue_idle::open_of;
 use agency_server::control::{Front, router};
-use agency_server::now_ms;
 use agency_server::queue::orderer::JobService;
 use serde_json::{Value, json};
+use server_base::now_ms;
 use tokio::net::TcpListener;
 
 use super::job_reviews::ground_on_peers;
@@ -290,10 +290,10 @@ async fn a_given_plan_takes_the_coder_s_seat_is_passed_over_after_a_closed_commi
   for (item, begun) in [(52, "null"), (60, "1")] {
     let kept = format!(
       r#"{{"files":[{{"repository":"helper","path":"src/a.rs"}}],"saidAt":{},"begunAt":{begun}}}"#,
-      agency_server::now_ms()
+      server_base::now_ms()
     );
 
-    agency_server::queue::settings::set(scratch.db(), &format!("item_changes:{item}"), &kept)
+    server_base::settings::set(scratch.db(), &format!("item_changes:{item}"), &kept)
       .await
       .unwrap();
   }

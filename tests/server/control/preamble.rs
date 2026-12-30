@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use agency_jobs::control::preamble::{Bench, Head, Here, Tree};
 use agency_jobs::control::work::launched;
-use agency_server::now_ms;
 use policy::fill_marks;
 use policy::job_prompt::JOB_PROMPT;
+use server_base::now_ms;
 
 use crate::support::git::{at, git, git_in, repository_of_one_commit};
 use crate::support::grounds::seeded_with;
@@ -493,7 +493,7 @@ async fn a_launch_carries_the_owner_s_preamble_as_the_gate_read_it_into_the_work
 }
 
 // The prompt the first send of a job of an item filed under `title` opens on, launched with `gate`.
-async fn opening(title: &str, gate: std::sync::Arc<dyn agency_server::peers::gate::Gate>) -> String {
+async fn opening(title: &str, gate: std::sync::Arc<dyn peers::gate::Gate>) -> String {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   crate::support::grounds::standalone(&home.path().join("data"));

@@ -227,7 +227,7 @@ pub(crate) async fn asked<T, Asking>(what: &str, call: impl Fn() -> Asking) -> A
 where
   Asking: Future<Output = Answered<T>>,
 {
-  asked_after(what, Duration::from_secs(agency_server::drain::retry_after()), call).await
+  asked_after(what, Duration::from_secs(server_base::drain::retry_after()), call).await
 }
 
 // `asked`, waiting `again` between one ask and the next.
@@ -262,7 +262,7 @@ fn asked_again(failure: &ClientFailure) -> bool {
     ClientFailure::Answered {
       answer: Some(answer),
       ..
-    } => answer.code == agency_server::drain::STOPPING,
+    } => answer.code == server_base::drain::STOPPING,
     _ => false,
   }
 }

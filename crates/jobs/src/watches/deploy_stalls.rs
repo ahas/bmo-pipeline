@@ -18,7 +18,7 @@ use crate::watches::deploy_failures::{by_orderer, keyed_by_orderer};
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice};
 use agency_server::queue::orderer::{JobService, Orderer, ordered_by_of};
-use agency_server::queue::settings;
+use server_base::settings;
 
 /// The settings row what the flush has read of the waiting commits stands in.
 pub const STATE_KEY: &str = "deploy_stalls";

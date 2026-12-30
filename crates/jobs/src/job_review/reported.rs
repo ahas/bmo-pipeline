@@ -15,12 +15,12 @@ use super::{QUESTION, WAIT_BEGINS};
 use crate::control::work::{SPENT_ADDED, job, publish};
 use crate::job_branches;
 use crate::job_review_moves as moves;
-use agency_server::job_facts::CLOSE;
 use agency_server::notice_settings::orderer_examines;
 use agency_server::places::Ground;
 use agency_server::run_ledger::Spent;
 use policy::job_review::JOB_REVIEW;
 use serde_json::json;
+use server_base::job_facts::CLOSE;
 use std::ops::ControlFlow;
 use store::run;
 

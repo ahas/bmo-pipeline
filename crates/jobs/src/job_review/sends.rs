@@ -341,22 +341,22 @@ pub(crate) async fn reclaimed(
            AND NOT EXISTS (SELECT 1 FROM "jobs" j
                  WHERE j."worker_name" = $3 AND j."id" <> $4
                    AND (j."state" IN ('starting', 'running') OR (j."state" = 'reviewing' AND NOT j."review_parked")))"#,
-      vec![agency_server::now_ms().into(), assignment.into(), worker.to_owned().into(), id.into()],
+      vec![server_base::now_ms().into(), assignment.into(), worker.to_owned().into(), id.into()],
     )
     .await;
 
     match taken {
       Ok(1..) => break,
       Ok(0) => {
-        if !held_as(ground, id, agency_server::job_hold::CHECKOUT).await {
+        if !held_as(ground, id, server_base::job_hold::CHECKOUT).await {
           let repository = checkout_repository(db, worker).await;
           let why = format!("it waits for its checkout of {repository} to be free again");
 
           crate::control::work::hold_job(
             ground,
             id,
-            Some(agency_server::job_hold::Hold::naming(
-              agency_server::job_hold::CHECKOUT,
+            Some(server_base::job_hold::Hold::naming(
+              server_base::job_hold::CHECKOUT,
               repository.clone(),
               why,
             )),
@@ -377,7 +377,7 @@ pub(crate) async fn reclaimed(
     tokio::time::sleep(RECLAIM_LOOK).await;
   }
 
-  if held_as(ground, id, agency_server::job_hold::CHECKOUT).await {
+  if held_as(ground, id, server_base::job_hold::CHECKOUT).await {
     crate::control::work::hold_job(ground, id, None, false).await;
   }
 

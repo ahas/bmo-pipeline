@@ -2,8 +2,8 @@
 //! order of the notice that says it ended, so that the supervisor's send carries them.
 
 use agency_server::outbox::one_line;
-use agency_server::peers::PeerFault;
-use agency_server::peers::brain::Brain;
+use peers::PeerFault;
+use peers::brain::Brain;
 use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::Value;

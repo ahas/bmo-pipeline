@@ -646,7 +646,7 @@ async fn stall_send(plays: Plays) -> Vec<StallChange> {
       return program;
     }
 
-    let call_at = agency_server::now_ms();
+    let call_at = server_base::now_ms();
 
     std::fs::write(&trigger, "").unwrap();
 

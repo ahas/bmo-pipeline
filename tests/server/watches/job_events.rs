@@ -18,8 +18,8 @@ use agency_jobs::watches::deploy_flush::{LAST_KEY, flush};
 use agency_jobs::watches::job_events::{CURSOR_KEY, DEPLOY_OWED, QUESTION_OWED};
 use agency_server::control::Front;
 use agency_server::outbox::owed;
-use agency_server::queue::settings;
 use serde_json::{Value, json};
+use server_base::settings;
 
 use crate::server::after_work::Held;
 use crate::server::watches::deploy_flush::StandIn;
@@ -794,7 +794,7 @@ async fn a_merge_while_a_job_works_the_item_is_held_and_one_nobody_works_goes_ou
   let held = |key: &'static str| {
     scratch.count(
       r#"SELECT COUNT(*) FROM "notices" WHERE "key" = $1 AND "told_at" IS NULL AND "due_at" > $2"#,
-      vec![key.into(), (agency_server::now_ms() + 60_000).into()],
+      vec![key.into(), (server_base::now_ms() + 60_000).into()],
     )
   };
 
@@ -842,7 +842,7 @@ async fn a_merge_and_the_end_of_the_job_that_made_it_are_one_line_whichever_come
   pass(db, &vars).await.unwrap();
   assert!(peers.lock().unwrap().instructed().is_empty(), "held while the job works");
 
-  delivered_with(db, &vars, &agency_server::peers::brain::NoBrain, &ended).await;
+  delivered_with(db, &vars, &peers::brain::NoBrain, &ended).await;
 
   let told = peers.lock().unwrap().instructed();
 
@@ -896,7 +896,7 @@ async fn a_merge_whose_event_lags_behind_its_job_s_end_is_told_by_the_end_and_wr
   // The merge already stands on the item, but its event has not reached a pass: the end goes out with no held row,
   // so it carries the merge itself and writes the merge's notice as told.
   peers.lock().unwrap().items.insert(330, in_web(331)["data"].clone());
-  delivered_with(db, &vars, &agency_server::peers::brain::NoBrain, &ended).await;
+  delivered_with(db, &vars, &peers::brain::NoBrain, &ended).await;
 
   let told = peers.lock().unwrap().instructed();
 
@@ -1028,7 +1028,7 @@ async fn a_blocked_question_past_its_due_time_is_told_again_only_once_a_span() {
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
            "started_at", "prompt", "review_check", "review_question", "review_since")
          VALUES (5, 95, 1, 'runner', 1, 'w1', 'reviewing', 1000, 'the work', 'promises', 31, $1)"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
   settings::set(db, CURSOR_KEY, "70").await.unwrap();
@@ -1049,7 +1049,7 @@ async fn a_blocked_question_past_its_due_time_is_told_again_only_once_a_span() {
 
   assert_eq!(scratch.count(parked, vec![]).await, 1);
 
-  let asked = agency_server::now_ms() - span - 1000;
+  let asked = server_base::now_ms() - span - 1000;
 
   scratch
     .run(r#"UPDATE "jobs" SET "review_since" = $1 WHERE "id" = 5"#, vec![asked.into()])
@@ -1078,7 +1078,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
            "item_agent", "run_name", "session_id", "room_id", "state", "started_at", "prompt", "notes_through")
          VALUES (64, 8, 9, 'harness', 10, 'worker', 'coder-01', 'job-64', 'worker@run:5', 5, 'running', $1,
            'work', 3)"#,
-      vec![(agency_server::now_ms() - 60_000).into()],
+      vec![(server_base::now_ms() - 60_000).into()],
     )
     .await;
   keep(
@@ -1092,7 +1092,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
       ledger: None,
       job: Some(64),
       seat: None,
-      started_at: agency_server::now_ms(),
+      started_at: server_base::now_ms(),
     },
   )
   .await;
@@ -1103,7 +1103,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
       event_id,
       "note.created",
       json!({ "id": note_id, "itemId": item_id, "text": text, "actorName": "chat-agent", "labels": {},
-              "createdAt": agency_server::now_ms() }),
+              "createdAt": server_base::now_ms() }),
     )
   };
 
@@ -1163,10 +1163,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
   }
 
-  assert_eq!(
-    agency_jobs::job_words::carried(db, &agency_server::peers::gate::NoGate, 64).await.text,
-    None
-  );
+  assert_eq!(agency_jobs::job_words::carried(db, &peers::gate::NoGate, 64).await.text, None);
 
   settings::set(db, CURSOR_KEY, "10").await.unwrap();
   pass(db, &vars).await.unwrap();
@@ -1220,7 +1217,7 @@ async fn an_item_s_title_is_asked_of_the_gate_as_it_is_raised_or_its_fields_chan
  {
   use std::sync::Arc;
 
-  use agency_server::peers::gate::Gate;
+  use peers::gate::Gate;
 
   use crate::support::gates::Translator;
 

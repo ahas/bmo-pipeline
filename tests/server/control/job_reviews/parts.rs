@@ -1,7 +1,8 @@
 //! Plans worked in parts.
 
 use super::*;
-use agency_server::queue::job_browser::{self, BrowserMark, GivenBack};
+use agency_server::queue::job_browser;
+use command_reading::browser::{BrowserMark, GivenBack};
 
 // An investigation that names parts runs on to the first part's implementation, its report kept as the finding
 // every part is handed, and the division written onto the record (docs/job-review.md, 「Parts」).

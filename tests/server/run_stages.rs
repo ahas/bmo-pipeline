@@ -10,12 +10,12 @@ use std::sync::Arc;
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::control::{Front, router};
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::run_ledger;
 use agency_server::run_ledger::{Closing, Opening, Search, Spent};
 use harness_providers::Machine;
 use serde_json::{Value, json};
+use server_base::now_ms;
 use tokio::net::TcpListener;
 
 use crate::support::rows::repository;
@@ -95,7 +95,7 @@ async fn running(scratch: &Scratch, worker: &str, job: i64, item: i64, stages: &
 // The stage the job's next send works, as its row stands: what the runner keeps on the run it opens with
 // (crates/jobs/src/control/work/).
 async fn worked(scratch: &Scratch, job: i64) -> Value {
-  json!(agency_server::job_facts::stage_worked(scratch.db(), job).await.expect("the row reads"))
+  json!(server_base::job_facts::stage_worked(scratch.db(), job).await.expect("the row reads"))
 }
 
 // A stage that ran on hands the next one over in the same writing, and the row stands at that stage before
@@ -189,7 +189,7 @@ async fn a_final_report_over_an_unreadable_plan_works_no_stage() {
     )
     .await;
 
-  let why = agency_server::job_facts::stage_worked(scratch.db(), 93)
+  let why = server_base::job_facts::stage_worked(scratch.db(), 93)
     .await
     .expect_err("it cannot be read");
 
@@ -199,7 +199,7 @@ async fn a_final_report_over_an_unreadable_plan_works_no_stage() {
 fn opening(unit: &str, stage: Option<i64>, started_at: i64) -> Opening {
   Opening {
     agent: "worker-w".into(),
-    kind: agency_server::run_log::AgentKind::Checkout,
+    kind: run_log::AgentKind::Checkout,
     chat_id: None,
     work_unit: unit.into(),
     depth: 0,

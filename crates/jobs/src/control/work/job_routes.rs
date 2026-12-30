@@ -9,12 +9,12 @@ use crate::agency::RunStops;
 use crate::job_waits;
 use crate::seats;
 use agency_server::control::{Call, Refused, Route, answer, bad, query_flag, query_number, query_text};
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use policy::job_handoff::JOB_HANDOFF;
 use serde_json::{Value, json};
+use server_base::now_ms;
 use std::collections::BTreeSet;
 use store::{all, one, run};
 
@@ -148,7 +148,73 @@ fn job_search(call: &Call) -> Result<JobSearch, Refused> {
   })
 }
 
-agency_server::moved!(ListJobs);
+agency_server::moved!(ListJobs {
+  id: "listJobs",
+  summary: "Jobs newest first: by state or running, by item, room, repository, checkout, role or holder.",
+  params: [
+    Param {
+      name: "running",
+      place: "query",
+      required: false,
+      kind: "boolean",
+      description: "true the jobs starting or running, false every other",
+    },
+    Param {
+      name: "itemId",
+      place: "query",
+      required: false,
+      kind: "integer",
+      description: "",
+    },
+    ROOM_ID_IN_QUERY,
+    REPOSITORY_NAME_IN_QUERY,
+    Param {
+      name: "workerName",
+      place: "query",
+      required: false,
+      kind: "string",
+      description: "one checkout: the jobs in it alone",
+    },
+    Param {
+      name: "roleName",
+      place: "query",
+      required: false,
+      kind: "string",
+      description: "the role the jobs run as",
+    },
+    HOLDER_NAME_IN_QUERY,
+    Param {
+      name: "state",
+      place: "query",
+      required: false,
+      kind: "string",
+      description: "one state, or several comma-separated",
+    },
+    Param {
+      name: "after",
+      place: "query",
+      required: false,
+      kind: "integer",
+      description: "a job's id: the jobs after it, nearest to it",
+    },
+    Param {
+      name: "before",
+      place: "query",
+      required: false,
+      kind: "integer",
+      description: "a job's id: the jobs before it",
+    },
+    Param {
+      name: "limit",
+      place: "query",
+      required: false,
+      kind: "integer",
+      description: "how many jobs a page holds: 50 where none is named, at most 500",
+    },
+  ],
+  answers: [200: JobPage],
+  codes: ["bad-request"],
+});
 
 /// One job and the tokens its model has spent.
 pub struct ReadJob;
@@ -171,7 +237,13 @@ impl Route for ReadJob {
   }
 }
 
-agency_server::moved!(ReadJob);
+agency_server::moved!(ReadJob {
+  id: "readJobsByJobId",
+  summary: "One job and what its send spent.",
+  params: [JOB_ID_IN_PATH],
+  answers: [200: Job],
+  codes: ["not-found"],
+});
 
 /// Whether this process carries a send of the job now: what a server standing apart from the pipeline asks before
 /// it closes an ended job's open run as cut.
@@ -194,7 +266,13 @@ impl Route for ReadJobCarried {
   }
 }
 
-agency_server::moved!(ReadJobCarried);
+agency_server::moved!(ReadJobCarried {
+  id: "getJobCarried",
+  summary: "Whether the job pipeline carries a send of the job now.",
+  params: [JOB_ID_IN_PATH],
+  answers: [200: JobCarried],
+  codes: ["bad-request"],
+});
 
 /// What each job of `members` waits on, filled in as `jobWaiting` (docs/api.md, 「assignments and jobs」). The
 /// rows are read in one query and every agent's background record once, so a page of the list costs one read of
@@ -464,7 +542,36 @@ impl Route for PaneDeath {
   }
 }
 
-agency_server::moved!(PaneDeath);
+agency_server::moved!(PaneDeath {
+  id: "tellPaneDeath",
+  tag: "jobs",
+  summary: "A head pane died: every job its worker is running ends failed with the exit code and last stderr line as its report.",
+  params: [
+    Param {
+      name: "agent",
+      place: "query",
+      required: true,
+      kind: "string",
+      description: "",
+    },
+    Param {
+      name: "code",
+      place: "query",
+      required: true,
+      kind: "integer",
+      description: "",
+    },
+    Param {
+      name: "last",
+      place: "query",
+      required: false,
+      kind: "string",
+      description: "",
+    },
+  ],
+  answers: [202],
+  codes: ["bad-request"],
+});
 
 /// End a job with its outcome, or stop it, its send asked to end first.
 pub struct ChangeJob;
@@ -535,7 +642,14 @@ impl Route for ChangeJob {
   }
 }
 
-agency_server::moved!(ChangeJob);
+agency_server::moved!(ChangeJob {
+  id: "changeJobsByJobId",
+  summary: "End a job with its outcome, or stop it, its send asked to end first and the job answered once that send has ended, however long that takes; its assignment is released, and the harness gives the lease back or closes the item in the job service.",
+  params: [JOB_ID_IN_PATH],
+  body: JobChange,
+  answers: [200: Job],
+  codes: ["bad-request", "not-found", "conflict"],
+});
 
 /// The prompt a job was launched with.
 pub struct ReadJobPrompt;
@@ -568,6 +682,12 @@ impl Route for ReadJobPrompt {
   }
 }
 
-agency_server::moved!(ReadJobPrompt);
+agency_server::moved!(ReadJobPrompt {
+  id: "listJobsPromptByJobId",
+  summary: "The prompt the job was launched with, with its English where it was translated.",
+  params: [JOB_ID_IN_PATH],
+  answers: [200: JobPrompt],
+  codes: ["not-found"],
+});
 
 // ---- session work and loads ----

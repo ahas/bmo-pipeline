@@ -11,7 +11,6 @@ use agency_server::door::aside;
 use agency_server::door::resident::AsideOutcome;
 use agency_server::places::Ground;
 use agency_server::queue::stops::Stops;
-use agency_server::run_groups::{KeptShell, kept_records};
 use agency_server::run_waits::{HOLDING_COMMAND, HOLDING_WORK};
 use agency_server::supply::Chosen;
 use agent_host::identity::ProcessIdentity;
@@ -22,6 +21,7 @@ use bmo_agency_client::{
 };
 use policy::fill_marks;
 use policy::job_review::{JOB_REVIEW, NodeTool};
+use run_groups::{KeptShell, kept_records};
 use serde_json::Value;
 
 // Filled by the pipeline's own program alone.

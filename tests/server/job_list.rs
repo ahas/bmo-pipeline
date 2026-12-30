@@ -23,7 +23,7 @@ const JOBS: [(i64, &str, &str, i64, &str); 6] = [
 // The front over a store holding the six jobs: its port; the jobs' ids are 1 to 6, oldest first.
 async fn served(scratch: &Scratch, home: &tempfile::TempDir) -> u16 {
   let data = home.path().join("data");
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   std::fs::create_dir_all(&data).unwrap();
 

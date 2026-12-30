@@ -128,7 +128,7 @@ impl Bench {
         return None;
       }
     };
-    let repository = match agency_server::repositories::named(&ground.db, worker.repository()).await {
+    let repository = match server_base::repositories::named(&ground.db, worker.repository()).await {
       Ok(Some(repository)) => repository,
       Ok(None) => return None,
       Err(fault) => {
@@ -235,7 +235,7 @@ impl Bench {
 
   /// The bench with the owner's preamble put into the worker's language, or under the untranslated mark where
   /// the gate did not render it whole in time.
-  pub async fn in_english(mut self, gate: &dyn agency_server::peers::gate::Gate) -> Self {
+  pub async fn in_english(mut self, gate: &dyn peers::gate::Gate) -> Self {
     if let Some(preamble) = self.preamble.take() {
       self.preamble = Some(agency_server::worker_english::english_one(gate, &preamble).await);
     }

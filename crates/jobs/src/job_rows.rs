@@ -6,7 +6,7 @@ use crate::merge_waits::SAID_PREFIX;
 use sea_orm::{DatabaseConnection, QueryResult};
 use store::{Fault, all, one};
 
-use agency_server::job_facts::LIVE;
+use server_base::job_facts::LIVE;
 
 /// A job that ended in a loop, kept as why it ended.
 pub async fn ended_by_loop(db: &DatabaseConnection, job: i64) -> Result<u64, store::Fault> {

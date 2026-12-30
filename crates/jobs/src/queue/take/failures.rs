@@ -1,8 +1,8 @@
 use super::ask::{Ask, by_question, shown};
 use super::{FAILED_PREFIX, PENDING};
 use crate::watches::queue_idle::{Open, Standing};
-use agency_server::queue::settings;
 use sea_orm::DatabaseConnection;
+use server_base::settings;
 use std::collections::{BTreeMap, BTreeSet};
 use store::one;
 
@@ -37,7 +37,7 @@ impl Failure {
     Self {
       step,
       said: said.into(),
-      at: agency_server::now_ms(),
+      at: server_base::now_ms(),
     }
   }
 

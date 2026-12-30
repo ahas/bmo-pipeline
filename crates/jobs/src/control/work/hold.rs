@@ -3,18 +3,18 @@ use super::identity::{job_account, job_carrying, job_taker, orderer_of_job};
 use super::resume::{SEAT_LEFT, seat_left};
 use super::row::{job, noted_line, publish};
 use super::seats::give_up_seat;
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::road;
 use agency_server::road::{Closed, Road};
 use serde_json::Value;
+use server_base::now_ms;
 use store::run;
 
 /// That a job waits, with what it waits for and the sentence that says it (`docs/api.md`, 「assignments and
 /// jobs」), or no longer does: its `heldFor`, its kind and the one thing that kind names written, the moment its
 /// wait begun marked where none stands, the job published, and its item's orderer told of the wait where `tell`
 /// says this is where the wait begins.
-pub async fn hold_job(ground: &Ground, id: i64, hold: Option<agency_server::job_hold::Hold>, tell: bool) {
+pub async fn hold_job(ground: &Ground, id: i64, hold: Option<server_base::job_hold::Hold>, tell: bool) {
   let (why, kind, of) = match &hold {
     Some(hold) => (Some(hold.why.clone()), Some(hold.kind), hold.of.clone()),
     None => (None, None, None),
@@ -136,7 +136,7 @@ pub(super) async fn wait_for_road(
   hold_job(
     ground,
     job.id,
-    Some(agency_server::job_hold::Hold::bare(agency_server::job_hold::ROAD, resolution.brief())),
+    Some(server_base::job_hold::Hold::bare(server_base::job_hold::ROAD, resolution.brief())),
     resolution.reopens_at().is_none(),
   )
   .await;
@@ -230,8 +230,8 @@ pub(super) async fn wait_for_supply(
     hold_job(
       ground,
       job.id,
-      Some(agency_server::job_hold::Hold::bare(
-        agency_server::job_hold::SUPPLY,
+      Some(server_base::job_hold::Hold::bare(
+        server_base::job_hold::SUPPLY,
         closed.sentence.clone(),
       )),
       true,

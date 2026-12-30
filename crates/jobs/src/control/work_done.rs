@@ -16,11 +16,11 @@ use crate::pipeline_graph::{Progress, State};
 
 use crate::control::{bad_request, refused, result_files};
 use agency_server::control::{Bearer, Call, Refused, Route, answer};
-use agency_server::job_facts::kept;
 use agency_server::order_run::dispatch;
 use agency_server::places::Ground;
 use agency_server::relations::{Kind, Relation};
 use agency_server::run_acting::{self, Needs};
+use server_base::job_facts::kept;
 
 /// The job working in a run, as a route a job's own program calls finds it: a starting or running job by its own
 /// run, or a job waiting on its branches by the run of one, with its id, the checkout it runs in and its holder. A
@@ -221,7 +221,7 @@ impl Route for SayDone {
     }
 
     for name in &part_repositories {
-      if agency_server::repositories::named(&call.ground().db, name).await?.is_none() {
+      if server_base::repositories::named(&call.ground().db, name).await?.is_none() {
         return Err(bad_request(format!("a part names the repository {name}, which agency does not know")));
       }
     }
@@ -255,7 +255,7 @@ impl Route for SayDone {
 
     // Each is kept under the repository's own name, which is what its branch's files are compared under.
     for change in &mut changes {
-      let Some(known) = agency_server::repositories::named(&call.ground().db, &change.repository).await?
+      let Some(known) = server_base::repositories::named(&call.ground().db, &change.repository).await?
       else {
         return Err(bad_request(format!(
           "a file to be changed names the repository {}, which agency does not know",
@@ -312,4 +312,20 @@ impl Route for SayDone {
   }
 }
 
-agency_server::moved!(SayDone);
+agency_server::moved!(SayDone {
+  id: "createWorkDone",
+  tag: "assignments",
+  summary: "Say, from a running job, that the step its send works is done, naming the checks owed once the change is live and the files made for whoever asked: kept with where each checkout the job holds stands, for the send's end to take, and refused while a checkout holds files no commit took or while a work check fails, with the words of each failed check. Asked with the control token or a unit's key, or with the job's own session token.",
+  body: WorkDoneAsk,
+  answers: [201: WorkDone],
+  codes: [
+    "bad-request",
+    "not-this-job",
+    "no-job",
+    "uncommitted",
+    "checks-failed",
+    "checks-unread",
+    "close-names-no-check",
+    "result-outside",
+  ],
+});

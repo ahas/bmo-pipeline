@@ -657,7 +657,7 @@ async fn a_job_s_send_in_a_pane_of_its_own_stays_kept_through_every_pass_and_is_
   let (peers, vars) = crate::support::peers::stand().await;
   let note = "Also update the operator's guide.";
 
-  agency_server::queue::settings::set(scratch.db(), agency_jobs::watches::job_events::CURSOR_KEY, "10")
+  server_base::settings::set(scratch.db(), agency_jobs::watches::job_events::CURSOR_KEY, "10")
     .await
     .unwrap();
   peers.lock().unwrap().events = vec![json!({

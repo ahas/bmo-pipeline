@@ -10,17 +10,17 @@ use super::{
   UNUSED_TOLD_PREFIX, room_of,
 };
 use crate::job_notices;
-use agency_server::Refusal;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::queue::orderer::{JobService, Orderer, ordered_by_of};
-use agency_server::queue::settings;
 use agency_server::role_agents::RoleAgent;
 use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
 use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
+use server_base::Refusal;
+use server_base::settings;
 use std::collections::{BTreeMap, BTreeSet};
 use tool_call::account_service::AccountService;
 

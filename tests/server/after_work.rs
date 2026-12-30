@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 
 use agency_jobs::after_work::{attached, with_memories};
-use agency_server::peers::brain::{Brain, BrainReset, Made, Rendered};
-use agency_server::peers::{Asking, PeerFault};
+use peers::brain::{Brain, BrainReset, Made, Rendered};
+use peers::{Asking, PeerFault};
 use serde_json::{Value, json};
 
 /// A brain that answers each item's memories from `held`, faults where `down`, and writes down each read.

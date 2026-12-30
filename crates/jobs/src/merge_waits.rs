@@ -252,7 +252,7 @@ pub async fn mark_merged(service: &JobService, item: &Value) -> Result<(), Strin
   let Some(id) = item["id"].as_i64().filter(|_| !item["labels"][MERGED_LABEL].is_string()) else {
     return Ok(());
   };
-  let now = agency_server::now_ms().to_string();
+  let now = server_base::now_ms().to_string();
 
   service.merge_labels(&[id], &[(MERGED_LABEL, Some(&now))]).await
 }

@@ -7,7 +7,6 @@
 use agency_jobs::watches::closes;
 use agency_jobs::watches::queue_idle::{Open, held, idle_agents};
 use agency_jobs::watches::resting::{Reading, mark};
-use agency_server::deployed::checkouts_by_name;
 use agency_server::order_run::dispatch;
 use agency_server::order_run::dispatch::{Asked, Wanted};
 use agency_server::run_waits::in_command;
@@ -15,6 +14,7 @@ use agency_server::run_waits::read_calls;
 use agency_server::run_waits::released;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
+use server_base::deployed::checkouts_by_name;
 
 use crate::support::grounds::{deepseek_balance, let_in_seat, seeded};
 use crate::support::rows::repository;
@@ -68,7 +68,7 @@ async fn job(scratch: &Scratch, id: i64, item: i64, worker: &str, state: &str, a
 // The agent as every place that asks reads it, with `open` the item it could take: whether the standing reads it
 // carrying nothing, the idle notice offers it the item, the launch takes it and the agents' route shows it free.
 async fn free_everywhere(db: &DatabaseConnection, agent: &str, open: Open) -> (bool, bool, bool, bool) {
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open], None).await.unwrap();
+  let standing = held(db, &peers::machines::NoMachines, vec![open], None).await.unwrap();
   let idle = idle_agents(&standing).iter().any(|idle| idle.agent.name == agent);
   let launch = agency_server::agent_capacity::carried(db, Some(agent)).await.unwrap().takes_more(agent);
   let route = !agency_server::role_agents::busy(db, "worker")
@@ -237,18 +237,18 @@ async fn a_job_waiting_for_a_road_or_a_supply_frees_its_agent_and_one_waiting_fo
 
   assert_eq!(first.seat.as_deref(), Some(agent));
 
-  hold(Some(agency_server::job_hold::SEAT)).await;
+  hold(Some(server_base::job_hold::SEAT)).await;
   assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, BUSY);
 
   // The wait for a road or a supply gives the request back; until it does, the request alone keeps the agent busy.
-  hold(Some(agency_server::job_hold::ROAD)).await;
+  hold(Some(server_base::job_hold::ROAD)).await;
   assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, BUSY);
 
   dispatch::finish(db, &ground.events, &first.token, "released: the job waits", true)
     .await
     .unwrap();
 
-  for kind in [agency_server::job_hold::ROAD, agency_server::job_hold::SUPPLY] {
+  for kind in [server_base::job_hold::ROAD, server_base::job_hold::SUPPLY] {
     hold(Some(kind)).await;
     assert_eq!(free_everywhere(db, agent, item_for(92, "second", agent)).await, FREE, "{kind}");
   }

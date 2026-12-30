@@ -21,11 +21,11 @@ use crate::watches::deploy_stalls;
 use crate::watches::deploy_stalls::{Stall, Wait};
 use crate::watches::goal_waits;
 use crate::watches::goal_waits::Chain;
-use agency_server::deployed::deploy_root;
-use agency_server::deployed::held_by;
-use agency_server::deployed::read_json;
 use agency_server::queue::orderer::JobService;
-use agency_server::queue::settings;
+use server_base::deployed::deploy_root;
+use server_base::deployed::held_by;
+use server_base::deployed::read_json;
+use server_base::settings;
 
 /// The settings row the moment of the last flush stands in, in epoch milliseconds.
 pub const LAST_KEY: &str = "deploy_flush_last";
@@ -538,11 +538,11 @@ pub async fn follow(
 
 /// One read of the follow-on at the present moment; a test's ground reads nothing.
 pub async fn followed(ground: &agency_server::places::Ground, state: &Follow) {
-  if agency_server::peers::named::test_ground(ground.vars()) {
+  if peers::named::test_ground(ground.vars()) {
     return;
   }
 
-  let checkouts = agency_server::deployed::local_checkouts(&ground.db).await;
+  let checkouts = server_base::deployed::local_checkouts(&ground.db).await;
 
   if let Err(why) = follow(&ground.db, ground.vars(), &checkouts, &ground.roots.home, &Testbed, state).await
   {
@@ -552,11 +552,11 @@ pub async fn followed(ground: &agency_server::places::Ground, state: &Follow) {
 
 /// One read of this machine's repositories at the present moment; a test's ground reads nothing.
 pub async fn pass(ground: &agency_server::places::Ground) {
-  if agency_server::peers::named::test_ground(ground.vars()) {
+  if peers::named::test_ground(ground.vars()) {
     return;
   }
 
-  let checkouts = agency_server::deployed::local_checkouts(&ground.db).await;
+  let checkouts = server_base::deployed::local_checkouts(&ground.db).await;
   let minutes = agency_server::notice_settings::deploy_flush_minutes(ground).await;
 
   if let Err(why) = flush(
@@ -564,7 +564,7 @@ pub async fn pass(ground: &agency_server::places::Ground) {
     ground.vars(),
     &checkouts,
     &ground.roots.home,
-    agency_server::now_ms(),
+    server_base::now_ms(),
     minutes,
     &Testbed,
   )

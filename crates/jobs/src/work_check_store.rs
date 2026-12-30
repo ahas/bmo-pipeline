@@ -4,8 +4,8 @@
 use sea_orm::DatabaseConnection;
 use store::{Fault, all, one, run};
 
-use agency_server::now_ms;
 use bmo_agency_client::{WorkCheck, WorkCheckChange, WorkCheckCreate};
+use server_base::now_ms;
 
 fn read(row: &sea_orm::QueryResult) -> Result<WorkCheck, Fault> {
   let text: String = row.try_get("", "repositories")?;

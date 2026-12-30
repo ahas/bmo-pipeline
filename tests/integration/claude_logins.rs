@@ -29,14 +29,14 @@ use agency_server::job_run::claude::send::{JobMoves, JobWaits};
 use agency_server::job_run::claude::walk::{Attempt, PassedOver, Walking, on_accounts};
 use agency_server::keepalive::logins::{node_token_refused, retire_closed};
 use agency_server::lines::pieces::walked_login;
-use agency_server::now_ms;
 use agency_server::places::{Ground, locks};
 use agency_server::rest;
 use agency_server::rest::{DeploymentResting, RestKind, clear_passed_rests, watch_silence};
-use agency_server::run_log::{RunLog, Target};
 use common::Scratch;
 use harness_providers::Machine;
+use run_log::{RunLog, Target};
 use serde_json::json;
+use server_base::now_ms;
 use usage_windows::{Keeping, Slot, Window};
 
 const HOUR: i64 = 3_600;
@@ -896,7 +896,7 @@ impl Second {
       db: bench.scratch.db().clone(),
       log: RunLog::new(Target {
         agent: "worker".to_owned(),
-        kind: agency_server::run_log::AgentKind::Unnamed,
+        kind: run_log::AgentKind::Unnamed,
         run: format!("job-{SECOND_JOB}"),
         chat_id: None,
         job_id: Some(SECOND_JOB),
@@ -1115,7 +1115,7 @@ impl<'b> Refusing<'b> {
       ground: &bench.ground,
       log: RunLog::new(Target {
         agent: "coder".to_owned(),
-        kind: agency_server::run_log::AgentKind::Unnamed,
+        kind: run_log::AgentKind::Unnamed,
         run: format!("job-{REFUSED_JOB}"),
         chat_id: None,
         job_id: Some(REFUSED_JOB),

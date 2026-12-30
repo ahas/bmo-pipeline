@@ -5,16 +5,17 @@
 use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 
-use agency_server::config::{Config, PeerAddresses};
-use agency_server::peers::brain::{BrainReset, Made};
-use agency_server::peers::gate::Gate;
-use agency_server::peers::machines::{NodeKind, of_machine};
-use agency_server::peers::{Asking, PeerFault, Peers};
+use agency_server::config::Config;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
+use peers::PeerAddresses;
+use peers::brain::{BrainReset, Made};
+use peers::gate::Gate;
+use peers::machines::{NodeKind, of_machine};
+use peers::{Asking, PeerFault, Peers};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -463,10 +464,7 @@ async fn the_node_service_is_asked_for_its_standing_and_heard_telling_changes() 
   let alerts = &machine.standing.as_ref().unwrap().alerts;
 
   assert_eq!(alerts.len(), 1);
-  assert!(matches!(
-    alerts[0],
-    agency_server::peers::machines::Alert::Memory { full_pct: 12.5, .. }
-  ));
+  assert!(matches!(alerts[0], peers::machines::Alert::Memory { full_pct: 12.5, .. }));
 
   let calls = taken(&calls);
 

@@ -29,14 +29,14 @@ use crate::watches::closes;
 use crate::watches::closes::Close;
 use crate::watches::deploy_failures::{Judgement, judged};
 use crate::watches::goal_waits;
-use agency_server::deployed::deploy_root;
-use agency_server::deployed::held_by;
-use agency_server::deployed::local_checkouts;
-use agency_server::deployed::read_json;
 use agency_server::places::Ground;
 use agency_server::queue::merge_order;
 use agency_server::queue::orderer::JobService;
 use bmo_agency_client::GoalWait;
+use server_base::deployed::deploy_root;
+use server_base::deployed::held_by;
+use server_base::deployed::local_checkouts;
+use server_base::deployed::read_json;
 
 /// The item was not read: the job service did not answer for it, so nothing of it is known.
 pub const UNREAD: &str = "unread";
@@ -148,10 +148,10 @@ impl Job {
     let named = self.kind.as_ref()?.kind.as_str();
 
     match named {
-      agency_server::job_hold::SEAT | agency_server::job_hold::CHECKOUT | agency_server::job_hold::ROOM => {
+      server_base::job_hold::SEAT | server_base::job_hold::CHECKOUT | server_base::job_hold::ROOM => {
         Some(WAITING_SEAT)
       }
-      agency_server::job_hold::ROAD | agency_server::job_hold::SUPPLY | agency_server::job_hold::CARD => {
+      server_base::job_hold::ROAD | server_base::job_hold::SUPPLY | server_base::job_hold::CARD => {
         Some(WAITING_MODEL)
       }
       _ => None,
@@ -376,7 +376,7 @@ fn carried_parts(parts: &[take::Part], comes: Vec<Option<bool>>) -> Vec<Value> {
 /// Each job held for a seat given the oldest of its stage waits, whatever it says, as the reading of what a job
 /// waits on wants it.
 async fn give_stages(db: &DatabaseConnection, jobs: &mut BTreeMap<i64, Job>) {
-  let seated = |job: &Job| job.kind.as_ref().is_some_and(|held| held.kind == agency_server::job_hold::SEAT);
+  let seated = |job: &Job| job.kind.as_ref().is_some_and(|held| held.kind == server_base::job_hold::SEAT);
 
   if !jobs.values().any(seated) {
     return;
@@ -395,7 +395,7 @@ async fn give_stages(db: &DatabaseConnection, jobs: &mut BTreeMap<i64, Job>) {
 async fn stage_waits_of(db: &DatabaseConnection, jobs: &BTreeMap<i64, Job>) -> BTreeMap<i64, StageWait> {
   let seated: BTreeMap<i64, i64> = jobs
     .iter()
-    .filter(|(_, job)| job.kind.as_ref().is_some_and(|held| held.kind == agency_server::job_hold::SEAT))
+    .filter(|(_, job)| job.kind.as_ref().is_some_and(|held| held.kind == server_base::job_hold::SEAT))
     .map(|(item, job)| (job.id, *item))
     .collect();
   let mut found = BTreeMap::new();
@@ -733,7 +733,7 @@ async fn last_run_holds(
 /// job service does not answer for stands as `unread`, and so does every item whose place a job of it would
 /// decide where the store did not answer the jobs at all.
 pub async fn read(ground: &Ground, items: &[i64]) -> Value {
-  let read_at = agency_server::now_ms();
+  let read_at = server_base::now_ms();
   let service = JobService::of(ground.vars());
   let (held, under_way, last_ends) = tokio::join!(
     listed(service.as_ref(), items),

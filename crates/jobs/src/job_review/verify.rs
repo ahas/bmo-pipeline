@@ -551,9 +551,7 @@ async fn keep_findings(
   let key = work_checks::kept_key(id);
 
   if findings.is_empty() {
-    return agency_server::queue::settings::forget(db, &key)
-      .await
-      .map_err(|why| Refused::failed(why.detail));
+    return server_base::settings::forget(db, &key).await.map_err(|why| Refused::failed(why.detail));
   }
 
   let kept = serde_json::to_string(&work_checks::Kept {
@@ -562,7 +560,7 @@ async fn keep_findings(
   })
   .map_err(Refused::failed)?;
 
-  agency_server::queue::settings::set(db, &key, &kept)
+  server_base::settings::set(db, &key, &kept)
     .await
     .map_err(|why| Refused::failed(why.detail))
 }
@@ -577,7 +575,7 @@ async fn checks_told(
   verdict: Option<&Verdict>,
 ) -> Result<String, String> {
   let heads = held_heads(&ground.db, id, standing).await;
-  let kept = agency_server::queue::settings::get(&ground.db, &work_checks::kept_key(id))
+  let kept = server_base::settings::get(&ground.db, &work_checks::kept_key(id))
     .await
     .map_err(|why| why.detail)?
     .and_then(|kept| serde_json::from_str::<work_checks::Kept>(&kept).ok())

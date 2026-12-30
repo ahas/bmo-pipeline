@@ -4,9 +4,9 @@ use super::stages::stage_seats_of;
 use crate::watches::queue_idle::account_of;
 use agency_server::agent_roles::AgentRole;
 use agency_server::places::Ground;
-use agency_server::repositories::Pin;
 use agency_server::role_agents::{RoleAgent, Taker};
 use serde_json::Value;
+use server_base::repositories::Pin;
 use store::one;
 
 // The roads of the seats the line may let a stage naming no agent in on, every seat's first before any's second:
@@ -63,7 +63,7 @@ pub(super) async fn job_taker(ground: &Ground, job: &Carried<'_>) -> Result<Take
 pub(super) async fn worker_node(
   ground: &Ground,
   worker: &str,
-) -> Result<Option<String>, agency_server::Refusal> {
+) -> Result<Option<String>, server_base::Refusal> {
   Ok(
     agency_server::queue::workers::worker_row(&ground.db, worker)
       .await?
@@ -162,7 +162,7 @@ pub(super) async fn launch_orderer(
 /// launch the ordered take carried out names the seat it ran on as its holder
 /// (docs/agent-control.md, 「A free seat asks for the top item of its place」).
 pub async fn orderer_of_job(ground: &Ground, id: i64) -> Result<String, String> {
-  let orderer = agency_server::job_facts::ORDERER_SQL;
+  let orderer = server_base::job_facts::ORDERER_SQL;
   let row = one(
     &ground.db,
     &format!(r#"SELECT {orderer} AS "orderer" FROM "jobs" j WHERE j."id" = $1"#),

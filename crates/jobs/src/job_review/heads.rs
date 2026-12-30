@@ -40,7 +40,7 @@ pub(super) struct HandedClose {
 }
 
 pub(super) async fn handed_close(db: &DatabaseConnection, job: i64) -> Option<HandedClose> {
-  match agency_server::queue::settings::get(db, &handed_close_key(job)).await {
+  match server_base::settings::get(db, &handed_close_key(job)).await {
     Ok(kept) => kept.and_then(|kept| serde_json::from_str(&kept).ok()),
     Err(why) => {
       eprintln!("job {job}: the close it was handed was not read: {}", why.detail);
@@ -57,19 +57,19 @@ pub(super) async fn set_handed_close(
 ) -> Result<(), Refused> {
   let handed = serde_json::to_string(handed).map_err(Refused::failed)?;
 
-  agency_server::queue::settings::set(db, &handed_close_key(job), &handed)
+  server_base::settings::set(db, &handed_close_key(job), &handed)
     .await
     .map_err(|why| Refused::failed(why.detail))
 }
 
 pub(super) async fn forget_handed_close(db: &DatabaseConnection, job: i64) -> Result<(), Refused> {
-  agency_server::queue::settings::forget(db, &handed_close_key(job))
+  server_base::settings::forget(db, &handed_close_key(job))
     .await
     .map_err(|why| Refused::failed(why.detail))
 }
 
 async fn read_work_heads(db: &DatabaseConnection, job: i64) -> Result<BTreeMap<String, String>, String> {
-  let kept = agency_server::queue::settings::get(db, &work_heads_key(job))
+  let kept = server_base::settings::get(db, &work_heads_key(job))
     .await
     .map_err(|why| format!("the heads its words named were not read: {}", why.detail))?;
 
@@ -91,7 +91,7 @@ async fn set_work_heads(
 ) -> Result<(), Refused> {
   let kept = serde_json::to_string(kept).map_err(Refused::failed)?;
 
-  agency_server::queue::settings::set(db, &work_heads_key(job), &kept)
+  server_base::settings::set(db, &work_heads_key(job), &kept)
     .await
     .map_err(|why| Refused::failed(why.detail))
 }
@@ -124,7 +124,7 @@ pub(super) async fn keep_work_heads(
 async fn takes_place(checkout: &std::path::Path, head: &str, before: &str) -> bool {
   use crate::watches::deploy_flush::Deployments as _;
 
-  if agency_server::deployed::held_by(checkout, before, head).await == Some(true) {
+  if server_base::deployed::held_by(checkout, before, head).await == Some(true) {
     return true;
   }
 
@@ -155,7 +155,7 @@ pub(super) async fn let_carried_heads_go(
     let Some(commit) = kept.get(&reading.repository) else { continue };
     let Ok(Some(head)) = reading.commit(standing.item).await else { continue };
 
-    if agency_server::deployed::held_by(&reading.folder, commit, &head).await == Some(true) {
+    if server_base::deployed::held_by(&reading.folder, commit, &head).await == Some(true) {
       kept.remove(&reading.repository);
     }
   }
@@ -401,7 +401,7 @@ async fn owed_commit(
 
   if let Some(left) = left {
     let carried = match &head {
-      Some(head) => agency_server::deployed::held_by(folder, left, head).await == Some(true),
+      Some(head) => server_base::deployed::held_by(folder, left, head).await == Some(true),
       None => false,
     };
 
@@ -464,14 +464,14 @@ async fn git_answer(checkout: &Path, args: &[&str]) -> Result<Option<String>, St
 // Whether the remote's main, standing at `main`, holds `commit`; none where git cannot tell. A main another merge
 // moved on may not stand in the checkout yet, so it is fetched before the commit counts as outside it.
 pub(crate) async fn main_holds(checkout: &std::path::Path, commit: &str, main: &str) -> Option<bool> {
-  let held = agency_server::deployed::held_by(checkout, commit, main).await;
+  let held = server_base::deployed::held_by(checkout, commit, main).await;
 
   if held.is_some() {
     return held;
   }
 
   deploy_flush::fetch_main(checkout).await;
-  agency_server::deployed::held_by(checkout, commit, main).await
+  server_base::deployed::held_by(checkout, commit, main).await
 }
 
 // Whether main, standing at `main`, holds what `commit` changes, though a rebase gave it another name there; none
@@ -658,7 +658,7 @@ pub(super) async fn checkout_repository(db: &DatabaseConnection, worker: &str) -
 }
 
 async fn repository_name(db: &DatabaseConnection, worker: &str, path: &std::path::Path) -> String {
-  if let Some(declared) = agency_server::deployed::declared_name(path) {
+  if let Some(declared) = server_base::deployed::declared_name(path) {
     return declared;
   }
 

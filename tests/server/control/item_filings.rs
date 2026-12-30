@@ -589,7 +589,7 @@ async fn job_service() -> (String, Arc<Mutex<Vec<Raised>>>) {
         let id = 9 + raised.len();
 
         raised.push(Raised {
-          at: agency_server::now_ms(),
+          at: server_base::now_ms(),
           acting: headers
             .get(bmo_job_client::ACTING_HEADER)
             .and_then(|one| one.to_str().ok())

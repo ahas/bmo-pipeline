@@ -486,7 +486,7 @@ async fn opening(ground: &Ground, id: i64, key: &str) -> Result<Option<Opened>, 
 
   // A send going out has said nothing yet of its work being done, and a stop left standing over its run's name by a
   // process that ended before taking it back would refuse it.
-  agency_server::queue::settings::forget(&ground.db, &job_review::said_done_key(id, Some(key)))
+  server_base::settings::forget(&ground.db, &job_review::said_done_key(id, Some(key)))
     .await
     .map_err(|why| why.detail)?;
   agency_server::queue::cancels::take_back(&ground.db, &run_name(id, key))

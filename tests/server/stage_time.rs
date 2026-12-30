@@ -278,7 +278,7 @@ impl Stand {
   }
 
   async fn accounts(&self) -> Option<Value> {
-    let kept = agency_server::queue::settings::get(self.scratch.db(), &format!("{ACCOUNTS_KEY}61")).await;
+    let kept = server_base::settings::get(self.scratch.db(), &format!("{ACCOUNTS_KEY}61")).await;
 
     kept.unwrap().map(|kept| serde_json::from_str(&kept).unwrap())
   }
@@ -352,7 +352,7 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
 
   stand.change(r#"UPDATE "jobs" SET "state" = 'ended'"#).await;
   stand
-    .change(&format!(r#"UPDATE "jobs" SET "ended_at" = {}"#, agency_server::now_ms()))
+    .change(&format!(r#"UPDATE "jobs" SET "ended_at" = {}"#, server_base::now_ms()))
     .await;
 
   let summed = |part: &str| -> i64 {
@@ -362,7 +362,7 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
   let db = stand.scratch.db();
 
   // A record past its days goes as the ended job's own is written.
-  agency_server::queue::settings::set(
+  server_base::settings::set(
     db,
     &format!("{TIMES_KEY}5"),
     r#"{"queueMs":1,"modelMs":1,"checksMs":0,"otherMs":0,"endedAt":1}"#,
@@ -372,7 +372,7 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
   stand.read(8, 8, &working, &lines).await;
   assert_eq!(stand.accounts().await, None);
 
-  let kept = agency_server::queue::settings::get(db, &format!("{TIMES_KEY}61"))
+  let kept = server_base::settings::get(db, &format!("{TIMES_KEY}61"))
     .await
     .unwrap()
     .unwrap();
@@ -384,7 +384,7 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
     "{time}"
   );
   assert!(
-    agency_server::queue::settings::get(db, &format!("{TIMES_KEY}5"))
+    server_base::settings::get(db, &format!("{TIMES_KEY}5"))
       .await
       .unwrap()
       .is_none()

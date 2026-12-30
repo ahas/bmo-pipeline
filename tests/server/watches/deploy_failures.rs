@@ -14,10 +14,10 @@ use agency_jobs::stage_time::Line;
 use agency_jobs::watches::deploy_failures::{
   Failure, Judgement, Root, STATE_KEY, State, Units, event_line, from_event, judged, watched,
 };
-use agency_server::peers::brain::NoBrain;
-use agency_server::queue::settings;
+use peers::brain::NoBrain;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
+use server_base::settings;
 
 use crate::server::after_work::Held;
 use crate::support::git::git_in;
@@ -581,7 +581,7 @@ async fn a_running_deployment_past_its_time_is_warned_of_to_each_orderer_and_its
     repository: "web".to_owned(),
   }];
   let units = StandIn::default();
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
   let mut running = record("bmo-deploy-9", &head, Value::Null);
 
   // Begun 40 minutes ago, its check under way for 20 of them.

@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agency_server::clock::every;
 use agency_server::control::Front;
 use agency_server::places::Ground;
 use policy::job_notices::JOB_NOTICES;
@@ -11,6 +10,7 @@ use policy::machine_room::MACHINE_ROOM;
 use policy::queue_idle::QUEUE_IDLE;
 use policy::resting::RESTING;
 use policy::stage_time::STAGE_TIME;
+use server_base::clock::every;
 
 use crate::control::work;
 use crate::places::item_sweep::{StoreCluster, Sweep};

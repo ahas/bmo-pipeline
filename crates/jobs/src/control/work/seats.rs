@@ -8,13 +8,13 @@ use crate::control::resumed_seats::busy_stage_left;
 use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
-use agency_server::now_ms;
 use agency_server::order::Entry;
 use agency_server::order_run::dispatch;
 use agency_server::order_run::dispatch::Request;
 use agency_server::places::Ground;
 use policy::job_review::Node;
 use sea_orm::ConnectionTrait;
+use server_base::now_ms;
 use store::{all, one, run};
 
 // What a job waiting for a seat of its role is held for: the job that keeps the agent it names, where one does,
@@ -144,7 +144,7 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
     Some(held) => held,
     None => seat_hold_words(ground, id, role, Some(agent)).await,
   };
-  let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, agent, why);
+  let hold = server_base::job_hold::Hold::naming(server_base::job_hold::SEAT, agent, why);
 
   hold_job(ground, id, Some(hold), true).await;
 
@@ -156,7 +156,7 @@ async fn seat_held_words(ground: &Ground, id: i64, behind: &str) -> Option<Strin
   one(
     &ground.db,
     r#"SELECT "held_for" FROM "jobs" WHERE "id" = $1 AND "held_kind" = $2 AND "held_of" = $3"#,
-    vec![id.into(), agency_server::job_hold::SEAT.into(), behind.into()],
+    vec![id.into(), server_base::job_hold::SEAT.into(), behind.into()],
   )
   .await
   .ok()
@@ -385,7 +385,7 @@ async fn waited_in_line(
         },
         None => seat_hold_words(ground, id, asked.wanted.role, None).await,
       };
-      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, behind, words);
+      let hold = server_base::job_hold::Hold::naming(server_base::job_hold::SEAT, behind, words);
 
       hold_job(ground, id, Some(hold), false).await;
       noted_line(ground, id, &format!("Waiting for {seat}")).await;

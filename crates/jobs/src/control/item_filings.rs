@@ -23,15 +23,15 @@ use policy::job_review::JOB_REVIEW;
 use serde_json::{Value, json};
 
 use agency_server::control::{Call, Refused, Route, answer};
-use agency_server::peers::named::address;
-use agency_server::peers::named::service_credential;
-use agency_server::peers::named::token;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::{
   ASKED_IN, JobService, ORDERED_BY, SUPERVISORS_TOKEN, SUPERVISORS_TOKEN_FILE, TOLD_IN,
 };
 use agency_server::queue::room_queue::{RoomPlace, RoomQueue, RoomQueueAnswer, RoomQueueAsk};
-use agency_server::repositories::named_by;
+use peers::named::address;
+use peers::named::service_credential;
+use peers::named::token;
+use server_base::repositories::named_by;
 
 use crate::control::work::{given_plan_of, launched_pipeline};
 use crate::given_plan::PLAN_LABEL;
@@ -561,7 +561,7 @@ impl Route for FileItem {
     let goes_to = assignee_of(&ask).map_err(unfit)?;
 
     if let Some(repository) = given(ask.repository.as_ref())
-      && agency_server::repositories::named(&call.ground().db, repository).await?.is_none()
+      && server_base::repositories::named(&call.ground().db, repository).await?.is_none()
     {
       return Err(
         Refused::new(StatusCode::UNPROCESSABLE_ENTITY, format!("no repository is named {repository}"))
@@ -571,11 +571,11 @@ impl Route for FileItem {
 
     // The repositories a change reaching several is lent at its launch, each one the store holds and no more than
     // one job's bound of checkouts (docs/api.md, 「assignments and jobs」).
-    let lent = agency_server::repositories::named_repositories(&labels);
+    let lent = server_base::repositories::named_repositories(&labels);
     let own = given(ask.repository.as_ref());
 
     for name in &lent {
-      if agency_server::repositories::named(&call.ground().db, name).await?.is_none() {
+      if server_base::repositories::named(&call.ground().db, name).await?.is_none() {
         return Err(
           Refused::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -645,7 +645,7 @@ impl Route for FileItem {
     let raised_from = conversation.is_empty().then(|| ConversationPiece {
       message_id: None,
       speaker_name: ask.agent_name.clone(),
-      at: Some(agency_server::now_ms()),
+      at: Some(server_base::now_ms()),
       text: ask.goal.clone(),
     });
     let item = item_of(&ask, asked, &conversation, place.as_ref()).map_err(unfit)?;
@@ -682,7 +682,7 @@ impl Route for FileItem {
         .await
         .map_err(|why| upstream(format!("whether this was filed already could not be read: {why}")))?;
 
-      if let Some(held) = filed_already(&ask, asked, &item, &open, agency_server::now_ms()) {
+      if let Some(held) = filed_already(&ask, asked, &item, &open, server_base::now_ms()) {
         return Err(already_filed(held, &ask, asked));
       }
     }
@@ -748,4 +748,25 @@ pub fn filing_credential(vars: &BTreeMap<String, String>) -> Option<credential::
   service_credential(vars, agency_server::queue::orderer::JOB_SERVICE, variable, file)
 }
 
-agency_server::moved!(FileItem);
+agency_server::moved!(FileItem {
+  id: "createItemFilings",
+  tag: "assignments-and-jobs",
+  summary: "File an item in the job service as a supervisor asks: the room it was asked in as the item's scope unless a queue's owner answers another, the repository it names as its assigneeName, ordered-by its own name, its supervisor's account as its account, and raised as that person's own word, so it opens at once.",
+  body: ItemFilingAsk,
+  answers: [201: ItemFiled],
+  codes: [
+    "bad-request",
+    "forbidden",
+    "unknown-repository",
+    "unknown-message",
+    "unknown-room",
+    "room-ambiguous",
+    "project-unnamed",
+    "agent-unnamed",
+    "unknown-agent",
+    "seat-refused",
+    "agent-ambiguous",
+    "no-candidate",
+    "upstream-failed",
+  ],
+});

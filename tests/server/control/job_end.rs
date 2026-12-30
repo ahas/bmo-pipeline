@@ -11,7 +11,6 @@ use agency_jobs::job_end::{delivered, delivered_with, instruction_body, order};
 use agency_jobs::job_leases::{Kept, pass};
 use agency_server::Service;
 use agency_server::config::Config;
-use agency_server::peers::brain::NoBrain;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::Orderer;
 use axum::body::Bytes;
@@ -19,6 +18,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use harness_providers::Machine;
+use peers::brain::NoBrain;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -574,7 +574,7 @@ async fn a_test_ground_reaches_no_peer_even_one_it_names() {
     &vars,
     &crate::support::gates::none(),
     std::path::Path::new("/nonexistent"),
-    &agency_server::peers::machines::NoMachines,
+    &peers::machines::NoMachines,
     &own,
   )
   .await

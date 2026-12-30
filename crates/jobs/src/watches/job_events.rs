@@ -28,9 +28,9 @@ use crate::watches::closes::Close;
 use crate::watches::goal_waits;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
-use agency_server::peers::gate::Gate;
 use agency_server::queue::orderer::{JobService, Orderer};
-use agency_server::queue::settings;
+use peers::gate::Gate;
+use server_base::settings;
 
 /// The settings row the number of the last event read stands in.
 pub const CURSOR_KEY: &str = "job_events_after";
@@ -227,7 +227,7 @@ async fn deploy_told(
       let stands = goal_waits::of_item(db, vars, service, data).await?;
       let body = job_notices::awaits_deploy(data, &waiting, &stands, &orderer);
       let notice = Notice::instruction(body, Keep::Kept);
-      let notice = match crate::job_rows::holds_item(db, id, agency_server::now_ms())
+      let notice = match crate::job_rows::holds_item(db, id, server_base::now_ms())
         .await
         .map_err(|why| why.detail)?
       {
@@ -258,7 +258,7 @@ const JOB_LEASE_GRACE_MS: i64 = 600_000;
 // Whether a job of agency's is at work on the item, or ended on it lately enough that a move of its lease is the
 // job's own.
 async fn job_holds(db: &DatabaseConnection, item: i64) -> Result<bool, String> {
-  crate::job_rows::holds_item(db, item, agency_server::now_ms() - JOB_LEASE_GRACE_MS)
+  crate::job_rows::holds_item(db, item, server_base::now_ms() - JOB_LEASE_GRACE_MS)
     .await
     .map_err(|why| why.detail)
 }

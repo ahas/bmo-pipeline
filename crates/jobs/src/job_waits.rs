@@ -22,15 +22,15 @@ use store::all;
 use crate::agency;
 use crate::merge_waits::SAID_PREFIX;
 use crate::queue::stage_waits::{self, StageWait};
-use agency_server::job_hold::ANSWER;
-use agency_server::job_hold::BACKGROUND_WORK;
-use agency_server::job_hold::CARD;
-use agency_server::job_hold::CHECKOUT;
-use agency_server::job_hold::COMMAND;
-use agency_server::job_hold::KINDS;
-use agency_server::job_hold::REVIEW;
-use agency_server::job_hold::ROOM;
-use agency_server::job_hold::SEAT;
+use server_base::job_hold::ANSWER;
+use server_base::job_hold::BACKGROUND_WORK;
+use server_base::job_hold::CARD;
+use server_base::job_hold::CHECKOUT;
+use server_base::job_hold::COMMAND;
+use server_base::job_hold::KINDS;
+use server_base::job_hold::REVIEW;
+use server_base::job_hold::ROOM;
+use server_base::job_hold::SEAT;
 
 /// What a hold on a row says, read back off it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,7 +326,7 @@ fn command_wait(wait: &RunWait) -> Option<Waiting> {
   let command = wait.command_run.as_ref()?;
   let span = policy::resting::RESTING.command_wait_seconds as i64 * 1000;
 
-  if agency_server::now_ms() - command.since < span {
+  if server_base::now_ms() - command.since < span {
     return None;
   }
 

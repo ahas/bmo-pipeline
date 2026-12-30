@@ -121,7 +121,7 @@ async fn closing(service: &JobService) -> Result<BTreeMap<i64, Vec<Close>>, Stri
 /// that event, change with the mark rather than waiting on a reload. A test's ground reads nothing; a reading of the
 /// closes that fails marks no job merged, and one of the run waits that fails leaves every mark as it stands.
 pub async fn pass(ground: &Ground) {
-  if agency_server::peers::named::test_ground(ground.vars()) {
+  if peers::named::test_ground(ground.vars()) {
     return;
   }
 

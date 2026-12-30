@@ -7,10 +7,10 @@ use super::stages::{
 use crate::control::gone_seats;
 use crate::pipeline_graph;
 use agency_server::places::Ground;
-use agency_server::repositories::StageSeat;
 use agency_server::role_agents::{ItemSeats, RoleAgent};
 use policy::job_review::JOB_REVIEW;
 use sea_orm::QueryResult;
+use server_base::repositories::StageSeat;
 use store::{one, run};
 
 const IMPLEMENTATION: &str = "implementation";

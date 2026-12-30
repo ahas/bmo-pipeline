@@ -1323,7 +1323,7 @@ fn the_policy_runs_its_three_stages_as_scout_coder_and_verifier() {
 // stage's own labels stand over them (docs/repositories.md, 「An agent an item names」).
 #[test]
 fn each_stage_takes_its_role_and_the_first_stage_takes_the_item_s_own_agent() {
-  use agency_server::repositories::stage_seat;
+  use server_base::repositories::stage_seat;
 
   let none = json!({});
   let first = stage_seat(&none, "investigation", "scout", true);

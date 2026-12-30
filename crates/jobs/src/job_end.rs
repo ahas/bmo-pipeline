@@ -18,9 +18,9 @@ use crate::after_work;
 use crate::job_notices::Order;
 use crate::job_review::{held_live_checks, kept_checks};
 use agency_server::outbox::{Keep, Notice};
-use agency_server::peers::brain::Brain;
-use agency_server::peers::named::test_ground;
 use agency_server::places::Ground;
+use peers::brain::Brain;
+use peers::named::test_ground;
 
 /// The label a waiting item keeps its waiting reason under: the reason kept at the moment a job's end was
 /// delivered, or a hold taken off, so an item back in the queue is never left without one (docs/api.md,
@@ -373,7 +373,7 @@ pub async fn unowed_ends(
     r#"SELECT "id" FROM "jobs" WHERE NOT "end_owed" AND "ended_at" <= $1
          AND "state" NOT IN ('starting', 'running', 'reviewing')
        ORDER BY "id""#,
-    vec![(agency_server::now_ms() - grace).into()],
+    vec![(server_base::now_ms() - grace).into()],
   )
   .await
   .map_err(|why| why.detail)?;

@@ -1,13 +1,13 @@
 use super::launch::holder_works_on;
 use super::row::{body, limit, missing, number, page, publish, text};
 use agency_server::control::{Call, Refused, Route, answer, bad};
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::queue::holds::{is_free, release_ended};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use sea_orm::QueryResult;
 use serde_json::{Value, json};
+use server_base::now_ms;
 use store::{all, one, run};
 
 /// One assignment as its routes answer it.
@@ -136,7 +136,7 @@ const NAMES_LISTED: usize = 12;
 /// The refusal of an assignee no repository holds a checkout by: the name it gave, and the repositories' names
 /// where they are few enough to list.
 async fn unknown_repository(db: &sea_orm::DatabaseConnection, assignee: &str) -> Result<Refused, Refused> {
-  let names: Vec<String> = agency_server::repositories::every(db)
+  let names: Vec<String> = server_base::repositories::every(db)
     .await?
     .into_iter()
     .map(|repository| repository.name)
@@ -200,7 +200,7 @@ async fn item_destination(
   // An item naming no repository goes to an empty workbench of the repository marked for host work, which is
   // added under the holder's account where none is; work of no account adds none (docs/worker-slots.md, 「Host
   // work」).
-  if let Some(host) = agency_server::repositories::host(&ground.db).await? {
+  if let Some(host) = server_base::repositories::host(&ground.db).await? {
     return Ok(host.name);
   }
 
@@ -208,7 +208,7 @@ async fn item_destination(
     return Err(no_host_of_no_account(item_id));
   };
 
-  match agency_server::repositories::host_or_added(&ground.db, &ground.roots.data, account).await? {
+  match server_base::repositories::host_or_added(&ground.db, &ground.roots.data, account).await? {
     Some(host) => Ok(host.name),
     None => Err(no_host(item_id)),
   }
@@ -330,7 +330,7 @@ impl Route for CreateAssignment {
     // A repository on this machine holds a support checkout of its own for every launch (docs/worker-slots.md,
     // 「A checkout for every launch」); a launch naming one checkout, and a repository on a node, take a free
     // checkout of those named.
-    if let Some(repository) = agency_server::repositories::named(db, assignee).await?
+    if let Some(repository) = server_base::repositories::named(db, assignee).await?
       && repository.name == assignee
       && repository.grows()
     {
@@ -425,7 +425,22 @@ pub(crate) async fn held(ground: &Ground, id: i64) -> Result<Value, Refused> {
   Ok(member)
 }
 
-agency_server::moved!(CreateAssignment);
+agency_server::moved!(CreateAssignment {
+  id: "createAssignments",
+  summary: "Assign a worker to an item for the harness holding it: the agency picks the worker from the item's content and the assignee it names, and holds it until its job starts and ends, or the harness releases it.",
+  body: AssignWorker,
+  answers: [200: Assignment, 201: Assignment],
+  codes: [
+    "bad-request",
+    "forbidden",
+    "unknown-repository",
+    "no-host-repository",
+    "checkout-held",
+    "machine-room-held",
+    "agent-busy",
+    "upstream-failed",
+  ],
+});
 
 /// The assignments, by holder, worker or state.
 pub struct ListAssignments;
@@ -477,7 +492,25 @@ impl Route for ListAssignments {
   }
 }
 
-agency_server::moved!(ListAssignments);
+agency_server::moved!(ListAssignments {
+  id: "listAssignments",
+  summary: "Worker assignments, by holder, worker or state.",
+  params: [
+    HOLDER_NAME_IN_QUERY,
+    REPOSITORY_NAME_IN_QUERY,
+    Param {
+      name: "state",
+      place: "query",
+      required: false,
+      kind: "string",
+      description: "",
+    },
+    AFTER_IN_QUERY,
+    LIMIT_IN_QUERY,
+  ],
+  answers: [200: AssignmentPage],
+  codes: ["bad-request"],
+});
 
 /// One assignment.
 pub struct ReadAssignment;
@@ -497,7 +530,13 @@ impl Route for ReadAssignment {
   }
 }
 
-agency_server::moved!(ReadAssignment);
+agency_server::moved!(ReadAssignment {
+  id: "readAssignmentsByAssignmentId",
+  summary: "One assignment.",
+  params: [ASSIGNMENT_ID_IN_PATH],
+  answers: [200: Assignment],
+  codes: ["not-found"],
+});
 
 /// Release an assignment.
 pub struct ChangeAssignment;
@@ -541,6 +580,13 @@ impl Route for ChangeAssignment {
   }
 }
 
-agency_server::moved!(ChangeAssignment);
+agency_server::moved!(ChangeAssignment {
+  id: "changeAssignmentsByAssignmentId",
+  summary: "Release an assignment.",
+  params: [ASSIGNMENT_ID_IN_PATH],
+  body: AssignmentChange,
+  answers: [200: Assignment],
+  codes: ["bad-request", "not-found", "conflict", "gone"],
+});
 
 // ---- jobs ----

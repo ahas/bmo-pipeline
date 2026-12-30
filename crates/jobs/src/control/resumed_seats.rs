@@ -1,8 +1,8 @@
 //! The seat a job takes again once its owner's answer ends the pause its review put it in (docs/job-review.md,
 //! 「The owner's word」). A parked job is promised no seat, so the agent it ran on may be at other work by then.
 
-use agency_server::job_hold::SEAT;
 use agency_server::places::Ground;
+use server_base::job_hold::SEAT;
 use store::one;
 
 use super::gone_seats::{NO_STAGE, Seeking, free_seat, is_gone, reseated, sought_model, waiting_for_seat};

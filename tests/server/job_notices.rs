@@ -9,8 +9,8 @@ use agency_jobs::job_notices::{
   owner_hears_failure, paused, question, question_due, question_settled, role_unknown, tell_waiting,
   unlaunchable, waiting,
 };
-use agency_server::peers::brain::NoBrain;
 use agency_server::queue::orderer::Orderer;
+use peers::brain::NoBrain;
 use serde_json::{Value, json};
 
 use crate::server::after_work::Held;
@@ -321,7 +321,7 @@ async fn standing_job(
         item.into(),
         format!("job-{id}").into(),
         state.into(),
-        (agency_server::now_ms() - started_ago_ms).into(),
+        (server_base::now_ms() - started_ago_ms).into(),
         held.map(str::to_owned).into(),
       ],
     )
@@ -450,15 +450,7 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
     .unwrap()
     .items
     .insert(70, item(70, "leased", json!({ "scope": "-700", "labels": { "ordered-by": "other" } })));
-  reviewing(
-    &scratch,
-    70,
-    70,
-    agency_server::now_ms() - 20 * MINUTE,
-    Some("the goal's language"),
-    None,
-  )
-  .await;
+  reviewing(&scratch, 70, 70, server_base::now_ms() - 20 * MINUTE, Some("the goal's language"), None).await;
 
   assert_eq!(long_reviews(scratch.db(), &vars).await.unwrap(), 1);
 
@@ -486,7 +478,7 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
   scratch
     .run(
       r#"UPDATE "jobs" SET "review_since" = $1 WHERE "id" = 70"#,
-      vec![(agency_server::now_ms() - 40 * MINUTE).into()],
+      vec![(server_base::now_ms() - 40 * MINUTE).into()],
     )
     .await;
 
@@ -521,15 +513,7 @@ async fn a_review_standing_with_no_send_is_told_again_then_raised_to_the_owner()
     .unwrap()
     .items
     .insert(73, item(73, "leased", json!({ "scope": "project:p", "roomId": -940 })));
-  reviewing(
-    &scratch,
-    73,
-    73,
-    agency_server::now_ms() - 40 * MINUTE,
-    Some("the goal's language"),
-    None,
-  )
-  .await;
+  reviewing(&scratch, 73, 73, server_base::now_ms() - 40 * MINUTE, Some("the goal's language"), None).await;
   long_reviews(scratch.db(), &vars).await.unwrap();
 
   let told = peers.lock().unwrap().instructed();
@@ -625,15 +609,7 @@ async fn a_review_waiting_past_its_park_span_gives_its_checkout_up_and_tells_its
   let (peers, vars) = stand().await;
 
   peers.lock().unwrap().items.insert(72, item(72, "leased", json!({ "scope": "-720" })));
-  reviewing(
-    &scratch,
-    72,
-    72,
-    agency_server::now_ms() - 70 * MINUTE,
-    Some("the goal's language"),
-    None,
-  )
-  .await;
+  reviewing(&scratch, 72, 72, server_base::now_ms() - 70 * MINUTE, Some("the goal's language"), None).await;
   scratch
     .run(
       r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
@@ -726,8 +702,8 @@ async fn waiting_since(scratch: &Scratch, id: i64, since_ago_ms: i64, told_ago_m
     .run(
       r#"UPDATE "jobs" SET "wait_since" = $1, "wait_told_at" = $2 WHERE "id" = $3"#,
       vec![
-        (agency_server::now_ms() - since_ago_ms).into(),
-        told_ago_ms.map(|ago| agency_server::now_ms() - ago).into(),
+        (server_base::now_ms() - since_ago_ms).into(),
+        told_ago_ms.map(|ago| server_base::now_ms() - ago).into(),
         id.into(),
       ],
     )

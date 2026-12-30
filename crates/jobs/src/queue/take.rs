@@ -538,7 +538,7 @@ pub async fn pass(
 
   let live: BTreeSet<i64> = all(
     db,
-    &format!(r#"SELECT "id" FROM "jobs" WHERE "state" IN {}"#, agency_server::job_facts::LIVE),
+    &format!(r#"SELECT "id" FROM "jobs" WHERE "state" IN {}"#, server_base::job_facts::LIVE),
     vec![],
   )
   .await
@@ -701,7 +701,7 @@ pub async fn pass(
 pub async fn look(front: &Arc<Front>) -> Result<(), String> {
   let outcome = looked(front).await;
 
-  front.take_stall().noted(&outcome, agency_server::now_ms());
+  front.take_stall().noted(&outcome, server_base::now_ms());
 
   outcome
 }
@@ -726,7 +726,7 @@ async fn looked(front: &Arc<Front>) -> Result<(), String> {
     &standing.carrying,
   )
   .await;
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   standing.judged_by(&reading);
   standing.asks = holding(&ground.db, now).await.map_err(|why| why.detail)?;

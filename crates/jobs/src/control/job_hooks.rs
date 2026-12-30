@@ -40,7 +40,13 @@ impl Route for AnswerJobHook {
   }
 }
 
-agency_server::moved!(AnswerJobHook);
+agency_server::moved!(AnswerJobHook {
+  id: "createJobHooks",
+  summary: "Ask the job pipeline at one of its hook points.",
+  body: JobHookAsk,
+  answers: [200: JobHookAnswered],
+  codes: ["bad-request", "not-found", "service-unavailable"],
+});
 
 // A point only the pipeline's own answer is read at: where this process holds none, the point's default or an
 // address registered at it would answer in the pipeline's name.

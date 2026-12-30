@@ -8,13 +8,13 @@ use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
 use agency_server::control::Refused;
-use agency_server::now_ms;
 use agency_server::places::Ground;
-use agency_server::repositories::{AGENT_LABEL, StageSeat, named_by, stage_agent_label};
 use agency_server::role_agents::ItemSeats;
 use policy::job_handoff::JOB_HANDOFF;
 use policy::job_review::{Node, Pipeline};
 use serde_json::Value;
+use server_base::now_ms;
+use server_base::repositories::{AGENT_LABEL, StageSeat, named_by, stage_agent_label};
 use std::collections::{BTreeMap, BTreeSet};
 use store::{all, one, run};
 
@@ -46,9 +46,9 @@ pub(crate) async fn promised_seats(ground: &Ground) -> Result<BTreeSet<String>, 
          FROM "jobs" WHERE "state" IN {}
            AND NOT ("state" = 'reviewing' AND "review_parked")
            AND "held_kind" IS DISTINCT FROM '{}' AND "held_kind" IS DISTINCT FROM '{}'"#,
-      agency_server::job_facts::LIVE,
-      agency_server::job_hold::ROAD,
-      agency_server::job_hold::SUPPLY
+      server_base::job_facts::LIVE,
+      server_base::job_hold::ROAD,
+      server_base::job_hold::SUPPLY
     ),
     vec![],
   )
@@ -206,7 +206,7 @@ impl StageSeats {
       .node
       .iter()
       .map(|node| {
-        let mut seat = agency_server::repositories::stage_seat(
+        let mut seat = server_base::repositories::stage_seat(
           labels,
           &node.key,
           &node.agent,
@@ -239,7 +239,7 @@ impl StageSeats {
   pub(super) fn first(&self, pipeline: &Pipeline, item: &Value, role: &str) -> StageSeat {
     pipeline_graph::seat_node_at(pipeline, 1, 1)
       .and_then(|node| self.stages.get(&node.key).cloned())
-      .unwrap_or_else(|| agency_server::repositories::stage_seat(&item["labels"], "", role, true))
+      .unwrap_or_else(|| server_base::repositories::stage_seat(&item["labels"], "", role, true))
   }
 
   /// What the stage at `stage`, counted from 1, of a plan of `count` stages names for its seat: the seat of the node
@@ -321,8 +321,7 @@ async fn held_for_a_named_seat(ground: &Ground, record: &StageWait) -> Result<()
   stage_waits::write_again(&ground.db, record).await?;
 
   let why = format!("stage {} waits for the supervisor to give it a seat", record.key);
-  let hold =
-    agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, &record.role, why.clone());
+  let hold = server_base::job_hold::Hold::naming(server_base::job_hold::SEAT, &record.role, why.clone());
 
   hold_job(ground, record.job, Some(hold), false).await;
   noted_line(ground, record.job, &format!("Waiting: {why}")).await;
@@ -469,7 +468,7 @@ pub(super) async fn same_files_waited(
     let words = crate::same_files::words(&files);
 
     if words != said {
-      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, words.clone());
+      let hold = server_base::job_hold::Hold::naming(server_base::job_hold::SEAT, role, words.clone());
 
       hold_job(ground, id, Some(hold), false).await;
       noted_line(ground, id, &format!("Waiting: stage {key} {words}")).await;
@@ -701,7 +700,7 @@ pub(super) async fn role_seat_stood(
         &policy::job_notices::JOB_NOTICES.reasons.why.no_seat,
         &[("queue", &config.place), ("role", role)],
       );
-      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, why.clone());
+      let hold = server_base::job_hold::Hold::naming(server_base::job_hold::SEAT, role, why.clone());
 
       hold_job(ground, id, Some(hold), true).await;
       noted_line(ground, id, &format!("Waiting: {why}")).await;
@@ -853,7 +852,7 @@ pub(super) async fn parted(ground: &Ground, id: i64) -> Result<Option<Parted>, S
     .map_err(|why| why.to_string())?
     .and_then(|row| row.try_get::<Option<String>>("", "stage_taken").ok().flatten());
   let taken: crate::job_review::TakenSeats =
-    agency_server::job_facts::kept(kept, "stage_taken").map_err(|why| format!("job {id}: {why}"))?;
+    server_base::job_facts::kept(kept, "stage_taken").map_err(|why| format!("job {id}: {why}"))?;
   let apart = matches!(
     (taken.get(&before), taken.get(&stage)),
     (Some(was), Some(is)) if was.role != is.role || was.agent != is.agent

@@ -699,7 +699,7 @@ fn every_row_carries_the_wait_its_job_stands_in_even_where_it_stands_in_nothing(
 #[test]
 fn an_item_whose_job_rests_on_its_own_work_keeps_its_place_and_says_what_it_waits_on() {
   let resting = job_waits::Waiting {
-    kind: agency_server::job_hold::BACKGROUND_WORK,
+    kind: server_base::job_hold::BACKGROUND_WORK,
     since: Some(900),
     resting: Some(true),
     waits: vec![job_waits::Wait {
@@ -797,7 +797,7 @@ fn a_hold_on_the_engine_its_send_runs_on_waits_for_its_model_whatever_it_waits_b
 #[test]
 fn a_job_under_review_is_told_by_what_it_waits_for() {
   let answer = job_waits::Waiting {
-    kind: agency_server::job_hold::ANSWER,
+    kind: server_base::job_hold::ANSWER,
     question: Some(91),
     parked: Some(true),
     ..job_waits::Waiting::default()
@@ -808,7 +808,7 @@ fn a_job_under_review_is_told_by_what_it_waits_for() {
     ..job(31, "reviewing", 0, None)
   };
   let seat = job_waits::Waiting {
-    kind: agency_server::job_hold::SEAT,
+    kind: server_base::job_hold::SEAT,
     since: Some(700),
     seat: Some("coder".to_owned()),
     ..job_waits::Waiting::default()
@@ -820,7 +820,7 @@ fn a_job_under_review_is_told_by_what_it_waits_for() {
     ..held_for(31, "reviewing", "seat", Some("coder"), 700)
   };
   let review = job_waits::Waiting {
-    kind: agency_server::job_hold::REVIEW,
+    kind: server_base::job_hold::REVIEW,
     since: Some(500),
     parked: Some(false),
     orderer: Some("bmo".to_owned()),

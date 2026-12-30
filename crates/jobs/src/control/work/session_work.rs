@@ -1,10 +1,10 @@
 use super::row::{body, number};
 use agency_server::control::{Call, Refused, Route, answer};
-use agency_server::now_ms;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use sea_orm::{QueryResult, Value as DbValue};
 use serde_json::{Value, json};
+use server_base::now_ms;
 use store::{one, run};
 
 fn results_of(row: Option<&QueryResult>) -> Result<Vec<Value>, Refused> {
@@ -49,7 +49,13 @@ impl Route for ReadSessionWork {
   }
 }
 
-agency_server::moved!(ReadSessionWork);
+agency_server::moved!(ReadSessionWork {
+  id: "readSessionWorkBySessionId",
+  summary: "The item and results a worker session holds.",
+  params: [SESSION_ID_IN_PATH],
+  answers: [200: SessionWork],
+  codes: ["not-found"],
+});
 
 /// Record the item a session serves.
 pub struct ChangeSessionWork;
@@ -79,7 +85,14 @@ impl Route for ChangeSessionWork {
   }
 }
 
-agency_server::moved!(ChangeSessionWork);
+agency_server::moved!(ChangeSessionWork {
+  id: "changeSessionWorkBySessionId",
+  summary: "Record the item a session serves.",
+  params: [SESSION_ID_IN_PATH],
+  body: SessionWorkChange,
+  answers: [200: SessionWork],
+  codes: ["bad-request", "not-found", "conflict"],
+});
 
 /// Record a result sent into a session.
 pub struct PutSessionResult;
@@ -112,7 +125,23 @@ impl Route for PutSessionResult {
   }
 }
 
-agency_server::moved!(PutSessionResult);
+agency_server::moved!(PutSessionResult {
+  id: "putSessionWorkResultsBySessionIdResultKey",
+  summary: "Record a result sent into a session.",
+  params: [
+    SESSION_ID_IN_PATH,
+    Param {
+      name: "resultKey",
+      place: "path",
+      required: true,
+      kind: "string",
+      description: "",
+    },
+  ],
+  body: Value,
+  answers: [200: SessionWork],
+  codes: ["bad-request"],
+});
 
 /// Forget a session's results as it folds.
 pub struct DeleteSessionResults;
@@ -134,7 +163,13 @@ impl Route for DeleteSessionResults {
   }
 }
 
-agency_server::moved!(DeleteSessionResults);
+agency_server::moved!(DeleteSessionResults {
+  id: "deleteSessionWorkResultsBySessionId",
+  summary: "Forget a session's results as it folds.",
+  params: [SESSION_ID_IN_PATH],
+  answers: [204],
+  codes: ["not-found"],
+});
 
 async fn loads_value(db: &sea_orm::DatabaseConnection, session: &str) -> Result<Value, Refused> {
   let row = one(
@@ -166,7 +201,13 @@ impl Route for ReadSessionLoads {
   }
 }
 
-agency_server::moved!(ReadSessionLoads);
+agency_server::moved!(ReadSessionLoads {
+  id: "readSessionLoadsBySessionId",
+  summary: "The documents loaded into a session.",
+  params: [SESSION_ID_IN_PATH],
+  answers: [200: SessionLoads],
+  codes: ["not-found"],
+});
 
 /// Keep a session's loads.
 pub struct PutSessionLoads;
@@ -194,7 +235,14 @@ impl Route for PutSessionLoads {
   }
 }
 
-agency_server::moved!(PutSessionLoads);
+agency_server::moved!(PutSessionLoads {
+  id: "putSessionLoadsBySessionId",
+  summary: "Keep a session's loads.",
+  params: [SESSION_ID_IN_PATH],
+  body: SessionLoadsAsk,
+  answers: [200: SessionLoads],
+  codes: ["bad-request"],
+});
 
 /// Forget a session's loads.
 pub struct DeleteSessionLoads;
@@ -216,4 +264,10 @@ impl Route for DeleteSessionLoads {
   }
 }
 
-agency_server::moved!(DeleteSessionLoads);
+agency_server::moved!(DeleteSessionLoads {
+  id: "deleteSessionLoadsBySessionId",
+  summary: "Forget a session's loads.",
+  params: [SESSION_ID_IN_PATH],
+  answers: [204],
+  codes: ["not-found"],
+});

@@ -1,7 +1,6 @@
 use super::said::Said;
 use super::standing::{Standing, standing};
 use crate::control::work::job;
-use agency_server::job_facts::kept;
 use agency_server::notice_settings::orderer_examines;
 use agency_server::outbox;
 use agency_server::outbox::instruction;
@@ -11,6 +10,7 @@ use policy::job_review::JOB_REVIEW;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use server_base::job_facts::kept;
 use std::collections::BTreeMap;
 use store::{one, run};
 
@@ -112,7 +112,7 @@ impl Told {
   fn new(heard: Heard, said: Said) -> Self {
     Self {
       heard,
-      at: agency_server::now_ms(),
+      at: server_base::now_ms(),
       said,
       stood: None,
       still: false,
@@ -275,7 +275,7 @@ pub async fn unowed_checks(
 
   let grace = agency_server::notice_settings::NOTICE_OWE_GRACE_SECONDS.millis(db).await;
   let rows = store::all(db, &told_unowed(), vec![]).await.map_err(|why| why.detail)?;
-  let before = agency_server::now_ms() - grace;
+  let before = server_base::now_ms() - grace;
   let mut owed = 0;
 
   for row in rows {

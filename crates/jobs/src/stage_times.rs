@@ -10,7 +10,7 @@ use policy::stage_time::STAGE_TIME;
 use sea_orm::DatabaseConnection;
 
 use agency_server::overrun_settings::Limits;
-use agency_server::queue::settings;
+use server_base::settings;
 
 use crate::stage_time::{ACCOUNTS_KEY, Account};
 

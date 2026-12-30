@@ -713,7 +713,7 @@ async fn a_long_test_line_holds_a_new_job_but_one_labelled_to_start_now() {
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
            "run_id", "run_name", "room_id", "state", "started_at", "prompt")
          VALUES (901, 63, 9, 'harness', 10, 'helper-w2', 100, 'job-901', 5, 'running', $1, 'work')"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
 

@@ -46,7 +46,7 @@ impl Ask {
   }
 }
 
-pub(super) fn shown(row: &QueryResult) -> Result<Ask, agency_server::Refusal> {
+pub(super) fn shown(row: &QueryResult) -> Result<Ask, server_base::Refusal> {
   Ok(Ask {
     id: row.try_get::<i64>("", "id")?,
     item: row.try_get::<i64>("", "item_id")?,
@@ -63,7 +63,7 @@ pub(super) fn shown(row: &QueryResult) -> Result<Ask, agency_server::Refusal> {
 }
 
 /// Every ask standing open now.
-pub async fn open(db: &impl ConnectionTrait) -> Result<Vec<Ask>, agency_server::Refusal> {
+pub async fn open(db: &impl ConnectionTrait) -> Result<Vec<Ask>, server_base::Refusal> {
   let held = all(
     db,
     r#"SELECT * FROM "queue_asks" WHERE "state" = 'open' ORDER BY "item_id", "id""#,
@@ -76,7 +76,7 @@ pub async fn open(db: &impl ConnectionTrait) -> Result<Vec<Ask>, agency_server::
 
 /// Every ask the take has work to do on: one the supervisor still holds, and one whose `start` answer stands kept
 /// for the block that stopped its launch to pass.
-pub async fn standing_asks(db: &impl ConnectionTrait) -> Result<Vec<Ask>, agency_server::Refusal> {
+pub async fn standing_asks(db: &impl ConnectionTrait) -> Result<Vec<Ask>, server_base::Refusal> {
   let held = all(
     db,
     r#"SELECT * FROM "queue_asks" WHERE "state" IN ('open', 'pending') ORDER BY "item_id", "id""#,
@@ -93,7 +93,7 @@ pub async fn standing_asks(db: &impl ConnectionTrait) -> Result<Vec<Ask>, agency
 pub async fn holding(
   db: &impl ConnectionTrait,
   now: i64,
-) -> Result<BTreeMap<i64, Ask>, agency_server::Refusal> {
+) -> Result<BTreeMap<i64, Ask>, server_base::Refusal> {
   let held = all(
     db,
     r#"SELECT DISTINCT ON ("item_id") * FROM "queue_asks" ORDER BY "item_id", "id" DESC"#,
@@ -134,7 +134,7 @@ pub(super) async fn put(
   place: &str,
   question: i64,
   now: i64,
-) -> Result<Option<Ask>, agency_server::Refusal> {
+) -> Result<Option<Ask>, server_base::Refusal> {
   let row = one(
     db,
     r#"INSERT INTO "queue_asks" ("item_id", "agent", "place", "question_id", "state", "asked_at", "told_at")
@@ -150,7 +150,7 @@ pub(super) async fn put(
 pub async fn by_question(
   db: &impl ConnectionTrait,
   question: i64,
-) -> Result<Option<Ask>, agency_server::Refusal> {
+) -> Result<Option<Ask>, server_base::Refusal> {
   one(db, r#"SELECT * FROM "queue_asks" WHERE "question_id" = $1"#, vec![question.into()])
     .await?
     .as_ref()
@@ -168,7 +168,7 @@ pub(super) async fn settled(
   decision: &str,
   why: Option<&str>,
   now: i64,
-) -> Result<bool, agency_server::Refusal> {
+) -> Result<bool, server_base::Refusal> {
   let again = now - QUEUE_IDLE.ask_again_seconds.saturating_mul(1000);
   let wrote = run(
     db,
@@ -189,7 +189,7 @@ pub(super) async fn let_go(
   ask: i64,
   why: Option<&str>,
   now: i64,
-) -> Result<(), agency_server::Refusal> {
+) -> Result<(), server_base::Refusal> {
   run(
     db,
     r#"UPDATE "queue_asks" SET "state" = 'withdrawn', "outcome" = 'withdrawn',
@@ -210,7 +210,7 @@ pub(super) async fn kept_answer(
   said: &str,
   item_changed: i64,
   now: i64,
-) -> Result<(), agency_server::Refusal> {
+) -> Result<(), server_base::Refusal> {
   run(
     db,
     r#"UPDATE "queue_asks" SET "state" = 'pending', "why" = $2, "item_changed" = $3,
@@ -230,7 +230,7 @@ pub(super) async fn held_on(
   ask: i64,
   said: &str,
   item_changed: i64,
-) -> Result<(), agency_server::Refusal> {
+) -> Result<(), server_base::Refusal> {
   run(
     db,
     r#"UPDATE "queue_asks" SET "why" = $2, "item_changed" = $3 WHERE "id" = $1 AND "state" = 'pending'"#,
@@ -249,7 +249,7 @@ pub(super) async fn carried(
   into: &str,
   why: Option<&str>,
   now: i64,
-) -> Result<(), agency_server::Refusal> {
+) -> Result<(), server_base::Refusal> {
   run(
     db,
     r#"UPDATE "queue_asks" SET "state" = $2, "outcome" = $2, "why" = COALESCE($3, "why"),
@@ -269,7 +269,7 @@ pub(super) async fn unanswered(
   ask: i64,
   why: &str,
   now: i64,
-) -> Result<bool, agency_server::Refusal> {
+) -> Result<bool, server_base::Refusal> {
   let wrote = run(
     db,
     r#"UPDATE "queue_asks" SET "state" = $2, "outcome" = $2, "why" = $3, "answered_at" = $4
@@ -286,7 +286,7 @@ pub(super) async fn retold(
   db: &impl ConnectionTrait,
   ask: i64,
   now: i64,
-) -> Result<(), agency_server::Refusal> {
+) -> Result<(), server_base::Refusal> {
   run(
     db,
     r#"UPDATE "queue_asks" SET "told_at" = $1 WHERE "id" = $2"#,

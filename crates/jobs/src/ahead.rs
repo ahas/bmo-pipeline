@@ -60,7 +60,7 @@ async fn checkouts(ground: &Ground, service: &JobService) -> Result<Vec<PathBuf>
     db,
     &format!(
       r#"SELECT "id", "item_id", "assignment_id" FROM "jobs" WHERE "state" IN {}"#,
-      agency_server::job_facts::LIVE
+      server_base::job_facts::LIVE
     ),
     vec![],
   )

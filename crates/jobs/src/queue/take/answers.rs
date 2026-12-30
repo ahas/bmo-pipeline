@@ -182,7 +182,7 @@ pub(super) async fn withdraw(
     service.withdraw(ask.question).await;
   }
   outbox::let_go(db, vars, &ask.owed()).await?;
-  let_go(db, ask.id, Some(why), agency_server::now_ms()).await.map_err(|why| why.detail)?;
+  let_go(db, ask.id, Some(why), server_base::now_ms()).await.map_err(|why| why.detail)?;
   println!("queue: the seat {}'s ask for item #{} is taken back: {why}", ask.agent, ask.item);
 
   Ok(())
@@ -225,7 +225,7 @@ pub async fn answered(
   choice: &str,
   said: Option<&str>,
 ) -> Result<bool, String> {
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
   let Some(ask) = by_question(db, question).await.map_err(|why| why.detail)? else {
     return Ok(false);
   };

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::work_check_store;
 use agency_server::control::{Call, Refused, Route, answer, bad};
-use agency_server::repositories;
+use server_base::repositories;
 
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(&WORK_CHECKS.name_pattern).expect("the policy's work check name pattern reads")
@@ -132,7 +132,13 @@ impl Route for ListWorkChecks {
   }
 }
 
-agency_server::moved!(ListWorkChecks);
+agency_server::moved!(ListWorkChecks {
+  id: "listWorkChecks",
+  tag: "pipelines",
+  summary: "The checks run when a coder says the work is done, each with its command, the words handed back to the coder where it fails, the repositories it is for and whether it is on.",
+  answers: [200: WorkCheckList],
+  codes: ["job-pipeline-unanswered"],
+});
 
 /// A check added.
 pub struct CreateWorkCheck;
@@ -180,7 +186,14 @@ impl Route for CreateWorkCheck {
   }
 }
 
-agency_server::moved!(CreateWorkCheck);
+agency_server::moved!(CreateWorkCheck {
+  id: "createWorkChecks",
+  tag: "pipelines",
+  summary: "Add a check. A platform administrator's alone, since its command runs on the platform's machine.",
+  body: WorkCheckCreate,
+  answers: [201: WorkCheck],
+  codes: ["bad-request", "forbidden", "work-check-exists", "job-pipeline-unanswered"],
+});
 
 /// A check's new content, written over the whole of it.
 pub struct ChangeWorkCheck;
@@ -209,7 +222,15 @@ impl Route for ChangeWorkCheck {
   }
 }
 
-agency_server::moved!(ChangeWorkCheck);
+agency_server::moved!(ChangeWorkCheck {
+  id: "changeWorkChecksByName",
+  tag: "pipelines",
+  summary: "Write a check's content over, its name staying. A platform administrator's alone.",
+  params: [WORK_CHECK_NAME_IN_PATH],
+  body: WorkCheckChange,
+  answers: [200: WorkCheck],
+  codes: ["bad-request", "forbidden", "no-work-check", "job-pipeline-unanswered"],
+});
 
 /// A check removed: the policy never gives it back.
 pub struct DeleteWorkCheck;
@@ -233,4 +254,11 @@ impl Route for DeleteWorkCheck {
   }
 }
 
-agency_server::moved!(DeleteWorkCheck);
+agency_server::moved!(DeleteWorkCheck {
+  id: "deleteWorkChecksByName",
+  tag: "pipelines",
+  summary: "Remove a check, a seeded one included: a removed seed is not given again. A platform administrator's alone.",
+  params: [WORK_CHECK_NAME_IN_PATH],
+  answers: [204],
+  codes: ["forbidden", "no-work-check", "job-pipeline-unanswered"],
+});

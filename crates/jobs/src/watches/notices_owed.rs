@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use agency_server::peers::brain::Brain;
+use peers::brain::Brain;
 use sea_orm::DatabaseConnection;
 
 /// One pass before the sender's. A condition that could not be read is said and lets nothing go, and owes nothing.

@@ -12,9 +12,9 @@ use policy::job_prompt::JOB_PROMPT;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use store::all;
 
-use agency_server::Refusal;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
+use server_base::Refusal;
 
 // The job service's item states an item still stands in before it is finished. A finished item whose close
 // waits for its batch deployment is not kept: the service's record leaves that phase standing long after the

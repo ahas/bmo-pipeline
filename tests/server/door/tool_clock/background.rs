@@ -22,7 +22,7 @@ async fn cut_within(clock: &mut BackgroundClock, program: i32, calls: &[Backgrou
   let began = Instant::now();
 
   while began.elapsed() < PATIENCE {
-    let cuts = clock.look(program, calls, agency_server::now_ms()).await;
+    let cuts = clock.look(program, calls, server_base::now_ms()).await;
 
     if !cuts.is_empty() {
       return named(cuts);
@@ -41,7 +41,7 @@ async fn a_background_wait_that_only_polls_is_cut_and_a_working_one_is_not() {
   let dir = tempfile::tempdir().unwrap();
   let program =
     with_tasks(dir.path(), &[("bwait", "while :; do sleep 1; done"), ("bwork", "while :; do :; done")]);
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
   let mut clock = BackgroundClock::new(ToolClock {
     min_ms: 0,
     stall_ms: i64::MAX / 4,
@@ -97,7 +97,7 @@ async fn a_background_shell_that_burns_nothing_is_cut_at_its_stall() {
   let mut clock = BackgroundClock::new(clock(0, 150, 0));
 
   assert_eq!(
-    cut_within(&mut clock, program.pid, &[background("bstall", agency_server::now_ms())]).await,
+    cut_within(&mut clock, program.pid, &[background("bstall", server_base::now_ms())]).await,
     ["bstall true"]
   );
 }
@@ -111,7 +111,7 @@ async fn a_background_shell_whose_output_grows_is_not_cut_at_its_stall() {
   let program = with_tasks(dir.path(), &[("bsays", "sleep 1000")]);
   let stall = 1_000;
   let mut clock = BackgroundClock::new(clock(0, stall, 0));
-  let began = agency_server::now_ms();
+  let began = server_base::now_ms();
   let calls = [background("bsays", began)];
 
   sleeping(&program, "bsays").await;

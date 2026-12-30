@@ -89,7 +89,7 @@ async fn the_default_pipeline_is_the_settings_and_else_the_policys() {
 
   assert_eq!(default_name(db).await.unwrap(), JOB_REVIEW.pipeline.name);
 
-  agency_server::queue::settings::set(db, DEFAULT_SETTING, "Chosen").await.unwrap();
+  server_base::settings::set(db, DEFAULT_SETTING, "Chosen").await.unwrap();
 
   assert_eq!(default_name(db).await.unwrap(), "Chosen");
 }

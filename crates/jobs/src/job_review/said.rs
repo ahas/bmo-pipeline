@@ -6,9 +6,7 @@ use super::verify::work_checked;
 use crate::control::refused;
 use crate::pipeline_graph::{self};
 use crate::same_files::NO_CHANGES_NOTE;
-use agency_server::Refusal;
 use agency_server::control::Refused;
-use agency_server::job_facts::CLOSE;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
 use axum::http::StatusCode;
@@ -18,6 +16,8 @@ use policy::job_handoff::JOB_HANDOFF;
 use policy::job_review::JOB_REVIEW;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
+use server_base::Refusal;
+use server_base::job_facts::CLOSE;
 use std::collections::BTreeMap;
 use store::run;
 
@@ -35,11 +35,11 @@ pub fn said_done_key(job: i64, node: Option<&str>) -> String {
 pub async fn forget_said(db: &DatabaseConnection, id: i64) -> Result<(), Refusal> {
   let own = said_done_key(id, None);
 
-  for node in agency_server::queue::settings::named(db, &format!("{own}:")).await? {
-    agency_server::queue::settings::forget(db, &said_done_key(id, Some(&node))).await?;
+  for node in server_base::settings::named(db, &format!("{own}:")).await? {
+    server_base::settings::forget(db, &said_done_key(id, Some(&node))).await?;
   }
 
-  agency_server::queue::settings::forget(db, &own).await
+  server_base::settings::forget(db, &own).await
 }
 
 // A job's word that the step its send works is done, as `bmo job done` said it: where each checkout the job holds
@@ -60,7 +60,7 @@ struct SaidDone {
 /// When the send under way said its step done, the word left standing for the send's end to take; none where it
 /// said nothing or the word cannot be read.
 pub(crate) async fn said_at(db: &DatabaseConnection, id: i64, node: Option<&str>) -> Option<i64> {
-  match agency_server::queue::settings::get(db, &said_done_key(id, node)).await {
+  match server_base::settings::get(db, &said_done_key(id, node)).await {
     Ok(kept) => serde_json::from_str::<SaidDone>(&kept?).ok()?.said_at,
     Err(why) => {
       eprintln!("job {id}: when its work was said done was not read: {}", why.detail);
@@ -239,11 +239,11 @@ pub async fn say_done(
     heads: heads.clone(),
     live_checks,
     blocked,
-    said_at: said_at(&ground.db, id, node).await.or_else(|| Some(agency_server::now_ms())),
+    said_at: said_at(&ground.db, id, node).await.or_else(|| Some(server_base::now_ms())),
   };
   let kept = serde_json::to_string(&said).map_err(Refused::failed)?;
 
-  agency_server::queue::settings::set(&ground.db, &said_done_key(id, node), &kept)
+  server_base::settings::set(&ground.db, &said_done_key(id, node), &kept)
     .await
     .map_err(|why| Refused::failed(why.detail))?;
 
@@ -298,7 +298,7 @@ pub(crate) async fn heard_said(
   standing: &Standing,
   node: Option<&str>,
 ) -> Said {
-  let kept = match agency_server::queue::settings::take(db, &said_done_key(id, node)).await {
+  let kept = match server_base::settings::take(db, &said_done_key(id, node)).await {
     Ok(Some(kept)) => kept,
     Ok(None) => return Said::Unsaid,
     Err(why) => {

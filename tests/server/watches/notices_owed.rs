@@ -18,14 +18,14 @@ use agency_jobs::watches::job_events::CURSOR_KEY;
 use agency_jobs::watches::notices_owed;
 use agency_server::Service;
 use agency_server::config::Config;
-use agency_server::job_hold::Hold;
 use agency_server::outbox::{Keep, Notice, owe, owed, restarted};
-use agency_server::peers::brain::NoBrain;
 use agency_server::places::Ground;
-use agency_server::queue::settings;
 use harness_providers::Machine;
+use peers::brain::NoBrain;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
+use server_base::job_hold::Hold;
+use server_base::settings;
 
 use crate::support::cut::{Front, Mode};
 use crate::support::peers::{Peers, item, stand};
@@ -222,7 +222,7 @@ async fn a_job_s_end_whose_notice_a_stop_cut_off_is_owed_by_the_sender_once_and_
   let scratch = Scratch::new().await;
   let db = scratch.db();
   let (peers, vars) = stand().await;
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   stand_items(&peers).await;
   scratch
@@ -271,7 +271,7 @@ async fn a_check_due_whose_row_a_stop_cut_off_is_owed_by_the_sender_as_the_line_
                 (6, 13, 2, 'runner', 2, 'w1', 'reviewing', 1000, 'the work', 'promises', 'the report', $2)"#,
       vec![
         told("answer", 1000).into(),
-        told("report", agency_server::now_ms()).into(),
+        told("report", server_base::now_ms()).into(),
       ],
     )
     .await;
@@ -386,7 +386,7 @@ async fn a_job_s_wait_cut_off_by_a_restart_before_its_row_is_told_once_the_next_
       hold_job(
         &ground,
         21,
-        Some(Hold::bare(agency_server::job_hold::ROAD, "no provider of the order has quota")),
+        Some(Hold::bare(server_base::job_hold::ROAD, "no provider of the order has quota")),
         true,
       )
       .await
@@ -429,7 +429,7 @@ async fn a_job_s_end_cut_off_by_a_restart_before_its_row_is_told_once_the_next_p
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
            "outcome", "report", "started_at", "ended_at", "prompt")
          VALUES (22, 12, 3, 'runner', 1, 'w1', 'failed', 'failed', 'it broke', 1000, $1, 'the work')"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
   jobs.set(Mode::Hold);

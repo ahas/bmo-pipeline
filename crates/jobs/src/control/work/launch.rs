@@ -17,11 +17,9 @@ use crate::seats;
 use crate::sessions::{self};
 use crate::watches::queue_idle::Standing;
 use agency_server::control::{Call, Refused, Route, answer, bad};
-use agency_server::now_ms;
 use agency_server::order_run::dispatch;
 use agency_server::places::Ground;
 use agency_server::queue::holds::release_ended;
-use agency_server::repositories::{AGENT_LABEL, MODEL_LABEL, Pin, ROLE_LABEL, StageSeat};
 use agency_server::road;
 use agency_server::role_agents::{ItemSeats, RoleAgent, Taker};
 use axum::http::{Method, StatusCode};
@@ -29,6 +27,8 @@ use axum::response::Response;
 use policy::job_review::Pipeline;
 use sea_orm::{DatabaseTransaction, TransactionTrait, Value as DbValue};
 use serde_json::Value;
+use server_base::now_ms;
+use server_base::repositories::{AGENT_LABEL, MODEL_LABEL, Pin, ROLE_LABEL, StageSeat};
 use std::sync::Arc;
 use store::{all, one, run};
 
@@ -424,7 +424,27 @@ impl Route for CreateJob {
   }
 }
 
-agency_server::moved!(CreateJob);
+agency_server::moved!(CreateJob {
+  id: "createJobs",
+  summary: "Run an item on its assigned worker: the harness hands over the item's content and the lease it holds, and the agency launches the worker's session on it; as the job ends the agency gives the lease back and queues the report in the room.",
+  body: RunJob,
+  answers: [201: Job],
+  codes: [
+    "bad-request",
+    "forbidden",
+    "conflict",
+    "gone",
+    "agent-unnamed",
+    "unknown-agent",
+    "agent-names-no-road",
+    "seat-refused",
+    "agent-ambiguous",
+    "agent-busy",
+    "no-candidate",
+    "unknown-role",
+    "nothing-to-resume",
+  ],
+});
 
 /// Whether a holder's work may stand on the repository of a checkout and on each repository lent beside it
 /// (docs/api.md, 「assignments and jobs」): the holder's account, the supervisor's or the seat's it is, against each
@@ -453,7 +473,7 @@ pub(super) async fn holder_works_on(
 /// (docs/api.md, 「assignments and jobs」): a repository the store holds, with a checkout on the machine the job's
 /// own checkout stands on, and no more than the bound of checkouts one job holds, its own among them.
 async fn to_lend(ground: &Ground, item: &Value, worker: &str) -> Result<Vec<String>, Refused> {
-  let named = agency_server::repositories::named_repositories(&item["labels"]);
+  let named = server_base::repositories::named_repositories(&item["labels"]);
 
   if named.is_empty() {
     return Ok(named);
@@ -467,7 +487,7 @@ async fn to_lend(ground: &Ground, item: &Value, worker: &str) -> Result<Vec<Stri
 
   // Each by the name its row holds now, so a name it stood under before a rename lends it as well.
   for asked in named {
-    let Some(repository) = agency_server::repositories::named(&ground.db, &asked).await? else {
+    let Some(repository) = server_base::repositories::named(&ground.db, &asked).await? else {
       return Err(
         Refused::new(StatusCode::UNPROCESSABLE_ENTITY, format!("no repository is named {asked}"))
           .with_code("unknown-repository"),
@@ -513,9 +533,9 @@ async fn first_wait(
   role: &str,
   agent: &str,
   worker: &str,
-) -> Option<agency_server::job_hold::Hold> {
+) -> Option<server_base::job_hold::Hold> {
   let Some((taken, entry)) = resolution.going() else {
-    return Some(agency_server::job_hold::Hold::bare(agency_server::job_hold::ROAD, resolution.brief()));
+    return Some(server_base::job_hold::Hold::bare(server_base::job_hold::ROAD, resolution.brief()));
   };
   // The ask its first send makes (`OnSession::slot`), judged without being made: the same owner, road, agent
   // and checkout, and the same account: that of the agent its item named.
@@ -552,8 +572,8 @@ async fn first_wait(
 
   match seats::of(ground).first_waits(&asked).await {
     Ok(false) => None,
-    Ok(true) => Some(agency_server::job_hold::Hold::naming(
-      agency_server::job_hold::SEAT,
+    Ok(true) => Some(server_base::job_hold::Hold::naming(
+      server_base::job_hold::SEAT,
       agent,
       seat_hold_words(ground, id, role, Some(agent)).await,
     )),
@@ -803,7 +823,7 @@ async fn item_seat(
     let ground = ground.clone();
     let item = item.clone();
     let why = told.unwrap_or_else(|| sentence.clone());
-    let told = label.unwrap_or(agency_server::repositories::AUTO).to_owned();
+    let told = label.unwrap_or(server_base::repositories::AUTO).to_owned();
 
     tokio::spawn(async move {
       if let Err(fault) = crate::watches::queue_idle::tell_agent_refused(
@@ -831,7 +851,7 @@ async fn item_role(ground: &Arc<Ground>, item_id: i64, item: &Value) -> Result<O
   let db = &ground.db;
   let label = item["labels"][ROLE_LABEL].as_str().map(str::trim).unwrap_or_default();
 
-  if label.is_empty() || label == agency_server::repositories::AUTO {
+  if label.is_empty() || label == server_base::repositories::AUTO {
     return Ok(None);
   }
 

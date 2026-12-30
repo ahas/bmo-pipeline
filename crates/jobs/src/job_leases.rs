@@ -31,13 +31,13 @@ use crate::job_end::{REASON_DEPLOY_FAILED, WAIT_REASON_LABEL};
 use crate::job_notices;
 use crate::job_rows;
 use crate::watches::queue_idle::merged_awaiting_deploy;
-use agency_server::Refusal;
-use agency_server::deployed::local_checkouts;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::queue::orderer::JobService;
-use agency_server::queue::settings;
-use agency_server::repositories::{AGENT_LABEL, MODEL_LABEL, REPOSITORIES_LABEL, ROLE_LABEL};
+use server_base::Refusal;
+use server_base::deployed::local_checkouts;
+use server_base::repositories::{AGENT_LABEL, MODEL_LABEL, REPOSITORIES_LABEL, ROLE_LABEL};
+use server_base::settings;
 
 /// The item fields a job's launch reads beside its labels: the repository its job runs in and the room it
 /// answers to.
@@ -62,8 +62,8 @@ fn launch_frozen_without(job: i64, agent: Option<&str>, pipeline: &Pipeline, loo
   // Every stage's labels are what the launch read, so a change of one reaches the item's next launch
   // (docs/repositories.md, 「An agent an item names」).
   for node in &pipeline.node {
-    labels.push(agency_server::repositories::stage_agent_label(&node.key));
-    labels.push(agency_server::repositories::stage_model_label(&node.key));
+    labels.push(server_base::repositories::stage_agent_label(&node.key));
+    labels.push(server_base::repositories::stage_model_label(&node.key));
   }
 
   labels.retain(|label| !loosened.contains(label));
@@ -600,7 +600,7 @@ impl Tells<'_> {
 
     let key = format!("{CLOSE_PREFIX}{job}");
 
-    let now = agency_server::now_ms();
+    let now = server_base::now_ms();
     let Some(since) = self.mark(&key).await.and_then(|mark| mark.parse::<i64>().ok()) else {
       self.set(&key, &now.to_string()).await;
       return;

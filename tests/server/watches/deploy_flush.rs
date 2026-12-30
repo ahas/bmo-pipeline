@@ -13,9 +13,9 @@ use std::sync::Mutex;
 use agency_jobs::watches::deploy_flush::{Deployments, Follow, LAST_KEY, flush, follow};
 use agency_jobs::watches::deploy_stalls::{self, Stall, Wait};
 use agency_server::queue::orderer::JobService;
-use agency_server::queue::settings;
 use policy::job_notices::JOB_NOTICES;
 use serde_json::{Value, json};
+use server_base::settings;
 
 use crate::server::watches::goal_waits::{goal, ordered_by, under};
 use crate::support::git::{at, git, web_checkout};

@@ -171,7 +171,7 @@ async fn a_pane_death_ends_a_running_job_failed_with_its_code_and_last_line() {
     .run(
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state", "token_count", "started_at", "prompt")
          VALUES (70, 700, 7, 'harness', 1, 'worker-a', 'running', 0, $1, '# item')"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
 

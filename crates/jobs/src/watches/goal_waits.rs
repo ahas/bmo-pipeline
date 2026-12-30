@@ -17,9 +17,9 @@ use crate::queue::stage_waits::{self, StageWait};
 use crate::queue::take::{self, Named, Wait};
 use crate::watches::closes::{self, Close};
 use crate::watches::deploy_flush;
-use agency_server::deployed::local_checkouts;
 use agency_server::queue::orderer::JobService;
-use agency_server::repositories::REPOSITORIES_LABEL;
+use server_base::deployed::local_checkouts;
+use server_base::repositories::REPOSITORIES_LABEL;
 
 /// The label naming the goal an item stands under, and its value for an item found to fit none.
 const GOAL_LABEL: &str = "goal";
@@ -464,7 +464,7 @@ async fn pending_waits(
   for (said, since, asked) in label.into_iter().chain(staged) {
     let parts: Vec<take::Part> =
       take::parts_of(said).into_iter().filter(|part| part.named_item().is_some()).collect();
-    let now = agency_server::now_ms();
+    let now = server_base::now_ms();
     let come = take::parts_come(db, &Named::Service(service), id, &parts, since, now, asked).await;
 
     for (part, come) in parts.into_iter().zip(come) {

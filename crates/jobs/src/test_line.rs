@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use agency_server::peers::named::test_ground;
+use peers::named::test_ground;
 use serde_json::Value;
 
 use crate::stage_time::{TESTBED, answered, in_lanes};

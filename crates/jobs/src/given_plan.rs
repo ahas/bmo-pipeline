@@ -3,11 +3,11 @@
 
 use crate::watches::queue_idle::account_of;
 use agency_server::queue::orderer::JobService;
-use agency_server::repositories::named_by;
 use policy::fill_marks;
 use policy::job_review::{JOB_REVIEW, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
+use server_base::repositories::named_by;
 use store::one;
 
 /// The label naming the item whose finished investigation is this item's plan.

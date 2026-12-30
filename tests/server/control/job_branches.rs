@@ -11,12 +11,13 @@ use agency_jobs::pipeline_graph::{Progress, install, stage_of, steps};
 use agency_server::job_listener::Moment;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
-use agency_server::queue::{cancels, settings, stops};
+use agency_server::queue::{cancels, stops};
 use agency_server::run_ledger::{self, Opening};
 use agency_server::run_pickup::{self, InFlight};
 use agent_session::SendEnd;
 use policy::job_review::{Condition, Edge, NodeAgent, Pipeline};
 use serde_json::{Value, json};
+use server_base::settings;
 
 use super::job_reviews::{checkout_of, ground_on_peers, running_at, seated};
 use super::node_stages::stand;
@@ -684,7 +685,7 @@ async fn a_job_holds_no_more_seats_for_its_branches_than_its_most() {
   let front =
     Arc::new(agency_server::control::Front::new("test-front".to_owned(), ground.clone()).unwrap());
 
-  agency_jobs::queue::take::pass(scratch.db(), ground.vars(), &front, &read, agency_server::now_ms())
+  agency_jobs::queue::take::pass(scratch.db(), ground.vars(), &front, &read, server_base::now_ms())
     .await
     .expect("the take looked");
 
@@ -1060,12 +1061,12 @@ async fn each_branch_is_taken_up_by_itself_after_a_restart() {
   let sessions = StandIn::holding();
   let opening = Opening {
     agent: "worker-rs".to_owned(),
-    kind: agency_server::run_log::AgentKind::Checkout,
+    kind: run_log::AgentKind::Checkout,
     chat_id: None,
     work_unit: "job-87".to_owned(),
     depth: 0,
     cap_ms: None,
-    started_at: agency_server::now_ms(),
+    started_at: server_base::now_ms(),
     started_by: None,
     search_id: None,
     round: None,
@@ -1100,7 +1101,7 @@ async fn each_branch_is_taken_up_by_itself_after_a_restart() {
       ledger: None,
       job: Some(87),
       seat: None,
-      started_at: agency_server::now_ms(),
+      started_at: server_base::now_ms(),
     },
   )
   .await;

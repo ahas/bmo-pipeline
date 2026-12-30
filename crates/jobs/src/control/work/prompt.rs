@@ -98,7 +98,7 @@ const SERVICES_SHEET: &str = "holders/sheet.md";
 /// A prompt with the entries the gate's reading attaches under a heading of their own, each
 /// named by its path and source; the prompt stands alone where no entry came.
 fn with_reference(prompt: &str, entries: &[bmo_gate_client::Entry]) -> String {
-  agency_server::peers::gate::attach(prompt, entries)
+  peers::gate::attach(prompt, entries)
 }
 
 /// Whether the gate's reading reaches a job working for `supervisor`: it must name one, and that supervisor must
@@ -128,7 +128,7 @@ pub async fn reading_reaches(ground: &Ground, supervisor: &str) -> bool {
 /// brain.
 /// A job working for nobody stands as it was.
 pub async fn referenced(
-  gate: &dyn agency_server::peers::gate::Gate,
+  gate: &dyn peers::gate::Gate,
   supervisor: &str,
   job: &Value,
   prompt: &str,
@@ -187,7 +187,7 @@ pub fn prompt_of(item: &Value, instruction: Option<&Value>) -> String {
 
 /// A job's prompt with its title, its first line that opens a heading of the first level, put into English
 /// (docs/worker-language.md, 「What agency writes for a worker」); the prompt as it stands where it has no title.
-pub async fn title_in_english(gate: &dyn agency_server::peers::gate::Gate, prompt: &str) -> String {
+pub async fn title_in_english(gate: &dyn peers::gate::Gate, prompt: &str) -> String {
   let mut at = 0;
 
   for line in prompt.split_inclusive('\n') {

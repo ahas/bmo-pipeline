@@ -55,7 +55,7 @@ impl EventsOver {
 
 /// Has the pipeline publish its events over the routes of the agency at `base`.
 pub fn stand(base: &str, token: &str) {
-  let again = Duration::from_secs(agency_server::drain::retry_after());
+  let again = Duration::from_secs(server_base::drain::retry_after());
   let over = EventsOver::new(base, token, again).expect("a bound address reads");
 
   OVER.get_or_init(|| over);
@@ -137,7 +137,7 @@ impl EventsRead {
       };
 
       match frames.next().await {
-        Some(Ok(frame)) if frame.event.as_deref() != Some(agency_server::drain::STOPPING) => {
+        Some(Ok(frame)) if frame.event.as_deref() != Some(server_base::drain::STOPPING) => {
           if let Some(heard) = self.heard(frame) {
             return heard;
           }
@@ -184,7 +184,7 @@ impl Watch {
   pub async fn of(ground: &Ground, kinds: &[&str]) -> Self {
     match crate::agency::apart() {
       Some(agency) => {
-        let again = Duration::from_secs(agency_server::drain::retry_after());
+        let again = Duration::from_secs(server_base::drain::retry_after());
 
         Self::over(agency.clone(), kinds, again).await
       }

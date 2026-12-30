@@ -13,14 +13,14 @@ use std::time::Duration;
 
 use agency_jobs::control::loans::{Borrower, Lending, lend_job, wire_job};
 use agency_jobs::control::work::{launched, publish};
-use agency_server::now_ms;
-use agency_server::peers::Asking;
-use agency_server::peers::machines::{Machines, NodeRow, Standing};
 use agency_server::places::loan_branch::standing_branch;
 use agency_server::queue::holds::release_ended;
 use agency_server::queue::workers::workers;
+use peers::Asking;
+use peers::machines::{Machines, NodeRow, Standing};
 use policy::workers::WORKERS;
 use serde_json::json;
+use server_base::now_ms;
 
 use crate::support::git::{at, git, repository_of_one_commit};
 use crate::support::grounds::seeded_with;
@@ -679,7 +679,7 @@ async fn a_loan_the_machine_has_no_room_for_waits_as_room() {
     .try_get("", "held_kind")
     .unwrap();
 
-  assert_eq!(kind, agency_server::job_hold::ROOM);
+  assert_eq!(kind, server_base::job_hold::ROOM);
   assert!(waits.as_deref().is_some_and(|why| why.contains("short")), "{waits:?}");
 
   short.store(false, Ordering::Relaxed);

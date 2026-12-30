@@ -13,11 +13,11 @@ use crate::control::work::{held, write_hold};
 use crate::queue::take::CODE_ROOM;
 use crate::start_room::{self, Held};
 use agency_server::control::Refused;
-use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::queue::holds::is_free;
 use agency_server::queue::workers::{Worker, support_name, support_worker};
-use agency_server::repositories::Repository;
+use server_base::now_ms;
+use server_base::repositories::Repository;
 
 /// How far back a holder's own last checkouts are read for its seat's path. A prompt prefix is warm for minutes,
 /// not days, and a holder that worked elsewhere since then takes the lowest free slot as any new seat does.
@@ -168,7 +168,7 @@ pub(crate) async fn grow(
   // A new slot's folder stands under the data root's workbench, by its name (docs/worker-slots.md, 「Names and
   // places」).
   if !recorded {
-    let every = agency_server::repositories::every(&written).await?;
+    let every = server_base::repositories::every(&written).await?;
     let path = agency_server::places::job_trees::new_checkout_path(
       &ground.roots.data,
       &support_name(&repository.name, slot),

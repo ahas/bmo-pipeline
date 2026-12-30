@@ -21,7 +21,7 @@ fn isolation_home(account: &str) -> String {
 /// now, so a server's look for runs a process left behind, which passes over a job inside its grace, leaves it
 /// running.
 async fn job(scratch: &Scratch, id: i64, worker: &str, orderer: &str, state: &str) {
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   scratch
     .run(

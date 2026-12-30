@@ -17,7 +17,7 @@ use agency_server::outbox::{Keep, Notice};
 use agency_server::overrun_settings::{self, Limits};
 use agency_server::places::Ground;
 use agency_server::queue::orderer::{JobService, Orderer};
-use agency_server::queue::settings;
+use server_base::settings;
 
 use crate::item_states::DROPPED;
 use crate::job_notices::Order;
@@ -590,9 +590,9 @@ pub async fn pass(
 
 /// The clock's pass. A test's ground reads nothing.
 pub async fn warn(ground: &Ground) -> Result<(), String> {
-  if agency_server::peers::named::test_ground(ground.vars()) {
+  if peers::named::test_ground(ground.vars()) {
     return Ok(());
   }
 
-  pass(&ground.db, ground.vars(), &Testbed, agency_server::now_ms()).await
+  pass(&ground.db, ground.vars(), &Testbed, server_base::now_ms()).await
 }

@@ -218,4 +218,11 @@ impl Route for RewriteItem {
   }
 }
 
-agency_server::moved!(RewriteItem);
+agency_server::moved!(RewriteItem {
+  id: "createItemRewrites",
+  tag: "assignments-and-jobs",
+  summary: "Put a further instruction on an item filed already: its background and goal rewritten and the messages the request names added to its conversation, in one save.",
+  body: ItemRewriteAsk,
+  answers: [200: ItemRewritten],
+  codes: ["bad-request", "forbidden", "no-item", "conflict", "upstream-failed"],
+});

@@ -91,7 +91,7 @@ impl From<sea_orm::DbErr> for Failure {
 
 /// The name of the pipeline a job runs where its item names none.
 pub async fn default_name(db: &DatabaseConnection) -> Result<String, Failure> {
-  let held = agency_server::queue::settings::get(db, DEFAULT_SETTING)
+  let held = server_base::settings::get(db, DEFAULT_SETTING)
     .await
     .map_err(|why| Failure::Store(why.detail))?;
 
@@ -195,7 +195,7 @@ async fn put<C: sea_orm::ConnectionTrait>(
   stored: &Value,
   by: &str,
 ) -> Result<(), Failure> {
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   run(
     held,
@@ -454,7 +454,7 @@ pub async fn remove(db: &DatabaseConnection, name: &str) -> Result<bool, Failure
   let marked = run(
     &held,
     r#"UPDATE "pipelines" SET "removed_at" = $2 WHERE "name" = $1 AND "removed_at" IS NULL"#,
-    vec![name.into(), agency_server::now_ms().into()],
+    vec![name.into(), server_base::now_ms().into()],
   )
   .await?;
 
@@ -477,10 +477,10 @@ pub async fn remove_owned(db: &DatabaseConnection, owner: &str) -> Result<(), Fa
   run(
     &held,
     r#"UPDATE "pipelines" SET "removed_at" = $2 WHERE starts_with("name", $1) AND "removed_at" IS NULL"#,
-    vec![owned_name(owner, "").into(), agency_server::now_ms().into()],
+    vec![owned_name(owner, "").into(), server_base::now_ms().into()],
   )
   .await?;
-  agency_server::queue::settings::forget(&held, &owner_setting(owner))
+  server_base::settings::forget(&held, &owner_setting(owner))
     .await
     .map_err(|why| Failure::Store(why.detail))?;
   held.commit().await?;
@@ -490,14 +490,14 @@ pub async fn remove_owned(db: &DatabaseConnection, owner: &str) -> Result<(), Fa
 
 /// Names `name` as the pipeline a job runs where its item names none.
 pub async fn set_default(db: &DatabaseConnection, name: &str) -> Result<(), Failure> {
-  agency_server::queue::settings::set(db, DEFAULT_SETTING, name)
+  server_base::settings::set(db, DEFAULT_SETTING, name)
     .await
     .map_err(|why| Failure::Store(why.detail))
 }
 
 /// The stored name of the pipeline `owner` chose for the jobs whose items name none; none where no choice is made.
 pub async fn owner_default(db: &DatabaseConnection, owner: &str) -> Result<Option<String>, Failure> {
-  agency_server::queue::settings::get(db, &owner_setting(owner))
+  server_base::settings::get(db, &owner_setting(owner))
     .await
     .map_err(|why| Failure::Store(why.detail))
 }
@@ -510,8 +510,8 @@ pub async fn set_owner_default(
 ) -> Result<(), Failure> {
   let key = owner_setting(owner);
   let written = match name {
-    Some(name) => agency_server::queue::settings::set(db, &key, name).await,
-    None => agency_server::queue::settings::forget(db, &key).await,
+    Some(name) => server_base::settings::set(db, &key, name).await,
+    None => server_base::settings::forget(db, &key).await,
   };
 
   written.map_err(|why| Failure::Store(why.detail))

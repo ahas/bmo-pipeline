@@ -16,7 +16,7 @@ use agency_jobs::pipeline_graph::{Progress, steps};
 use agency_server::Service;
 use agency_server::config::Config;
 use agency_server::places::Ground;
-use agency_server::queue::settings;
+use server_base::settings;
 
 use super::job_branches::{sent, tooling};
 use crate::server::pipeline_graph::with_tool_and_instruction;
@@ -106,7 +106,7 @@ async fn aged(scratch: &Scratch, id: i64) {
   scratch
     .run(
       r#"UPDATE "jobs" SET "started_at" = $1 WHERE "id" = $2"#,
-      vec![(agency_server::now_ms() - 20 * 60 * 1000).into(), id.into()],
+      vec![(server_base::now_ms() - 20 * 60 * 1000).into(), id.into()],
     )
     .await;
 }
@@ -442,8 +442,8 @@ async fn a_stage_waiting_for_its_supervisor_waits_on_after_a_restart_with_any_an
     // The supervisor answered the seat's ask with `wait`, and the take left its reason, its conditions, the seat that
     // asked and their moments on the record. Both moments are moved well into the past, so a restart that wrote its
     // own record over the kept one is told from one that carried the answer over.
-    let since = agency_server::now_ms() - 3_600_000;
-    let waited_at = agency_server::now_ms() - 1_800_000;
+    let since = server_base::now_ms() - 3_600_000;
+    let waited_at = server_base::now_ms() - 1_800_000;
 
     if answer {
       let mut answered = stage_waits::read(scratch.db(), job, "implementation").await.unwrap().unwrap();

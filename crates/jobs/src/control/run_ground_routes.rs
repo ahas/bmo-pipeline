@@ -70,7 +70,7 @@ impl Route for GetRunGround {
 /// for nobody and is refused the same way.
 async fn acting_account(ground: &agency_server::places::Ground, orderer: &str) -> Result<i64, Refused> {
   let refused =
-    |refusal: agency_server::Refusal| Refused::new(refusal.status, refusal.detail).with_code(refusal.code);
+    |refusal: server_base::Refusal| Refused::new(refusal.status, refusal.detail).with_code(refusal.code);
   let variables = own_variables(&ground.db, orderer).await.map_err(refused)?;
 
   variables
@@ -88,4 +88,19 @@ async fn acting_account(ground: &agency_server::places::Ground, orderer: &str) -
     })
 }
 
-agency_server::moved!(GetRunGround);
+agency_server::moved!(GetRunGround {
+  id: "getRunGround",
+  tag: "person-ground",
+  summary: "The ground the job running now on a worker stands on: its acting account's ground, then the worker's own work folder and its workbench folder.",
+  params: [
+    Param {
+      name: "worker",
+      place: "path",
+      required: true,
+      kind: "string",
+      description: "the worker the job runs on",
+    },
+  ],
+  answers: [200: RunGround],
+  codes: ["bad-request", "forbidden", "no-running-job", "no-owner"],
+});

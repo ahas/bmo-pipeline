@@ -194,7 +194,12 @@ impl Route for ListPipelines {
   }
 }
 
-agency_server::moved!(ListPipelines);
+agency_server::moved!(ListPipelines {
+  id: "listPipelines",
+  summary: "The job pipelines that stand, each with its latest version, and the name of the one a job runs where its item names none.",
+  answers: [200: PipelineList],
+  codes: ["job-pipeline-unanswered"],
+});
 
 /// A pipeline defined: its first version.
 pub struct CreatePipeline;
@@ -220,7 +225,13 @@ impl Route for CreatePipeline {
   }
 }
 
-agency_server::moved!(CreatePipeline);
+agency_server::moved!(CreatePipeline {
+  id: "createPipelines",
+  summary: "Define a job pipeline as a graph of nodes and edges: checked before it is written, and refused with the node or edge and the reason where it cannot be run.",
+  body: PipelineCreate,
+  answers: [201: PipelineRecord],
+  codes: ["bad-request", "pipeline-invalid", "pipeline-exists", "job-pipeline-unanswered"],
+});
 
 /// One pipeline's definition, its latest version or the one asked for.
 pub struct ReadPipeline;
@@ -247,7 +258,13 @@ impl Route for ReadPipeline {
   }
 }
 
-agency_server::moved!(ReadPipeline);
+agency_server::moved!(ReadPipeline {
+  id: "readPipelinesByName",
+  summary: "One pipeline's definition, its latest version or the one asked for, with every version it was written as.",
+  params: [PIPELINE_NAME_IN_PATH, PIPELINE_VERSION_IN_QUERY],
+  answers: [200: PipelineRecord],
+  codes: ["bad-request", "no-pipeline", "job-pipeline-unanswered"],
+});
 
 /// A pipeline's next version.
 pub struct ChangePipeline;
@@ -270,7 +287,14 @@ impl Route for ChangePipeline {
   }
 }
 
-agency_server::moved!(ChangePipeline);
+agency_server::moved!(ChangePipeline {
+  id: "changePipelinesByName",
+  summary: "Write a pipeline's next version, checked as a new one is. A job already running keeps the version it began on.",
+  params: [PIPELINE_NAME_IN_PATH],
+  body: PipelineChange,
+  answers: [200: PipelineRecord],
+  codes: ["bad-request", "pipeline-invalid", "no-pipeline", "job-pipeline-unanswered"],
+});
 
 /// A pipeline removed: its versions stay.
 pub struct DeletePipeline;
@@ -313,7 +337,13 @@ impl Route for DeletePipeline {
   }
 }
 
-agency_server::moved!(DeletePipeline);
+agency_server::moved!(DeletePipeline {
+  id: "deletePipelinesByName",
+  summary: "Remove a pipeline: its versions stay, and a job already running on one runs on it to its end. Refused for the default pipeline and for one an unfinished job runs on.",
+  params: [PIPELINE_NAME_IN_PATH],
+  answers: [204],
+  codes: ["no-pipeline", "default-pipeline", "pipeline-in-use", "job-pipeline-unanswered"],
+});
 
 /// The pipeline a job runs where its item names none.
 pub struct PutPipelineDefault;
@@ -336,7 +366,14 @@ impl Route for PutPipelineDefault {
   }
 }
 
-agency_server::moved!(PutPipelineDefault);
+agency_server::moved!(PutPipelineDefault {
+  id: "putPipelineDefault",
+  tag: "pipelines",
+  summary: "Name the pipeline a job runs where its item names none; a pipeline that stands.",
+  body: PipelineDefaultChange,
+  answers: [200: PipelineDefaultChange],
+  codes: ["bad-request", "no-pipeline", "job-pipeline-unanswered"],
+});
 
 // The owner's choice as the list says it.
 fn chosen_of(stored: String) -> OwnedPipelineDefault {
@@ -394,7 +431,14 @@ impl Route for ListOwnedPipelines {
   }
 }
 
-agency_server::moved!(ListOwnedPipelines);
+agency_server::moved!(ListOwnedPipelines {
+  id: "readOwnedPipelinesByOwner",
+  tag: "pipelines",
+  summary: "The pipelines of one owner and the shared ones beside them, a shared one left out where the owner holds its name, and the owner's default.",
+  params: [OWNER_IN_PATH],
+  answers: [200: OwnedPipelineList],
+  codes: ["bad-request", "job-pipeline-unanswered"],
+});
 
 /// The pipeline an owner's jobs run where their items name none.
 pub struct ChangeOwnedDefault;
@@ -427,7 +471,15 @@ impl Route for ChangeOwnedDefault {
   }
 }
 
-agency_server::moved!(ChangeOwnedDefault);
+agency_server::moved!(ChangeOwnedDefault {
+  id: "changeOwnedPipelinesByOwner",
+  tag: "pipelines",
+  summary: "Name the pipeline the owner's jobs run where their items name none, the owner's own or a shared one; null takes the choice back.",
+  params: [OWNER_IN_PATH],
+  body: OwnedPipelineDefaultChange,
+  answers: [200: OwnedPipelineList],
+  codes: ["bad-request", "no-pipeline", "job-pipeline-unanswered"],
+});
 
 /// A pipeline of an owner's defined: its first version.
 pub struct CreateOwnedPipeline;
@@ -458,7 +510,15 @@ impl Route for CreateOwnedPipeline {
   }
 }
 
-agency_server::moved!(CreateOwnedPipeline);
+agency_server::moved!(CreateOwnedPipeline {
+  id: "createOwnedPipelinesByOwner",
+  tag: "pipelines",
+  summary: "Define a pipeline of the owner's own, checked as a shared one is; a name a shared pipeline or one of the owner's stands under is refused.",
+  params: [OWNER_IN_PATH],
+  body: PipelineCreate,
+  answers: [201: PipelineRecord],
+  codes: ["bad-request", "pipeline-invalid", "pipeline-exists", "job-pipeline-unanswered"],
+});
 
 /// Every pipeline of an owner's removed with its default, or none of them.
 pub struct DeleteOwnedPipelines;
@@ -494,7 +554,14 @@ impl Route for DeleteOwnedPipelines {
   }
 }
 
-agency_server::moved!(DeleteOwnedPipelines);
+agency_server::moved!(DeleteOwnedPipelines {
+  id: "deleteOwnedPipelinesByOwner",
+  tag: "pipelines",
+  summary: "Remove every pipeline of the owner's and the owner's default, also where there is none. Refused whole while an unfinished job runs on one.",
+  params: [OWNER_IN_PATH],
+  answers: [204],
+  codes: ["bad-request", "pipeline-in-use", "job-pipeline-unanswered"],
+});
 
 /// One pipeline as an owner reads it: its own, else the shared one of the name.
 pub struct ReadOwnedPipeline;
@@ -527,7 +594,14 @@ impl Route for ReadOwnedPipeline {
   }
 }
 
-agency_server::moved!(ReadOwnedPipeline);
+agency_server::moved!(ReadOwnedPipeline {
+  id: "readOwnedPipelinesByOwnerByName",
+  tag: "pipelines",
+  summary: "The owner's pipeline of a name, else the shared one, saying which: its latest version or the one asked for.",
+  params: [OWNER_IN_PATH, PIPELINE_NAME_IN_PATH, PIPELINE_VERSION_IN_QUERY],
+  answers: [200: OwnedPipelineRecord],
+  codes: ["bad-request", "no-pipeline", "job-pipeline-unanswered"],
+});
 
 /// The next version of a pipeline of an owner's own.
 pub struct ChangeOwnedPipeline;
@@ -546,7 +620,15 @@ impl Route for ChangeOwnedPipeline {
   }
 }
 
-agency_server::moved!(ChangeOwnedPipeline);
+agency_server::moved!(ChangeOwnedPipeline {
+  id: "changeOwnedPipelinesByOwnerByName",
+  tag: "pipelines",
+  summary: "Write the next version of a pipeline of the owner's own; a shared one is not reached.",
+  params: [OWNER_IN_PATH, PIPELINE_NAME_IN_PATH],
+  body: PipelineChange,
+  answers: [200: PipelineRecord],
+  codes: ["bad-request", "pipeline-invalid", "no-pipeline", "job-pipeline-unanswered"],
+});
 
 /// A pipeline of an owner's own removed: its versions stay.
 pub struct DeleteOwnedPipeline;
@@ -584,4 +666,17 @@ impl Route for DeleteOwnedPipeline {
   }
 }
 
-agency_server::moved!(DeleteOwnedPipeline);
+agency_server::moved!(DeleteOwnedPipeline {
+  id: "deleteOwnedPipelinesByOwnerByName",
+  tag: "pipelines",
+  summary: "Remove a pipeline of the owner's own; a shared one is not reached. Refused for the owner's default and for one an unfinished job runs on.",
+  params: [OWNER_IN_PATH, PIPELINE_NAME_IN_PATH],
+  answers: [204],
+  codes: [
+    "bad-request",
+    "no-pipeline",
+    "default-pipeline",
+    "pipeline-in-use",
+    "job-pipeline-unanswered"
+  ],
+});

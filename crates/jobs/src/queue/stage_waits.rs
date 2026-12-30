@@ -8,7 +8,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use crate::queue::take::{CODE_ANSWER, CODE_COULD_START, CODE_SAME_FILES, CODE_WAIT};
 use crate::same_files::SharedFile;
-use agency_server::queue::settings;
+use server_base::settings;
 
 /// The settings key prefix each stage wait is kept under, `<job>:<key>` after it: the job's number and the stage
 /// node's key, or the branch node's key for a fork.

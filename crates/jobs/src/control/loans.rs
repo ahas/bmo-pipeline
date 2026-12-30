@@ -14,12 +14,12 @@ use crate::control::work::{called_off, hold, hold_job, noted_line};
 use crate::events::Watch;
 use crate::queue::take::CODE_ROOM;
 use agency_server::control::Refused;
-use agency_server::job_hold::Hold;
 use agency_server::places::Ground;
 use agency_server::places::{job_trees, loan_branch};
 use agency_server::queue::holds::base_of;
 use agency_server::queue::holds::{JOB_HOLDER, is_free, release_ended};
 use agency_server::queue::workers::{Worker, workers};
+use server_base::job_hold::Hold;
 
 /// The events a wait for a checkout to lend looks again on: a job or an assignment changed.
 const LOAN_MOVES: [&str; 5] =
@@ -149,9 +149,7 @@ impl Borrower {
     // (docs/worker-slots.md, 「A checkout for every launch」).
     let grows_here = match self.node {
       Some(_) => None,
-      None => agency_server::repositories::named(&ground.db, repository)
-        .await?
-        .filter(|of| of.grows()),
+      None => server_base::repositories::named(&ground.db, repository).await?.filter(|of| of.grows()),
     };
 
     if members.is_empty() && grows_here.is_none() {
@@ -279,7 +277,7 @@ impl Borrower {
       return Ok(());
     }
 
-    let base = agency_server::repositories::named(&ground.db, &lent.repository)
+    let base = server_base::repositories::named(&ground.db, &lent.repository)
       .await?
       .map(|repository| repository.path)
       .unwrap_or_else(|| lent.checkout.cwd.clone());
@@ -308,7 +306,7 @@ async fn somebody_s_work(
   repository: &str,
   members: &[&Worker],
 ) -> Result<Vec<String>, Refused> {
-  let Some(base) = agency_server::repositories::named(&ground.db, repository)
+  let Some(base) = server_base::repositories::named(&ground.db, repository)
     .await?
     .map(|repository| repository.path)
   else {
@@ -347,7 +345,7 @@ async fn give_up(ground: &Ground, assignment_id: i64) -> Result<(), Refused> {
   run(
     &ground.db,
     r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1 WHERE "id" = $2 AND "state" = 'held'"#,
-    vec![agency_server::now_ms().into(), assignment_id.into()],
+    vec![server_base::now_ms().into(), assignment_id.into()],
   )
   .await?;
 
@@ -493,10 +491,10 @@ pub async fn lend_job(ground: &Ground, id: i64) -> Result<Option<Vec<Lent>>, Str
       let (hold, line) = if code == CODE_ROOM {
         let line = format!("Waiting for the machine's room: {why}");
 
-        (Hold::bare(agency_server::job_hold::ROOM, why), line)
+        (Hold::bare(server_base::job_hold::ROOM, why), line)
       } else {
         let hold =
-          Hold::naming(agency_server::job_hold::CHECKOUT, waits_on.clone(), format!("{waits_on} checkout"));
+          Hold::naming(server_base::job_hold::CHECKOUT, waits_on.clone(), format!("{waits_on} checkout"));
 
         (hold, format!("Waiting for a free checkout of {waits_on}"))
       };

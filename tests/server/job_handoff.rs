@@ -15,17 +15,17 @@ use agency_jobs::job_review::ReviewSend;
 use agency_server::control::{Front, router};
 use agency_server::job_listener::Resumed;
 use agency_server::lines::place::Place;
-use agency_server::now_ms;
 use agency_server::queue::stops::mark_job_stopped;
-use agency_server::run_groups::{KeptShell, keep as keep_shells};
-use agency_server::run_log::lines::Line;
-use agency_server::run_log::{RunLog, Target};
 use agency_server::run_pickup::{InFlight, at_start, keep};
 use agent_host::identity::ProcessIdentity;
 use agent_session::Scope;
 use harness_providers::claude_code::ClaudeCode;
 use policy::job_handoff::JOB_HANDOFF;
+use run_groups::{KeptShell, keep as keep_shells};
+use run_log::lines::Line;
+use run_log::{RunLog, Target};
 use serde_json::{Value, json};
+use server_base::now_ms;
 use tokio::net::TcpListener;
 
 use super::review_sessions::{TAKEN, standing_on_registered};
@@ -118,7 +118,7 @@ fn checkout_ahead(home: &std::path::Path, worker: &str) -> String {
 fn run_log(job: i64) -> RunLog {
   RunLog::new(Target {
     agent: "helper".to_owned(),
-    kind: agency_server::run_log::AgentKind::Unnamed,
+    kind: run_log::AgentKind::Unnamed,
     run: format!("job-{job}"),
     chat_id: None,
     job_id: Some(job),
@@ -753,7 +753,7 @@ async fn a_review_step_whose_session_record_is_gone_opens_on_the_handoff_its_rec
   let ground = seeded_with(scratch.db(), home.path(), &vars).await;
   let mut log = RunLog::new(Target {
     agent: "helper".to_owned(),
-    kind: agency_server::run_log::AgentKind::Unnamed,
+    kind: run_log::AgentKind::Unnamed,
     run: "job-13".to_owned(),
     chat_id: None,
     job_id: Some(13),
@@ -1126,7 +1126,7 @@ async fn a_part_with_no_session_before_it_opens_on_the_handoff_the_run_log_compo
   let ground = seeded_with(scratch.db(), home.path(), &vars).await;
   let mut log = RunLog::new(Target {
     agent: "helper".to_owned(),
-    kind: agency_server::run_log::AgentKind::Unnamed,
+    kind: run_log::AgentKind::Unnamed,
     run: "job-26".to_owned(),
     chat_id: None,
     job_id: Some(26),
@@ -1469,16 +1469,9 @@ async fn second_part_refused(
   if let Some(words) = said {
     let job = agency_jobs::job_words::named(scratch.db(), id).await.unwrap().unwrap();
 
-    agency_jobs::job_words::say(
-      scratch.db(),
-      &agency_server::peers::gate::NoGate,
-      &job,
-      words,
-      "owner",
-      None,
-    )
-    .await
-    .unwrap();
+    agency_jobs::job_words::say(scratch.db(), &peers::gate::NoGate, &job, words, "owner", None)
+      .await
+      .unwrap();
   }
 
   let sessions = StandIn::answering(answers);

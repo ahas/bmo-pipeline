@@ -44,7 +44,7 @@ async fn a_person_s_job_goes_out_on_their_organisation_s_login_where_their_own_c
     consumer.answers("order", json!({ "sources": sources }));
     consumer.answers(
       "reserve:organisation",
-      json!({ "accepted": true, "reservation": "r-org", "amountUsd": 1.0, "expiresAt": agency_server::now_ms() + 3_600_000 }),
+      json!({ "accepted": true, "reservation": "r-org", "amountUsd": 1.0, "expiresAt": server_base::now_ms() + 3_600_000 }),
     );
 
     let ended =
@@ -312,7 +312,7 @@ async fn a_job_whose_handoff_opened_send_answers_it_holds_no_choice_goes_out_onc
   // its own.
   let mut log = RunLog::new(Target {
     agent: "helper".to_owned(),
-    kind: agency_server::run_log::AgentKind::Unnamed,
+    kind: run_log::AgentKind::Unnamed,
     run: "job-7".to_owned(),
     chat_id: None,
     job_id: Some(7),
@@ -320,7 +320,7 @@ async fn a_job_whose_handoff_opened_send_answers_it_holds_no_choice_goes_out_onc
   log
     .write(
       scratch.db(),
-      agency_server::run_log::lines::Line {
+      run_log::lines::Line {
         kind: "text",
         text: "Edited src/area.rs; its tests still fail.".to_owned(),
         ..Default::default()

@@ -143,6 +143,11 @@ axum.workspace = true
 bmo-agency-client.workspace = true
 bmo-gate-client.workspace = true
 bmo-job-client.workspace = true
+command-reading = { path = "../agency/crates/command-reading" }
+peers = { path = "../agency/crates/peers" }
+run-groups = { path = "../agency/crates/run-groups" }
+run-log = { path = "../agency/crates/run-log" }
+server-base = { path = "../agency/crates/server-base" }
 usage-windows = { path = "../agency/crates/usage-windows" }
 chrono = { workspace = true, features = ["clock"] }
 credential.workspace = true

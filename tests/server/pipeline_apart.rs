@@ -6,13 +6,13 @@
 use std::time::Duration;
 
 use agency_server::hooks::KEPT_PREFIX;
-use agency_server::job_hold::{CARD, Hold};
 use agency_server::job_listener::{JobMomentTold, Moment};
-use agency_server::queue::settings;
 use agent_session::SendEnd;
 use bmo_agency_client::{AgencyClient, JobStopAsk, PublishedEvent};
 use reqwest::Method;
 use serde_json::{Value, json};
+use server_base::job_hold::{CARD, Hold};
+use server_base::settings;
 
 use super::pipeline_restarts::{Scene, TOKEN, done};
 use super::sessions_over::{Prepared, Ran, ended_on, keyed, prepared, run_to_its_end};

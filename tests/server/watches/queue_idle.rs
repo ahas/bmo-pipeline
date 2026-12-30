@@ -43,7 +43,7 @@ async fn pass(
     vars,
     &crate::support::gates::none(),
     std::path::Path::new("/nonexistent"),
-    &agency_server::peers::machines::NoMachines,
+    &peers::machines::NoMachines,
     &front,
   )
   .await
@@ -479,7 +479,7 @@ async fn a_checkout_a_hold_stands_on_is_not_free() {
     )
     .await;
 
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open(1, Some("w1"))], None)
+  let standing = held(db, &peers::machines::NoMachines, vec![open(1, Some("w1"))], None)
     .await
     .unwrap();
 
@@ -506,7 +506,7 @@ async fn a_repository_on_this_machine_counts_as_free_and_the_machine_s_room_is_i
     )
     .await;
 
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![], None).await.unwrap();
+  let standing = held(db, &peers::machines::NoMachines, vec![], None).await.unwrap();
 
   assert!(standing.free_for(Some("grown")) && !standing.free_for(Some("noded")));
 
@@ -520,7 +520,7 @@ async fn a_repository_on_this_machine_counts_as_free_and_the_machine_s_room_is_i
   .await
   .unwrap();
 
-  let standing = held(db, &agency_server::peers::machines::NoMachines, vec![], None).await.unwrap();
+  let standing = held(db, &peers::machines::NoMachines, vec![], None).await.unwrap();
 
   assert!(
     standing.free_for(Some("grown")),
@@ -846,7 +846,7 @@ async fn a_draft_is_told_once_to_the_supervisor_that_ordered_it_and_never_after_
   pass(db, &vars).await.unwrap();
   assert_eq!(approvals(&peers.calls).len(), 6, "an item that left draft is told nothing");
 
-  let rows = |key: String| async move { agency_server::queue::settings::get(db, &key).await.unwrap() };
+  let rows = |key: String| async move { server_base::settings::get(db, &key).await.unwrap() };
 
   assert_eq!(rows(format!("{DRAFT_TOLD_PREFIX}21")).await, None, "its row let go");
   assert!(rows(format!("{DRAFT_TOLD_PREFIX}22")).await.is_some(), "a standing draft's row kept");
@@ -935,7 +935,7 @@ async fn an_item_whose_agent_label_was_refused_is_told_once_for_that_label() {
   assert!(tell_agent_refused(db, &vars, 95, &item, "auto", why).await.unwrap());
   agent_told_let_go(db, 95).await;
   assert!(
-    agency_server::queue::settings::get(db, &format!("{AGENT_TOLD_PREFIX}95"))
+    server_base::settings::get(db, &format!("{AGENT_TOLD_PREFIX}95"))
       .await
       .unwrap()
       .is_none()
@@ -1116,7 +1116,7 @@ async fn an_item_whose_model_no_agent_runs_is_told_once_and_let_go_once_an_agent
     .await;
   pass(db, &vars).await.unwrap();
   assert!(
-    agency_server::queue::settings::get(db, &format!("{NO_CANDIDATE_TOLD_PREFIX}96"))
+    server_base::settings::get(db, &format!("{NO_CANDIDATE_TOLD_PREFIX}96"))
       .await
       .unwrap()
       .is_none()
@@ -1353,7 +1353,7 @@ async fn an_item_naming_an_agent_or_a_role_no_launch_takes_is_told_once_and_at_o
     .await;
   let home = std::path::Path::new("/nonexistent");
 
-  agents_changed(db, &agency_server::peers::machines::NoMachines, &vars, home).await;
+  agents_changed(db, &peers::machines::NoMachines, &vars, home).await;
 
   assert_eq!(refused(&peers)[2], ("item-agent-refused:144".to_owned(), json!(-1440)));
 }
@@ -1554,7 +1554,7 @@ async fn seats_kept_from_work_are_told_once_for_each_item_and_withdrawn_once_non
 async fn each_receiver_is_told_of_its_own_seats_kept_from_work() {
   use agency_jobs::watches::queue_idle::{UNUSED_OWED, tell_unused};
   use agency_server::outbox::{Keep, Notice};
-  use agency_server::queue::settings;
+  use server_base::settings;
 
   use crate::support::peers::{accounts, stand};
 

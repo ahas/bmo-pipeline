@@ -12,9 +12,9 @@ use agency_server::control::{Front, router};
 use agency_server::places::Ground;
 use agency_server::relations::{Relation, Subject, Tuple};
 use agency_server::run_ledger::{Closing, Opening, open};
-use agency_server::run_log::AgentKind;
 use axum::http::StatusCode;
 use reqwest::Method;
+use run_log::AgentKind;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -116,7 +116,7 @@ async fn standing(named: Option<bool>) -> Standing {
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
            "state", "started_at", "prompt", "run_name")
          VALUES (1, 20, 7, 'head-a', 1, 'worker-a', 'running', $1, 'work', 'job-1')"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
 
@@ -142,7 +142,7 @@ impl Standing {
         work_unit: unit.to_owned(),
         depth: 0,
         cap_ms: None,
-        started_at: agency_server::now_ms(),
+        started_at: server_base::now_ms(),
         started_by: None,
         search_id: None,
         round: None,
@@ -188,7 +188,7 @@ impl Standing {
       &self.ground,
       run,
       &Closing {
-        finished_at: agency_server::now_ms(),
+        finished_at: server_base::now_ms(),
         outcome: "done".to_owned(),
         context_tokens: None,
         spent: None,

@@ -247,7 +247,7 @@ pub(super) async fn given_up(db: &DatabaseConnection, id: i64, assignment: i64) 
   if let Err(why) = run(
     db,
     r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1 WHERE "id" = $2 AND "state" IN ('held', 'running')"#,
-    vec![agency_server::now_ms().into(), assignment.into()],
+    vec![server_base::now_ms().into(), assignment.into()],
   )
   .await
   {
@@ -292,7 +292,7 @@ pub async fn blocked_due(
     .remove("")
     .and_then(|owed| owed.mark.parse::<i64>().ok())
     .unwrap_or(since);
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   if now - told < JOB_REVIEW.blocked_retell_seconds * 1000 {
     return Ok(true);

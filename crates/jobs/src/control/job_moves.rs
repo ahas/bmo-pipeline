@@ -15,8 +15,8 @@ use crate::control::job_stops;
 use crate::control::work::{StageSeats, orderer_has_road, orderer_of_job, standing};
 use agency_server::control::{Call, Refused, Route, answer};
 use agency_server::places::Ground;
-use agency_server::repositories::{StageSeat, stage_agent_label, stage_model_label};
 use agency_server::role_agents::ItemSeats;
+use server_base::repositories::{StageSeat, stage_agent_label, stage_model_label};
 
 /// One job's stage moved to a seat for the supervisor named in the ask.
 pub struct MoveJob;
@@ -56,7 +56,7 @@ impl Wanted {
       (Some(_), Some(_)) | (None, None) => {
         Err(bad_request("a job's move names exactly one of agent and model".to_owned()))
       }
-      (Some(named), None) | (None, Some(named)) if named == agency_server::repositories::AUTO => {
+      (Some(named), None) | (None, Some(named)) if named == server_base::repositories::AUTO => {
         Err(bad_request("a job's move names a seat; auto names none".to_owned()))
       }
       (Some(agent), None) => Ok(Self::Agent(agent.to_owned())),
@@ -432,4 +432,26 @@ async fn judged(
   }
 }
 
-agency_server::moved!(MoveJob);
+agency_server::moved!(MoveJob {
+  id: "createJobMoves",
+  tag: "assignments-and-jobs",
+  summary: "Change the seat one stage of a starting, running or reviewing job runs on, by the job's id or by its item, as a supervisor asks: the agent or the model the stage names is judged as a launch judges it, and the job's own record of its stages' seats and the item's labels naming them are rewritten, so the stage's next send goes out on it.",
+  body: JobMoveAsk,
+  answers: [200: JobMoved],
+  codes: [
+    "bad-request",
+    "forbidden",
+    "no-job",
+    "conflict",
+    "stage-passed",
+    "no-seats",
+    "unknown-agent",
+    "seat-refused",
+    "agent-ambiguous",
+    "wrong-role",
+    "agent-names-no-road",
+    "agent-elsewhere",
+    "no-candidate",
+    "upstream-failed",
+  ],
+});

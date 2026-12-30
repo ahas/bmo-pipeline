@@ -32,7 +32,14 @@ impl Route for JobWords {
   }
 }
 
-agency_server::moved!(JobWords);
+agency_server::moved!(JobWords {
+  id: "createJobWords",
+  summary: "Say words to a job that is starting, running or reviewing: into the send it works now, or kept for its next send.",
+  params: [JOB_ID_IN_PATH],
+  body: WordsAsk,
+  answers: [201: WordsSent],
+  codes: ["bad-request", "forbidden", "not-found", "gone", "too-large"],
+});
 
 /// Words said to a repository's worker, answered with what became of them.
 pub struct RepositoryWords;
@@ -50,4 +57,11 @@ impl Route for RepositoryWords {
   }
 }
 
-agency_server::moved!(RepositoryWords);
+agency_server::moved!(RepositoryWords {
+  id: "createRepositoryWords",
+  summary: "Say words to a repository's worker, offered to the job's send going there or carried in a send of its own.",
+  params: [REPOSITORY_NAME_IN_PATH],
+  body: WordsAsk,
+  answers: [201: WordsSent],
+  codes: ["bad-request", "forbidden", "not-found", "conflict", "too-large", "no-word-road"],
+});

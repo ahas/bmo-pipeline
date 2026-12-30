@@ -10,7 +10,6 @@ use super::stages::stage_seats_of;
 use crate::seats;
 use agency_server::control::session_ops::{WorkAsk, work_of};
 use agency_server::herdr_backend::send_spent;
-use agency_server::now_ms;
 use agency_server::order::Entry;
 use agency_server::order_run::dispatch;
 use agency_server::order_run::dispatch::Request;
@@ -20,7 +19,6 @@ use agency_server::road;
 use agency_server::road::Road;
 use agency_server::run_ledger;
 use agency_server::run_ledger::Opening;
-use agency_server::run_log::AgentKind;
 use agency_server::worker_session::warmth::session_reopens;
 use agent_session::{
   Apart, JobMark, RoadParts, Scope, Send as SessionSend, SendContext, SendEnd, SessionId, Sessions, Start,
@@ -28,7 +26,9 @@ use agent_session::{
 };
 use policy::job_handoff::JOB_HANDOFF;
 use policy::job_review::JOB_REVIEW;
+use run_log::AgentKind;
 use serde_json::Value;
+use server_base::now_ms;
 use std::path::Path;
 use std::sync::Arc;
 use store::{one, run};
@@ -532,7 +532,7 @@ impl<S: Sessions + Send + Sync> OnSession<'_, S> {
     // is counted to a stage of the item (docs/run-records.md, 「The run ledger」).
     let stage = match self.branch {
       Some(branch) => Some(branch.stage),
-      None => agency_server::job_facts::stage_worked(&ground.db, id).await?,
+      None => server_base::job_facts::stage_worked(&ground.db, id).await?,
     };
     let ledger = run_ledger::open(
       &ground.db,

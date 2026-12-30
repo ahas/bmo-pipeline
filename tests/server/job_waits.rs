@@ -14,11 +14,11 @@ use agency_jobs::job_waits::{Held, Job};
 use agency_jobs::queue::stage_waits::StageWait;
 use agency_server::Service;
 use agency_server::config::Config;
-use agency_server::job_hold::Hold;
 use agency_server::places::Ground;
 use agency_server::run_waits::RestRun;
 use harness_providers::Machine;
 use serde_json::{Value, json};
+use server_base::job_hold::Hold;
 
 use crate::support::scratch::Scratch;
 
@@ -94,7 +94,7 @@ fn a_round_resting_on_its_own_work_says_each_task_and_how_far_it_has_come() {
 
   let waiting = job_waits::read(&job("running", run, None)).expect("a resting round waits");
 
-  assert_eq!(waiting.kind, agency_server::job_hold::BACKGROUND_WORK);
+  assert_eq!(waiting.kind, server_base::job_hold::BACKGROUND_WORK);
   assert_eq!(waiting.resting, Some(true), "its program rests while its round waits");
   assert_eq!(waiting.waits.len(), 1, "only the tasks of its own run stand on it: {:?}", waiting.waits);
   assert_eq!(waiting.waits[0].id.as_deref(), Some("t1"));
@@ -137,7 +137,7 @@ fn a_round_resting_on_no_command_its_record_names_still_says_when_it_began_resti
 
   let waiting = job_waits::read(&job("running", run, None)).expect("a resting round waits on something");
 
-  assert_eq!(waiting.kind, agency_server::job_hold::BACKGROUND_WORK);
+  assert_eq!(waiting.kind, server_base::job_hold::BACKGROUND_WORK);
   assert_eq!(
     waiting.since,
     agency_server::run_waits::resting_since(run),
@@ -180,7 +180,7 @@ fn a_command_stood_past_the_span_says_what_it_runs_its_own_words_and_from_when()
 
   let waiting = job_waits::read(&job("running", run, None)).expect("a long command is a wait");
 
-  assert_eq!(waiting.kind, agency_server::job_hold::COMMAND);
+  assert_eq!(waiting.kind, server_base::job_hold::COMMAND);
   assert_eq!(waiting.resting, Some(false), "its send holds the command open itself");
   assert_eq!(waiting.waits[0].command.as_deref(), Some("bmo check"));
   assert_eq!(waiting.waits[0].description.as_deref(), Some("the change's check"));
@@ -204,7 +204,7 @@ fn a_command_waiting_on_the_jobs_own_question_is_told_as_waiting_for_an_answer()
 
   assert_eq!(
     waiting.kind,
-    agency_server::job_hold::ANSWER,
+    server_base::job_hold::ANSWER,
     "whoever owes the answer is the wait, not the command"
   );
   assert_eq!(waiting.question, Some(91));
@@ -223,7 +223,7 @@ fn a_review_that_gave_its_checkout_up_waits_on_the_owners_word() {
 
   let waiting = job_waits::read(&review).expect("a parked review waits on a word");
 
-  assert_eq!(waiting.kind, agency_server::job_hold::ANSWER);
+  assert_eq!(waiting.kind, server_base::job_hold::ANSWER);
   assert_eq!(waiting.question, Some(91));
   assert_eq!(waiting.parked, Some(true), "it gave its checkout up while it waited");
   assert_eq!(waiting.since, Some(1_000), "and the moment its question was put is told");
@@ -239,7 +239,7 @@ fn a_report_before_its_orderer_is_a_review_wait_with_its_check_orderer_and_momen
 
   let waiting = job_waits::read(&review).expect("a report before its orderer waits");
 
-  assert_eq!(waiting.kind, agency_server::job_hold::REVIEW);
+  assert_eq!(waiting.kind, server_base::job_hold::REVIEW);
   assert_eq!(waiting.check.as_deref(), Some("promises"));
   assert_eq!(waiting.orderer.as_deref(), Some("bmo"));
   assert_eq!(waiting.owes, None);
@@ -263,7 +263,7 @@ fn a_review_that_owes_the_close_or_the_live_stage_says_the_send_it_owes() {
 
     assert_eq!(
       (waiting.kind, waiting.owes.as_deref(), waiting.check),
-      (agency_server::job_hold::REVIEW, Some(owed), None)
+      (server_base::job_hold::REVIEW, Some(owed), None)
     );
     assert_eq!(waiting.since, Some(3_000));
   }
@@ -273,11 +273,11 @@ fn a_review_that_owes_the_close_or_the_live_stage_says_the_send_it_owes() {
 fn each_hold_names_its_own_wait_and_the_one_thing_it_names() {
   let since = 400;
   let cases = [
-    (agency_server::job_hold::SEAT, Some("worker-01")),
-    (agency_server::job_hold::CHECKOUT, Some("bmo-web")),
-    (agency_server::job_hold::CARD, Some("arbiter")),
-    (agency_server::job_hold::ROAD, None),
-    (agency_server::job_hold::SUPPLY, None),
+    (server_base::job_hold::SEAT, Some("worker-01")),
+    (server_base::job_hold::CHECKOUT, Some("bmo-web")),
+    (server_base::job_hold::CARD, Some("arbiter")),
+    (server_base::job_hold::ROAD, None),
+    (server_base::job_hold::SUPPLY, None),
   ];
 
   for (kind, named) in cases {
@@ -293,17 +293,17 @@ fn each_hold_names_its_own_wait_and_the_one_thing_it_names() {
     assert_eq!(waiting.since, Some(since));
     assert_eq!(
       waiting.seat.as_deref(),
-      (kind == agency_server::job_hold::SEAT).then_some("worker-01"),
+      (kind == server_base::job_hold::SEAT).then_some("worker-01"),
       "{kind}"
     );
     assert_eq!(
       waiting.checkout.as_deref(),
-      (kind == agency_server::job_hold::CHECKOUT).then_some("bmo-web"),
+      (kind == server_base::job_hold::CHECKOUT).then_some("bmo-web"),
       "{kind}"
     );
     assert_eq!(
       waiting.service.as_deref(),
-      (kind == agency_server::job_hold::CARD).then_some("arbiter"),
+      (kind == server_base::job_hold::CARD).then_some("arbiter"),
       "{kind}"
     );
     assert!(waiting.waits.is_empty(), "a hold names no task of its own: {waiting:?}");
@@ -312,7 +312,7 @@ fn each_hold_names_its_own_wait_and_the_one_thing_it_names() {
   // A seat wait naming a role says the queue it waits in; one naming the job's own agent says none.
   for (named, place) in [("worker", Some("project-3")), ("worker-01", None)] {
     let held = Held {
-      kind: agency_server::job_hold::SEAT.to_owned(),
+      kind: server_base::job_hold::SEAT.to_owned(),
       of: Some(named.to_owned()),
       since: Some(since),
       why: None,
@@ -356,7 +356,7 @@ fn a_send_released_from_resting_tells_no_wait_of_its_commands() {
   );
   assert_eq!(
     job_waits::read(&job("running", run, None)).map(|w| w.kind),
-    Some(agency_server::job_hold::COMMAND)
+    Some(server_base::job_hold::COMMAND)
   );
 
   agency_server::run_waits::released(run);
@@ -402,7 +402,7 @@ async fn a_hold_marks_the_moment_its_wait_began_and_a_wait_of_other_words_begins
   hold_job(
     &ground,
     24,
-    Some(Hold::bare(agency_server::job_hold::ROAD, "no provider of the order has quota")),
+    Some(Hold::bare(server_base::job_hold::ROAD, "no provider of the order has quota")),
     false,
   )
   .await;
@@ -423,7 +423,7 @@ async fn a_hold_marks_the_moment_its_wait_began_and_a_wait_of_other_words_begins
   hold_job(
     &ground,
     24,
-    Some(Hold::naming(agency_server::job_hold::SEAT, "worker-01", "it waits for worker-01")),
+    Some(Hold::naming(server_base::job_hold::SEAT, "worker-01", "it waits for worker-01")),
     false,
   )
   .await;
@@ -576,7 +576,7 @@ fn a_seat_or_room_wait_says_why_it_stands() {
   let told = |stage: Option<StageWait>| {
     let waiting = job_waits::read(&Job {
       stage,
-      ..job("running", "job-waits-why", Some(held(agency_server::job_hold::SEAT)))
+      ..job("running", "job-waits-why", Some(held(server_base::job_hold::SEAT)))
     })
     .expect("a hold is a wait");
 
@@ -609,9 +609,9 @@ fn a_seat_or_room_wait_says_why_it_stands() {
   assert_eq!(told(Some(busy)), (None, None, None));
   assert_eq!(told(None), (None, None, None));
 
-  let room = job_waits::read(&job("starting", "job-waits-room", Some(held(agency_server::job_hold::ROOM))))
+  let room = job_waits::read(&job("starting", "job-waits-room", Some(held(server_base::job_hold::ROOM))))
     .expect("a hold is a wait");
 
-  assert_eq!((room.kind, room.reason, room.checkout), (agency_server::job_hold::ROOM, None, None));
-  assert_eq!(room.said, held(agency_server::job_hold::ROOM).why);
+  assert_eq!((room.kind, room.reason, room.checkout), (server_base::job_hold::ROOM, None, None));
+  assert_eq!(room.said, held(server_base::job_hold::ROOM).why);
 }

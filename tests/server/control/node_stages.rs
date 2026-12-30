@@ -400,7 +400,7 @@ async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_wai
       let kind = held.try_get::<Option<String>>("", "held_kind").unwrap();
 
       if kind.as_deref() == Some("seat")
-        && let Some(kept) = agency_server::queue::settings::get(scratch.db(), &wait_key).await.unwrap()
+        && let Some(kept) = server_base::settings::get(scratch.db(), &wait_key).await.unwrap()
       {
         return (held, kept);
       }
@@ -488,7 +488,7 @@ async fn a_stage_of_a_graph_installed_after_the_launch_whose_node_names_none_wai
     serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
   assert_eq!(kept["stages"]["implementation"]["agent"], "coder-01", "{kept}");
   assert_eq!(
-    agency_server::queue::settings::get(scratch.db(), &wait_key).await.unwrap(),
+    server_base::settings::get(scratch.db(), &wait_key).await.unwrap(),
     None,
     "the wait is gone once the supervisor named the agent"
   );

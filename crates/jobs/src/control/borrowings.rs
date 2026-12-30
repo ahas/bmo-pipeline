@@ -117,4 +117,20 @@ impl Route for Borrow {
   }
 }
 
-agency_server::moved!(Borrow);
+agency_server::moved!(Borrow {
+  id: "createBorrowings",
+  tag: "assignments",
+  summary: "Lend a running job a free checkout of another repository on its own machine, held in the job's name until the job no longer runs. Asked with the control token or a unit's key, or with the job's own session token.",
+  body: BorrowAsk,
+  answers: [200: Borrowing, 201: Borrowing],
+  codes: [
+    "bad-request",
+    "not-this-job",
+    "no-job",
+    "own-repository",
+    "no-checkout-here",
+    "checkout-held",
+    "machine-room-held",
+    "checkout-not-made",
+  ],
+});

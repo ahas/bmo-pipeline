@@ -5,7 +5,7 @@
 
 use agency_jobs::control::loans::candidates;
 use agency_server::queue::workers::{Worker, repository_of, standing_name_by, support_name, workers};
-use agency_server::repositories::renamed;
+use server_base::repositories::renamed;
 
 use crate::support::scratch::Scratch;
 

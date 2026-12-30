@@ -16,7 +16,7 @@ use crate::watches::closes;
 use crate::watches::goal_waits;
 use crate::watches::goal_waits::Chain;
 use crate::watches::queue_idle::notices_off;
-use agency_server::deployed::{deploy_root, local_checkouts};
+use server_base::deployed::{deploy_root, local_checkouts};
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, instruction};
 use agency_server::queue::orderer::JobService;

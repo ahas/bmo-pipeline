@@ -8,7 +8,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agency_server::clock::every;
 use agency_server::control::{self, Front, Route};
 use agency_server::events::Event;
 use agency_server::hooks::HookPoint;
@@ -16,12 +15,14 @@ use agency_server::job_listener::{
   AgentsChanged, JobMoment, JobMomentTold, JobRoadLeft, SessionHandedOver,
 };
 use agency_server::places::Ground;
-use agency_server::queue::settings;
 use agency_server::verbs::{CONTROL_PORT, CONTROL_TOKEN, DEFAULT_CONTROL_PORT};
-use agency_server::{drain, hooks, program, verbs};
+use agency_server::{hooks, program, verbs};
 use bmo_agency_client::{AgencyClient, HookRegistration};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use policy::job_notices::JOB_NOTICES;
+use server_base::clock::every;
+use server_base::drain;
+use server_base::settings;
 
 use crate::control::job_hooks::AnswerJobHook;
 use crate::control::work;
@@ -38,15 +39,19 @@ const RECONCILE_PASS: Duration = Duration::from_secs(60);
 #[derive(Parser)]
 #[command(
   name = "agency-pipeline",
-  about = "Agency's job pipeline in a process of its own, beside its server."
+  about = "Agency's job pipeline in a process of its own, beside its server.",
+  args_conflicts_with_subcommands = true,
+  subcommand_negates_reqs = true
 )]
 struct Args {
+  #[command(subcommand)]
+  verb: Option<Verb>,
   /// The data root the server it stands beside stands on.
   #[arg(long, env = "BMO_DATA_DIR")]
   data_root: Option<PathBuf>,
   /// The port the jobs' routes are answered on, which the server's `AGENCY_JOB_ROUTES` names.
-  #[arg(long, env = "AGENCY_PIPELINE_PORT")]
-  port: u16,
+  #[arg(long, env = "AGENCY_PIPELINE_PORT", required = true)]
+  port: Option<u16>,
   /// The server's control port, on this machine's loopback.
   #[arg(long, env = CONTROL_PORT, default_value_t = DEFAULT_CONTROL_PORT)]
   control_port: u16,
@@ -55,9 +60,21 @@ struct Args {
   token: Option<String>,
 }
 
+#[derive(Subcommand)]
+enum Verb {
+  /// Print agency's OpenAPI document, the jobs' routes written from here.
+  Openapi,
+}
+
 /// The program itself.
 pub async fn run() -> ExitCode {
-  match serve(Args::parse()).await {
+  let args = Args::parse();
+  if let Some(Verb::Openapi) = args.verb {
+    print!("{}", agency_server::openapi::openapi_json());
+    return ExitCode::SUCCESS;
+  }
+
+  match serve(args).await {
     // Drained: the process ends now; the sends it waited on go on in agency and are waited on again.
     Ok(()) => {
       println!("agency-pipeline: drained");
@@ -71,6 +88,7 @@ pub async fn run() -> ExitCode {
 }
 
 async fn serve(args: Args) -> Result<(), String> {
+  let port = args.port.ok_or("AGENCY_PIPELINE_PORT is not set")?;
   let token = args
     .token
     .filter(|token| !token.is_empty())
@@ -104,7 +122,7 @@ async fn serve(args: Args) -> Result<(), String> {
   job_moments::wire(&ground);
   follow_kept(&ground).await;
 
-  let listener = control::bind(args.port).await.map_err(|why| format!("the jobs' routes' port: {why}"))?;
+  let listener = control::bind(port).await.map_err(|why| format!("the jobs' routes' port: {why}"))?;
   let address = listener.local_addr().map_err(|why| why.to_string())?;
   let front = Front::new(token.clone(), ground.clone())?
     .narrowed(crate::ROUTES)?

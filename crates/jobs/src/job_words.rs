@@ -17,14 +17,14 @@ use store::{Fault, all, one, run};
 
 use crate::agency;
 use agency_server::door::resident::AsideOutcome;
-use agency_server::job_facts::RUNNING;
-use agency_server::now_ms;
-use agency_server::peers::gate::Gate;
-use agency_server::queue::settings;
-use agency_server::run_log::lines::Line;
-use agency_server::run_log::{AgentKind, RunLog, Target};
 use agency_server::run_pickup;
 use agency_server::run_pickup::InFlight;
+use peers::gate::Gate;
+use run_log::lines::Line;
+use run_log::{AgentKind, RunLog, Target};
+use server_base::job_facts::RUNNING;
+use server_base::now_ms;
+use server_base::settings;
 
 /// The actor the job service writes its own records of an item under.
 const SERVICE_ACTOR: &str = "bmo-job";

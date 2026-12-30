@@ -2,9 +2,9 @@
 //! takes」): an agent the register no longer holds, or one switched off that the job holds no active request on. The
 //! stage goes to a free seat of its role, or is left naming none and waits for its supervisor to give it one.
 
-use agency_server::job_hold::{Hold, SEAT};
 use agency_server::places::Ground;
 use agency_server::role_agents::{ItemSeats, RoleAgent, Unseated};
+use server_base::job_hold::{Hold, SEAT};
 use store::{one, run};
 
 use super::job_moves::{Wanted, seat_moved};
@@ -274,7 +274,7 @@ pub(super) async fn sought_model(
   };
   let pipeline =
     crate::job_review::pipeline_kept(text("review_nodes")?).map_err(|why| format!("job {id}: {why}"))?;
-  let taken: TakenSeats = agency_server::job_facts::kept(text("stage_taken")?, "stage_taken")
+  let taken: TakenSeats = server_base::job_facts::kept(text("stage_taken")?, "stage_taken")
     .map_err(|why| format!("job {id}: {why}"))?;
   let ran = taken
     .into_iter()
@@ -515,15 +515,14 @@ async fn vacated(
   let Some(mut config) = StageSeats::read(id, kept.as_deref())? else {
     return Ok(false);
   };
-  let seat =
-    config
-      .stages
-      .entry(key.to_owned())
-      .or_insert_with(|| agency_server::repositories::StageSeat {
-        agent: None,
-        model: None,
-        role: Some(role.to_owned()),
-      });
+  let seat = config
+    .stages
+    .entry(key.to_owned())
+    .or_insert_with(|| server_base::repositories::StageSeat {
+      agent: None,
+      model: None,
+      role: Some(role.to_owned()),
+    });
 
   seat.agent = None;
   seat.model = model.map(str::to_owned);

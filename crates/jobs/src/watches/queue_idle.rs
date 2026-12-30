@@ -27,9 +27,9 @@ pub use tell::{
   tell_room_waits, tell_stopped_look, tell_take_failures, tell_unused,
 };
 
-use agency_server::peers::gate::Gate;
 use agency_server::queue::orderer::JobService;
 use drafts::{held_items, tell_drafts};
+use peers::gate::Gate;
 use sea_orm::DatabaseConnection;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -78,7 +78,7 @@ pub async fn pass(
   vars: &BTreeMap<String, String>,
   gate: &Arc<dyn Gate>,
   data: &std::path::Path,
-  nodes: &dyn agency_server::peers::machines::Machines,
+  nodes: &dyn peers::machines::Machines,
   front: &Arc<agency_server::control::Front>,
 ) -> Result<(), String> {
   let Some(service) = JobService::of(vars) else { return Ok(()) };
@@ -87,7 +87,7 @@ pub async fn pass(
     eprintln!("queue: the label values were not published: {why}");
   }
 
-  let now = agency_server::now_ms();
+  let now = server_base::now_ms();
 
   let open = match open_items(&service, db, &front.ground().roots.home).await {
     Ok(open) => open,
@@ -226,7 +226,7 @@ async fn not_looked(
 /// nothing.
 pub async fn agents_changed(
   db: &DatabaseConnection,
-  nodes: &dyn agency_server::peers::machines::Machines,
+  nodes: &dyn peers::machines::Machines,
   vars: &BTreeMap<String, String>,
   home: &Path,
 ) {
@@ -244,7 +244,7 @@ pub async fn agents_changed(
 
   match standing {
     Ok(standing) => {
-      if let Err(why) = tell_stuck(db, vars, &standing, agency_server::now_ms()).await {
+      if let Err(why) = tell_stuck(db, vars, &standing, server_base::now_ms()).await {
         eprintln!("queue: an item no launch takes after an agent's change was not told: {why}");
       }
     }

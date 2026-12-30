@@ -19,7 +19,6 @@ use crate::pipeline_graph::{self, Next, Outcome};
 use crate::sessions::{self, JobSessions};
 use crate::watches::closes;
 use agency_server::control::{Call, Refused, Route, answer};
-use agency_server::job_facts::CLOSE;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
 use axum::http::{Method, StatusCode};
@@ -29,6 +28,7 @@ use policy::fill_marks;
 use policy::job_review::{JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
+use server_base::job_facts::CLOSE;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use store::{one, run};
@@ -141,7 +141,14 @@ impl Route for OwnerPass {
   }
 }
 
-agency_server::moved!(OwnerPass);
+agency_server::moved!(OwnerPass {
+  id: "createJobsByJobIdOwnerPass",
+  tag: "assignments-and-jobs",
+  summary: "The owner passes the stage of a job under review himself, from the console, as its orderer would; a pass at the last stage hands the job its close.",
+  params: [JOB_ID_IN_PATH],
+  answers: [200: JobReviewed],
+  codes: ["bad-request", "no-job", "not-reviewing", "awaits-owner", "conflict", "upstream-failed"],
+});
 
 /// The move the orderer's call made, as that call answers it (docs/job-review.md, 「What the orderer may do」):
 /// the job's id and item, the state its own writing left it in and the review's position as that one writing put
@@ -164,7 +171,23 @@ fn answered(id: i64, standing: &Standing) -> JobReviewed {
   }
 }
 
-agency_server::moved!(ReviewJob);
+agency_server::moved!(ReviewJob {
+  id: "createJobReviews",
+  tag: "assignments-and-jobs",
+  summary: "Examine a job's report under review, as a supervisor asks: ask the worker, send the work back, pass the check due, or put the work to the owner once it was sent back as often as the review's ceiling.",
+  body: JobReviewAsk,
+  answers: [200: JobReviewed],
+  codes: [
+    "bad-request",
+    "forbidden",
+    "no-job",
+    "not-reviewing",
+    "awaits-owner",
+    "escalation-early",
+    "conflict",
+    "upstream-failed",
+  ],
+});
 
 /// The words a move hands on: its own, and the report the examiner wrote again where the move is a pass.
 pub(super) struct Handed<'a> {
@@ -472,7 +495,7 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
 ) -> Result<bool, Refused> {
   // A job already held is asked about its wait before its repositories are, which would ask their remotes.
   let held = standing.parked
-    && agency_server::queue::settings::get(&ground.db, &crate::merge_waits::said_key(id))
+    && server_base::settings::get(&ground.db, &crate::merge_waits::said_key(id))
       .await
       .map_err(|why| Refused::failed(why.detail))?
       .is_some();

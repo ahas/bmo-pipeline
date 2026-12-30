@@ -857,7 +857,7 @@ async fn a_job_that_ends_with_no_report_frees_its_worker() {
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
               "token_count", "started_at", "prompt")
          VALUES (9520, 41, 1, 'harness', 7, 'helper', 'running', 0, $1, '# A harmless item')"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
 
@@ -1088,7 +1088,7 @@ async fn a_session_s_end_frees_the_holds_it_took_and_leaves_a_running_job_s() {
       r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
               "token_count", "started_at", "prompt")
          VALUES (9521, 42, 1, 'supervisor-a', 8, 'helper', 'running', 0, $1, '# A harmless item')"#,
-      vec![agency_server::now_ms().into()],
+      vec![server_base::now_ms().into()],
     )
     .await;
 
@@ -1806,7 +1806,7 @@ async fn the_standing_the_idle_notice_and_the_launch_judge_an_agent_s_room_alike
       account: Some(crate::support::rows::OWNER),
       ..Open::default()
     };
-    let standing = held(db, &agency_server::peers::machines::NoMachines, vec![open], None).await.unwrap();
+    let standing = held(db, &peers::machines::NoMachines, vec![open], None).await.unwrap();
     let agent = standing.agents.iter().find(|agent| agent.name == AGENT).unwrap();
     let free = standing.free_agent(agent);
     let offered = idle_agents(&standing)

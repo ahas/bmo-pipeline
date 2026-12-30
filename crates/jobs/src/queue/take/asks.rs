@@ -130,7 +130,7 @@ pub(super) async fn tell(
   let notice = ask_notice(ask, &orderer, said, format!("The seat {} asks for Job#{}", agent.name, item.id));
 
   outbox::owe(db, vars, notice).await?;
-  retold(db, ask.id, agency_server::now_ms()).await.map_err(|why| why.detail)?;
+  retold(db, ask.id, server_base::now_ms()).await.map_err(|why| why.detail)?;
 
   Ok(())
 }
@@ -230,7 +230,7 @@ pub(super) async fn tell_stage(
   );
 
   outbox::owe(db, vars, notice).await?;
-  retold(db, ask.id, agency_server::now_ms()).await.map_err(|why| why.detail)?;
+  retold(db, ask.id, server_base::now_ms()).await.map_err(|why| why.detail)?;
 
   Ok(())
 }
@@ -339,7 +339,7 @@ async fn carried_answer(db: &DatabaseConnection, seat: &str) -> Result<Option<St
   }
 
   // An answer the run has carried past its span stands no longer: the seat's next ask is a fresh question.
-  if agency_server::now_ms() - answered.unwrap_or_default()
+  if server_base::now_ms() - answered.unwrap_or_default()
     > QUEUE_IDLE.run_answer_seconds.saturating_mul(1000)
   {
     return Ok(None);
@@ -392,7 +392,7 @@ pub async fn retold_now(
     return Ok(true);
   }
 
-  if agency_server::now_ms() - ask.told_at < QUEUE_IDLE.ask_again_seconds.saturating_mul(1000) {
+  if server_base::now_ms() - ask.told_at < QUEUE_IDLE.ask_again_seconds.saturating_mul(1000) {
     return Ok(true);
   }
 
