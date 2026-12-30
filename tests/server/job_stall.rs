@@ -9,6 +9,7 @@ use agency_server::door::stall::{RestingWait, StallChange, Stalled, Waits};
 use agency_server::door::tool_clock::{Counts, LogRead};
 use agency_server::job_listener;
 use agency_server::job_listener::Moment;
+use agency_server::run_clock::clock_time;
 use serde_json::json;
 
 use crate::piped::piped;
@@ -58,7 +59,10 @@ async fn a_stalled_job_is_told_once_withdrawn_as_it_moves_and_told_again_as_it_s
 
   assert_eq!(
     order,
-    "Job#51 stalled 16m since 20:06:40: tool call Bash until rg -q '^exit ' /tmp/run-clip.txt; do sleep 30; done"
+    format!(
+      "Job#51 stalled 16m since {}: tool call Bash until rg -q '^exit ' /tmp/run-clip.txt; do sleep 30; done",
+      clock_time(SINCE)
+    )
   );
   assert!(!order.contains('\n'), "the notice is one line: {order}");
   assert_no_instruction(order);
@@ -116,7 +120,10 @@ async fn a_round_at_rest_is_told_with_the_log_its_command_really_writes() {
 
   assert_eq!(
     order,
-    "Job#54 stalled 20m since 20:06:40: background bmo-testbed cargo test --workspace 26m, log /tmp/runs/cargo-suite.log grew 20:06:40 (122 passed, 1 failed)"
+    format!(
+      "Job#54 stalled 20m since {since}: background bmo-testbed cargo test --workspace 26m, log /tmp/runs/cargo-suite.log grew {since} (122 passed, 1 failed)",
+      since = clock_time(SINCE)
+    )
   );
 
   // The same command where its tree writes no log of its own: its age is all the notice can tell of it.
