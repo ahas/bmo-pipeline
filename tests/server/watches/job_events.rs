@@ -1142,7 +1142,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
 
   assert!(offered.words.starts_with("Job#8,"), "the note opens with the head: {}", offered.words);
   assert!(
-    offered.words.contains("A note was added to this item by chat-agent"),
+    offered.words.contains("Note on the item by chat-agent,"),
     "{}",
     offered.words
   );

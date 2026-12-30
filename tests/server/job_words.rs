@@ -226,12 +226,11 @@ async fn a_word_said_to_a_running_job_goes_into_the_send_it_works_now_and_waits_
   );
 }
 
-// A note that reaches a send settling the plan, a stage that is not examined, is no new instruction there: the
-// paragraph it goes in behind says to do none of its work now and name it in the plan; at a stage after it the note
-// goes in behind the ordinary paragraph (docs/agent-control.md, 「A note added to the job's item is a word of its
-// orderer's」).
+// A note that reaches a send settling the plan, a stage that is not examined, goes in behind a paragraph that says
+// so, which the worker's rules tell it to do none of the note's work on; at a stage after it the note goes in behind
+// the ordinary paragraph (docs/agent-control.md, 「A note added to the job's item is a word of its orderer's」).
 #[tokio::test]
-async fn a_note_reaching_the_plan_asks_none_of_its_work_now() {
+async fn a_note_reaching_the_plan_says_the_plan_is_being_settled() {
   // A job id no other test in this process names: the in-process claim an offer holds is keyed by a job and a
   // word's row id, and each test's store numbers its rows from one, so a shared job id lets two tests contend
   // for one claim.
@@ -271,14 +270,10 @@ async fn a_note_reaching_the_plan_asks_none_of_its_work_now() {
   let planning = handed_at(1).await;
   let working = handed_at(2).await;
 
-  assert!(planning.contains("while you settle the plan"), "{planning}");
-  assert!(planning.contains("Do none of the work the note asks now"), "{planning}");
+  assert!(planning.contains("while the plan is settled:"), "{planning}");
   assert!(planning.contains("Also find who moved it."), "{planning}");
-  assert!(
-    working.contains("It widens nothing: the stage you are under way with stands as it is"),
-    "{working}"
-  );
-  assert!(!working.contains("while you settle the plan"), "{working}");
+  assert!(working.contains("beside the stage under way:"), "{working}");
+  assert!(!working.contains("while the plan is settled"), "{working}");
 }
 
 #[tokio::test]
@@ -343,7 +338,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_until_a_send_takes_it() {
     prompt.contains("Job#8,"),
     "the note opens with the head the job's words carry: {prompt}"
   );
-  assert!(prompt.contains("A note was added to this item by harness"), "{prompt}");
+  assert!(prompt.contains("Note on the item by harness,"), "{prompt}");
   assert_eq!(prompt.matches("Also cover the console's screen.").count(), 1, "{prompt}");
   assert!(
     !prompt.contains("old")

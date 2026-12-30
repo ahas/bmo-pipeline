@@ -301,8 +301,7 @@ async fn a_long_stage_is_told_once_a_threshold_to_the_orderer_and_held_time_is_l
   assert_eq!(
     told[0],
     "job 61 of Job#71 has worked 40 minutes on stage 2: model 40m, checks 0m, waiting in line 0m, other commands \
-     0m; its steps' waits in line add up to 80m; longest runs: none; running now: cargo test (40m). Read where \
-     the time went and mend the cause; nothing was stopped."
+     0m; its steps' waits in line add up to 80m; longest runs: none; running now: cargo test (40m)."
   );
 
   let notice = &stand.peers.lock().unwrap().instructed()[0].clone();

@@ -675,7 +675,7 @@ async fn a_job_s_send_in_a_pane_of_its_own_stays_kept_through_every_pass_and_is_
     herdr.prompts().iter().any(|(target, text)| {
       target == &pane
         && text.starts_with("Job#1,")
-        && text.contains("A note was added to this item by chat-agent")
+        && text.contains("Note on the item by chat-agent,")
         && text.ends_with(note)
     })
   };
