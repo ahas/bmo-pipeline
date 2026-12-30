@@ -11,8 +11,16 @@ fn every_route_is_answered_once() {
 fn the_boundary_s_routes_are_linked_in() {
   let mut linked: Vec<String> =
     moved_routes().map(|route| route_name(&route.method(), route.path())).collect();
-  let mut stated: Vec<String> = agency_server::openapi::operations()
-    .map(|operation| format!("{} {}", operation.method, operation.path))
+  let document = agency_server::openapi::openapi();
+  let mut stated: Vec<String> = document["paths"]
+    .as_object()
+    .expect("the document lists its paths")
+    .iter()
+    .flat_map(|(path, methods)| {
+      let methods = methods.as_object().expect("a path lists its methods");
+
+      methods.keys().map(move |method| format!("{} {path}", method.to_uppercase()))
+    })
     .collect();
 
   linked.sort();
