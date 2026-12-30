@@ -2484,6 +2484,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "session-temps",
  "sha2",
  "tokio",
  "toml 0.8.23",
