@@ -63,10 +63,10 @@ dependencies = [
  "bmo-pocket-client",
  "bmo-secret-shapes",
  "bmo-text",
- "brush-parser",
  "chrono",
  "chrono-tz",
  "clap",
+ "command-reading",
  "credential",
  "data-url",
  "dotenvy",
@@ -95,6 +95,8 @@ dependencies = [
  "reqwest",
  "rev_lines",
  "rmcp",
+ "run-groups",
+ "run-log",
  "schemars",
  "sea-orm",
  "serde",
@@ -966,6 +968,19 @@ checksum = "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "command-reading"
+version = "0.0.0"
+dependencies = [
+ "brush-parser",
+ "chrono",
+ "policy",
+ "regex",
+ "serde",
+ "serde_json",
+ "shlex",
 ]
 
 [[package]]
@@ -3297,6 +3312,42 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "run-groups"
+version = "0.0.0"
+dependencies = [
+ "agent-host",
+ "chrono",
+ "harness-machine",
+ "libc",
+ "policy",
+ "procfs",
+ "serde",
+ "serde_json",
+ "server-base",
+ "shlex",
+ "tokio",
+]
+
+[[package]]
+name = "run-log"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "bmo-app-record",
+ "harness-providers",
+ "inventory",
+ "policy",
+ "regex",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "server-base",
+ "sha2",
+ "store",
+ "tokio",
 ]
 
 [[package]]
