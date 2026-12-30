@@ -11,7 +11,9 @@ use super::work::{
   Branch, SLOT_ASK_EVERY, StageSeats, called_off, kept_seat, noted_line, orderer_has_road, orderer_of_job,
   promised_seats, stage_seats_of, standing,
 };
-use crate::seats;
+use crate::job_review::TakenSeats;
+use crate::watches::queue_idle::Standing;
+use crate::{pipeline_graph, seats};
 
 /// Where a seat that went away left the stage.
 pub(crate) enum Relocated {
@@ -122,16 +124,91 @@ pub(super) async fn item_agent_left(ground: &Ground, id: i64, agent: Option<&str
   Ok(())
 }
 
-/// The first free seat of the role the job's stage `key` may go to: one that takes another run, or is among
-/// `mine`, the agents the job itself already stands on, and is promised to no job.
-pub(super) async fn free_seat(
+/// The model the seat of the job's stage `key` is picked on, none where the job names none: the one the stage's
+/// seat names, else the one the stage ran on while the agent `base` held it, else the job's where its row names
+/// `base`. A model of a spare road of `base` counts as the model of its first road, the one a seat is matched by.
+pub(super) async fn sought_model(
   ground: &Ground,
   id: i64,
   key: &str,
-  role: &str,
   config: &StageSeats,
-  mine: [Option<&str>; 2],
-) -> Result<Option<RoleAgent>, String> {
+  base: &str,
+) -> Result<Option<String>, String> {
+  if let Some(model) = config.stages.get(key).and_then(|seat| seat.model.clone()) {
+    return Ok(Some(model));
+  }
+
+  let row = one(
+    &ground.db,
+    r#"SELECT "review_stages", "review_nodes", "stage_taken", "item_agent", "item_model"
+       FROM "jobs" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await
+  .map_err(|why| why.to_string())?;
+  let Some(row) = row else { return Ok(None) };
+  let text = |column: &str| row.try_get::<Option<String>>("", column).map_err(|why| why.to_string());
+  let count = match text("review_stages")? {
+    Some(plan) => serde_json::from_str::<Vec<String>>(&plan)
+      .map_err(|why| format!("job {id}: its review_stages could not be read: {why}"))?
+      .len(),
+    None => 0,
+  };
+  let pipeline =
+    crate::job_review::pipeline_kept(text("review_nodes")?).map_err(|why| format!("job {id}: {why}"))?;
+  let taken: TakenSeats = agency_server::job_facts::kept(text("stage_taken")?, "stage_taken")
+    .map_err(|why| format!("job {id}: {why}"))?;
+  let ran = taken
+    .into_iter()
+    .rev()
+    .filter(|(stage, seat)| {
+      seat.begun
+        && seat.agent.as_deref() == Some(base)
+        && pipeline_graph::seat_node_at(&pipeline, *stage, count).is_some_and(|node| node.key == key)
+    })
+    .find_map(|(_, seat)| seat.model);
+  let ran = match ran {
+    Some(model) => Some(model),
+    None if text("item_agent")?.as_deref() == Some(base) => text("item_model")?,
+    None => None,
+  };
+  let Some(model) = ran else { return Ok(None) };
+  let spare_of = agency_server::role_agents::named(&ground.db, base)
+    .await
+    .map_err(|why| why.detail)?
+    .filter(|agent| agent.fallbacks.iter().any(|road| road.model == model));
+
+  Ok(spare_of.and_then(|agent| agent.model).or(Some(model)))
+}
+
+/// What a stage's next seat is looked for by.
+pub(super) struct Seeking<'a> {
+  pub(super) id: i64,
+  pub(super) key: &'a str,
+  pub(super) role: &'a str,
+  pub(super) config: &'a StageSeats,
+  /// The agents the job itself already stands on, which its own work does not make busy.
+  pub(super) mine: [Option<&'a str>; 2],
+  pub(super) model: Option<String>,
+  /// Whether the stage's seat is no longer there, so a model none of whose seats can be waited for is let go.
+  pub(super) seat_gone: bool,
+}
+
+/// The first seat of the role the stage may go to: one that can work now, on the model sought where one is, and
+/// promised to no job. Where there is none, the model the stage goes on looking for.
+pub(super) async fn free_seat(
+  ground: &Ground,
+  seeking: Seeking<'_>,
+) -> Result<Result<RoleAgent, Option<String>>, String> {
+  let Seeking {
+    id,
+    key,
+    role,
+    config,
+    mine,
+    mut model,
+    seat_gone,
+  } = seeking;
   let worker = one(&ground.db, r#"SELECT "worker_name" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
     .await
     .map_err(|why| why.to_string())?
@@ -145,17 +222,35 @@ pub(super) async fn free_seat(
     .filter(|node| !node.trim().is_empty());
   let orderer = orderer_of_job(ground, id).await?;
   let follow = orderer_has_road(ground, Some(orderer.as_str())).await.map_err(|why| why.detail)?;
-  let seats =
-    agency_server::role_agents::item_seats(ground, None, None, role, config.account, &config.place, follow)
-      .await
-      .map_err(|why| why.detail)?;
-  let candidates = match seats {
-    Ok(ItemSeats::Role { candidates }) => standing(candidates, node.as_deref()),
-    _ => Vec::new(),
-  };
-  let carried = agency_server::agent_capacity::carried(&ground.db, None)
+  let seated = async |model: Option<&str>| {
+    let seats = agency_server::role_agents::item_seats(
+      ground,
+      None,
+      model,
+      role,
+      config.account,
+      &config.place,
+      follow,
+    )
     .await
     .map_err(|why| why.detail)?;
+
+    Ok::<_, String>(match seats {
+      Ok(ItemSeats::Role { candidates } | ItemSeats::Model { candidates, .. }) => {
+        standing(candidates, node.as_deref())
+      }
+      _ => Vec::new(),
+    })
+  };
+  let mut candidates = seated(model.as_deref()).await?;
+
+  if seat_gone && model.is_some() && !candidates.iter().any(|agent| agent.enabled && !agent.rest) {
+    model = None;
+    candidates = seated(None).await?;
+  }
+
+  let own: Vec<&str> = mine.into_iter().flatten().collect();
+  let judged = Standing::of_seats(ground, candidates, &own).await.map_err(|why| why.detail)?;
   let promised = promised_seats(ground).await?;
   let others: Vec<&str> = config
     .stages
@@ -163,25 +258,23 @@ pub(super) async fn free_seat(
     .filter(|(other, _)| other.as_str() != key)
     .filter_map(|(_, seat)| seat.agent.as_deref())
     .collect();
-  let takes = |agent: &RoleAgent| {
-    let own = mine.contains(&Some(agent.name.as_str()));
-
-    (carried.takes_more(&agent.name) || own) && !promised.contains(&agent.name)
-  };
+  let takes = |agent: &RoleAgent| judged.takes_work(agent) && !promised.contains(&agent.name);
 
   // A seat no other stage of the job names comes first, so the branches of a fork do not meet on one seat.
   Ok(
-    candidates
+    judged
+      .agents
       .iter()
       .find(|agent| takes(agent) && !others.contains(&agent.name.as_str()))
-      .or_else(|| candidates.iter().find(|agent| takes(agent)))
-      .cloned(),
+      .or_else(|| judged.agents.iter().find(|agent| takes(agent)))
+      .cloned()
+      .ok_or(model),
   )
 }
 
-/// The stage's seat moved to the first free seat of its role, as a supervisor's move writes it. Where none is free the
-/// stage's agent and model are cleared and the stage waits for its supervisor. A move that is refused is said once and
-/// tried again until it is made, the stage names another seat, or the job is called off.
+/// The stage's seat moved to the first free seat of its role and model, as a supervisor's move writes it. Where none
+/// is free the stage's agent is cleared, the model sought is left on it, and it waits for its supervisor. A move that
+/// is refused is said once and tried again until it is made, the stage names another seat, or the job is called off.
 pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocated, String> {
   let Gone {
     id,
@@ -218,10 +311,22 @@ pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocat
       return Ok(Relocated::Moved(name.to_owned()));
     }
 
-    let free = free_seat(ground, id, key, role, &config, [own.as_deref(), held]).await?;
+    let free = free_seat(
+      ground,
+      Seeking {
+        id,
+        key,
+        role,
+        config: &config,
+        mine: [own.as_deref(), held],
+        model: sought_model(ground, id, key, &config, name).await?,
+        seat_gone: true,
+      },
+    )
+    .await?;
 
     match free {
-      Some(agent) => match seat_moved(ground, id, key, &Wanted::Agent(agent.name.clone())).await {
+      Ok(agent) => match seat_moved(ground, id, key, &Wanted::Agent(agent.name.clone())).await {
         Ok(_) => {
           noted_line(
             ground,
@@ -250,12 +355,17 @@ pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocat
           }
         }
       },
-      None => {
-        if vacated(ground, id, key, role).await? {
+      Err(model) => {
+        if vacated(ground, id, key, role, model.as_deref()).await? {
+          let on = model.map(|model| format!(" on the model {model}")).unwrap_or_default();
+
           noted_line(
             ground,
             id,
-            &format!("Stage {key}: its seat {name} is gone and no seat of the {role} role is free, so it waits for the supervisor to give it a seat"),
+            &format!(
+              "Stage {key}: its seat {name} is gone and no seat of the {role} role{on} is free, so it waits for \
+               the supervisor to give it a seat"
+            ),
           )
           .await;
 
@@ -268,9 +378,15 @@ pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocat
   }
 }
 
-// The stage's agent and model cleared from the job's stage seats where the row still holds what was read, as a move
-// writes them. False where it changed meanwhile.
-async fn vacated(ground: &Ground, id: i64, key: &str, role: &str) -> Result<bool, String> {
+// The stage's agent cleared from the job's stage seats and `model` left on it where the row still holds what was
+// read, as a move writes them. False where it changed meanwhile.
+async fn vacated(
+  ground: &Ground,
+  id: i64,
+  key: &str,
+  role: &str,
+  model: Option<&str>,
+) -> Result<bool, String> {
   let kept = one(&ground.db, r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
     .await
     .map_err(|why| why.to_string())?
@@ -289,7 +405,7 @@ async fn vacated(ground: &Ground, id: i64, key: &str, role: &str) -> Result<bool
       });
 
   seat.agent = None;
-  seat.model = None;
+  seat.model = model.map(str::to_owned);
 
   let written = serde_json::to_string(&config).map_err(|why| why.to_string())?;
   let changed = run(

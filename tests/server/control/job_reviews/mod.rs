@@ -440,6 +440,25 @@ pub(super) fn send_ask(job: i64, send: i64, agent: &str) -> Asked<'_> {
   }
 }
 
+// A model of the registry under `name`, placed at an address, which a seat on it needs to be usable.
+pub(super) async fn registered(scratch: &Scratch, name: &str) {
+  scratch
+    .run(
+      r#"INSERT INTO "registered_models" ("name", "label", "model", "context_tokens", "answer_tokens",
+            "thinking", "walked", "added_at", "keeps_research", "languages")
+         VALUES ($1, $1, 'served', 200000, 8000, 1, 1, 1, 0, '["English"]')"#,
+      vec![name.into()],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "registered_model_addresses" ("registration", "node", "position", "url", "key_owned")
+         VALUES ($1, 'n1', 1, 'http://[::1]:9/v1/chat/completions', 0)"#,
+      vec![name.into()],
+    )
+    .await;
+}
+
 // A job at its implementation stage, which names `agent` for its seat, on the first of the coder agents the test
 // registers; the other agents of the role it registers are `others`, each given as its name and whether it is on.
 pub(super) async fn seated_at_implementation(
@@ -449,11 +468,13 @@ pub(super) async fn seated_at_implementation(
   agent: &str,
   others: &[(&str, bool)],
 ) {
+  registered(scratch, "example-one").await;
+
   for (name, on) in others {
     scratch
       .run(
-        r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled")
-           VALUES ($1, 'coder', 'registered', 'example-one', $2)"#,
+        r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "enabled", "rest")
+           VALUES ($1, 'coder', 'registered', 'example-one', $2, 0)"#,
         vec![(*name).into(), i64::from(*on).into()],
       )
       .await;

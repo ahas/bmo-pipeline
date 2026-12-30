@@ -5,7 +5,7 @@ use agency_server::job_hold::{Hold, SEAT};
 use agency_server::places::Ground;
 use store::one;
 
-use super::gone_seats::{free_seat, is_gone};
+use super::gone_seats::{Seeking, free_seat, is_gone, sought_model};
 use super::job_moves::{Wanted, seat_moved};
 use super::work::{
   SLOT_ASK_EVERY, StageSeats, hold_job, kept_seat, noted_line, promised_seats, seat_hold_words, stop_asked,
@@ -13,7 +13,7 @@ use super::work::{
 use crate::pipeline_graph;
 
 /// Waits, however long it takes, until the job's next send has a seat to go out on: the agent it ran on where that
-/// one is free, else a free agent of the same role. False where the job was ended or stopped meanwhile. A read or a
+/// one is free, else an agent of the same role that can work now, on the model the stage ran on. False where the job was ended or stopped meanwhile. A read or a
 /// write that fails is logged and answers true, leaving the send to wait in its agent's line. `moved_to` keeps the
 /// agent this moved the stage to across the looks of one wait.
 pub(crate) async fn seat_regained(ground: &Ground, id: i64, moved_to: &mut Option<String>) -> bool {
@@ -94,7 +94,7 @@ async fn looked(
     return Ok(true);
   };
   let Some(seat) = config.stages.get(&node.key) else { return Ok(true) };
-  let own = moved_to.clone().or(item_agent);
+  let own = moved_to.clone().or_else(|| item_agent.clone());
   let Some(agent) = seat.agent.clone().filter(|agent| own.as_ref() == Some(agent)) else {
     return Ok(true);
   };
@@ -113,7 +113,20 @@ async fn looked(
     .unwrap_or(&current_role);
   let key = node.key.as_str();
 
-  if let Some(other) = free_seat(ground, id, key, role, &config, [None, None]).await? {
+  // The row's agent is the one the stage ran on, which `moved_to` is not until its send has gone out.
+  let base = item_agent.as_deref().unwrap_or(&agent);
+  let model = sought_model(ground, id, key, &config, base).await?;
+  let seeking = Seeking {
+    id,
+    key,
+    role,
+    config: &config,
+    mine: [None, None],
+    model: model.clone(),
+    seat_gone: false,
+  };
+
+  if let Ok(other) = free_seat(ground, seeking).await? {
     match seat_moved(ground, id, key, &Wanted::Agent(other.name.clone())).await {
       Ok(_) => {
         noted_line(
@@ -139,10 +152,16 @@ async fn looked(
   if !*waits {
     *waits = true;
 
-    let why = seat_hold_words(ground, id, role, Some(&agent)).await;
+    let mut why = seat_hold_words(ground, id, role, Some(&agent)).await;
+    let mut line = format!("Waiting for a free seat of the {role} role");
+
+    if let Some(model) = model {
+      why.push_str(&format!("; waits for a free seat on the model {model}"));
+      line.push_str(&format!(" on the model {model}"));
+    }
 
     hold_job(ground, id, Some(Hold::naming(SEAT, agent.as_str(), why)), false).await;
-    noted_line(ground, id, &format!("Waiting for a free seat of the {role} role")).await;
+    noted_line(ground, id, &line).await;
   }
 
   Ok(false)

@@ -552,7 +552,7 @@ impl Seat {
 
     let agents = self.candidates.iter().map(|agent| RoleAgent::clone(agent)).collect();
 
-    Ok(Some(Standing::of_seats(ground, agents).await?))
+    Ok(Some(Standing::of_seats(ground, agents, &[]).await?))
   }
 
   /// The agent the job is launched on, taken inside the transaction that writes the job: every candidate's row

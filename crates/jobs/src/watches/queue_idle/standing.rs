@@ -158,9 +158,16 @@ pub struct Standing {
 impl Standing {
   /// The standing of `agents` alone, as far as `takes_work` reads it, for a seat chosen outside the queue's look.
   /// The reading of which seats can be used asks their engines, so it is made only where some seat is switched
-  /// on, not at rest and free.
-  pub async fn of_seats(ground: &Ground, agents: Vec<RoleAgent>) -> Result<Standing, Refusal> {
-    let carrying = agency_server::agent_capacity::carried(&ground.db, None).await?.full();
+  /// on, not at rest and free. A seat named in `own` is held by the work asking, so it is not read as busy.
+  pub async fn of_seats(
+    ground: &Ground,
+    agents: Vec<RoleAgent>,
+    own: &[&str],
+  ) -> Result<Standing, Refusal> {
+    let mut carrying = agency_server::agent_capacity::carried(&ground.db, None).await?.full();
+
+    carrying.retain(|name| !own.contains(&name.as_str()));
+
     let mut standing = Standing {
       carrying,
       agents,
