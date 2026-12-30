@@ -99,8 +99,14 @@ async fn words_that_name_no_condition_hold_the_merge() {
   let unreadable = |words: &str| State::Never(Never::Unreadable(words.to_owned()));
 
   assert_eq!(
-    judged("release, #2:deploy, later", Vec::new()).await,
-    [State::Pending, unreadable("#2:deploy"), unreadable("later")]
+    judged("release, #2:deploy, later, #0, #-5", Vec::new()).await,
+    [
+      State::Pending,
+      unreadable("#2:deploy"),
+      unreadable("later"),
+      unreadable("#0"),
+      unreadable("#-5"),
+    ]
   );
   assert_eq!(judged("", Vec::new()).await, [unreadable("\"\"")]);
   assert_eq!(agency_jobs::merge_waits::parts("#7"), [Part::Item(7)]);

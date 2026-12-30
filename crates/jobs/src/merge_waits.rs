@@ -55,7 +55,9 @@ fn part(word: &str) -> Part {
 
   word
     .strip_prefix('#')
+    .filter(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
     .and_then(|number| number.parse().ok())
+    .filter(|number| *number > 0)
     .map_or_else(|| Part::Unreadable(word.to_owned()), Part::Item)
 }
 
@@ -160,7 +162,7 @@ fn state_of(id: i64, item: Option<&Value>) -> State {
     State::Pending
   } else if all_merged(&closes) || item["labels"][MERGED_LABEL].is_string() {
     State::Come
-  } else if item["state"] == "done" {
+  } else if matches!(item["state"].as_str(), Some("done" | "merged")) {
     State::Never(Never::Unmerged(id))
   } else {
     State::Pending
