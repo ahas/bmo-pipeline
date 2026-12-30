@@ -494,6 +494,50 @@ async fn a_final_report_whose_row_names_a_gone_agent_waits_for_a_seat_that_can_w
   assert_eq!(item_agent(&scratch, 61).await.as_deref(), Some("coder-spare"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_at_no_stage_stopped_while_it_waits_for_a_seat_ends_its_wait() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  seated_at_implementation(&scratch, 61, 121, "coder-busy", &[("coder-busy", true)]).await;
+  running(&scratch, "worker-busy", 62, 122, &["one", "two", "three"]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "item_agent" = 'coder-busy' WHERE "id" = 62"#, vec![])
+    .await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = NULL, "item_agent" = 'coder-deleted', "role" = 'coder'
+         WHERE "id" = 61"#,
+      vec![],
+    )
+    .await;
+
+  let carried = tokio::spawn(carried_once(ground, 61));
+
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat'"#,
+    61,
+    "the send waits for a seat",
+  )
+  .await;
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'stopped' WHERE "id" = 61"#, vec![]).await;
+  tokio::time::timeout(Duration::from_secs(30), carried)
+    .await
+    .expect("the send ends")
+    .unwrap();
+
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" IS NULL"#,
+    61,
+    "the wait is cleared",
+  )
+  .await;
+  assert_eq!(item_agent(&scratch, 61).await.as_deref(), Some("coder-deleted"));
+}
+
 // A stage that names a model alone asks the line for no seat by that model: it waits for its supervisor to name
 // its agent, with the model it names kept in its wait (docs/job-review.md, 「Stages」).
 #[tokio::test(flavor = "multi_thread")]
