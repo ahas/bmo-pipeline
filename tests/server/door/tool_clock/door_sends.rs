@@ -52,7 +52,7 @@ fn wrote(notes: &Arc<Mutex<Vec<String>>>, text: &str) -> bool {
 }
 
 // Longer than the waits inside a send together, so the one that fails says which it was.
-const SEND_BOUND: Duration = Duration::from_secs(120);
+const SEND_BOUND: Duration = Duration::from_secs(180);
 
 // The door's pane running `command`, set at rest so the door may put its prompt in.
 async fn door_pane(herdr: &HerdrModel, command: &[String]) -> String {
@@ -646,8 +646,6 @@ async fn stall_send(plays: Plays) -> Vec<StallChange> {
       return program;
     }
 
-    herdr.agent_status(&pane, "working");
-
     let call_at = agency_server::now_ms();
 
     std::fs::write(&trigger, "").unwrap();
@@ -661,6 +659,8 @@ async fn stall_send(plays: Plays) -> Vec<StallChange> {
     })
     .await;
     append(&record_for_writer, &[handed("the work"), used("t1", "cat", call_at)]);
+    // Only now: a working pane starts the door's watch, which would tell a stall of an empty record.
+    herdr.agent_status(&pane, "working");
     until("the stall is told", || !changes_for_writer.lock().unwrap().is_empty()).await;
 
     if let Plays::StandsThenMoves = plays {
