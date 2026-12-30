@@ -240,7 +240,7 @@ impl Route for SayDone {
       ));
     }
 
-    let changes: Vec<PlannedChange> = ask
+    let mut changes: Vec<PlannedChange> = ask
       .changes
       .iter()
       .map(|change| PlannedChange {
@@ -253,16 +253,17 @@ impl Route for SayDone {
       return Err(bad_request("a file to be changed says its repository and its path".to_owned()));
     }
 
-    for change in &changes {
-      if agency_server::repositories::named(&call.ground().db, &change.repository)
-        .await?
-        .is_none()
-      {
+    // Each is kept under the repository's own name, which is what its branch's files are compared under.
+    for change in &mut changes {
+      let Some(known) = agency_server::repositories::named(&call.ground().db, &change.repository).await?
+      else {
         return Err(bad_request(format!(
           "a file to be changed names the repository {}, which agency does not know",
           change.repository
         )));
-      }
+      };
+
+      change.repository = known.name;
     }
 
     result_files::shaped(&ask.results)?;

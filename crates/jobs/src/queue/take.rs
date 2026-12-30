@@ -434,6 +434,7 @@ async fn seat_asks(
     serves_stage(agent, wait)
       && wait.question.is_none_or(|question| !open_questions.contains(&question))
       && wait.why.is_none()
+      && wait.files.is_none()
       && wait
         .refused_at
         .is_none_or(|refused| now - refused >= QUEUE_IDLE.ask_again_seconds.saturating_mul(1000))

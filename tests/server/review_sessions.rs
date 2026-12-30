@@ -941,3 +941,38 @@ async fn words_said_into_an_investigation_are_not_taken_for_its_plan() {
   assert!(told.contains("rebase onto main before you close"), "{told}");
   assert!(told.contains(&policy::job_review::JOB_REVIEW.run_on_no_plan), "{told}");
 }
+
+// An investigation that names no file is noted once on the item, however often its word is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_investigation_naming_no_file_is_noted_once() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = std::sync::Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+
+  standing_on_registered(&scratch, home.path(), 43, 430).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'running', "review_step" = 'work', "review_stages" = $1, "review_stage" = 1
+         WHERE "id" = 43"#,
+      vec![json!(running_plan()).to_string().into()],
+    )
+    .await;
+
+  for _ in 0..2 {
+    agency_jobs::job_review::say_done(&ground, 43, None, vec![], vec![], vec![], None, None, Some(vec![]))
+      .await
+      .unwrap();
+  }
+
+  let held = peers.lock().unwrap();
+  let noted = held
+    .notes
+    .values()
+    .flatten()
+    .filter(|note| note["labels"]["kind"] == "no-changes-named")
+    .count();
+
+  assert_eq!(noted, 1, "{:?}", held.notes);
+}

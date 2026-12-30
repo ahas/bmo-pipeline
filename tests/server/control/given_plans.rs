@@ -153,6 +153,7 @@ async fn launched(
     stands.leases.insert(1);
     stands.items.insert(51, held);
     stands.items.insert(52, item(52, "open", json!({})));
+    stands.items.insert(60, item(60, "leased", json!({})));
   }
 
   repository(scratch.db(), "helper", &home.path().join("helper").to_string_lossy(), &[]).await;
@@ -265,7 +266,7 @@ async fn a_given_plan_takes_the_coder_s_seat_is_passed_over_after_a_closed_commi
   assert_eq!(finding, None, "a closed commit");
 
   let scratch = Scratch::new().await;
-  let (status, refused, ..) = launched(&scratch, unchosen, new_item(json!({})), None).await;
+  let (status, refused, ..) = launched(&scratch, unchosen.clone(), new_item(json!({})), None).await;
 
   assert_eq!((status, refused["code"].as_str()), (409, Some("no-plan")), "no plan to make: {refused}");
   assert_eq!(
@@ -273,6 +274,33 @@ async fn a_given_plan_takes_the_coder_s_seat_is_passed_over_after_a_closed_commi
     0,
     "no plan to make"
   );
+
+  // An earlier job at work changes a file the plan's investigation named.
+  let scratch = Scratch::new().await;
+
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt")
+         VALUES (9, 60, 9, 'harness', 9, 'elsewhere', 'running', 0, 'work')"#,
+      vec![],
+    )
+    .await;
+
+  for (item, begun) in [(52, "null"), (60, "1")] {
+    let kept = format!(
+      r#"{{"files":[{{"repository":"helper","path":"src/a.rs"}}],"saidAt":{},"begunAt":{begun}}}"#,
+      agency_server::now_ms()
+    );
+
+    agency_server::queue::settings::set(scratch.db(), &format!("item_changes:{item}"), &kept)
+      .await
+      .unwrap();
+  }
+
+  let (status, refused, ..) = launched(&scratch, unchosen, new_item(json!({})), Some(REPORT)).await;
+
+  assert_eq!((status, refused["code"].as_str()), (409, Some("same-files")), "{refused}");
 }
 
 // A job that holds a plan as it opens starts at the implementation, is told the plan and no investigation, and hands

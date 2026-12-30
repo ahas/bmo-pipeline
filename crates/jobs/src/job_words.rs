@@ -97,7 +97,8 @@ impl Job {
   }
 
   /// Whether a note is one the job is not handed: written by its own send, the job service's own record,
-  /// carried by the prompt it was launched with, or a handoff, which the send that goes on opens with already.
+  /// carried by the prompt it was launched with, a handoff, which the send that goes on opens with already, or the
+  /// record that its investigation named no file.
   fn passes_over(&self, note: &Note) -> bool {
     let own = note.actor == self.worker || self.agent.as_deref() == Some(note.actor.as_str());
     let carried = match self.notes_through {
@@ -514,7 +515,8 @@ impl Note {
       actor: data["actorName"].as_str().unwrap_or_default().to_owned(),
       text: data["text"].as_str().filter(|text| !text.trim().is_empty())?.to_owned(),
       created_at: data["createdAt"].as_i64().unwrap_or_default(),
-      handoff: crate::job_handoff::is_handoff(data),
+      handoff: crate::job_handoff::is_handoff(data)
+        || data["labels"]["kind"].as_str() == Some(crate::same_files::NO_CHANGES_NOTE),
     })
   }
 }

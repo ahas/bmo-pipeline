@@ -5,6 +5,7 @@ use super::standing::{Standing, standing};
 use super::verify::work_checked;
 use crate::control::refused;
 use crate::pipeline_graph::{self};
+use crate::same_files::NO_CHANGES_NOTE;
 use agency_server::Refusal;
 use agency_server::control::Refused;
 use agency_server::job_facts::CLOSE;
@@ -267,7 +268,7 @@ async fn keep_changes(
     let note = serde_json::json!({
       "text": format!("Job {id}'s investigation named no file to be changed, so it waits for no other job's."),
       "actorName": JOB_HANDOFF.actor,
-      "labels": { "kind": "no-changes-named", "job": id.to_string() },
+      "labels": { "kind": NO_CHANGES_NOTE, "job": id.to_string() },
     });
     let posted = service.call(reqwest::Method::POST, &format!("/items/{item}/notes"), Some(&note)).await;
 

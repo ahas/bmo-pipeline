@@ -29,6 +29,8 @@ pub const CHANGES_PREFIX: &str = "item_changes:";
 /// The settings row of the items whose launch waits, each with what it waits for.
 const LAUNCHES_KEY: &str = "same_files_launches";
 const PASSED_KEY: &str = "same_files_passed";
+/// The `kind` label of the note saying an investigation named no file.
+pub const NO_CHANGES_NOTE: &str = "no-changes-named";
 
 static ORDER: Mutex<()> = Mutex::const_new(());
 
@@ -173,7 +175,6 @@ struct Look<'a> {
   live: BTreeSet<i64>,
   closing: BTreeSet<i64>,
   stages: Vec<StageWait>,
-  launches: BTreeMap<i64, Vec<SharedFile>>,
   passed: Vec<glob::Pattern>,
   items: BTreeMap<i64, Option<Value>>,
   branches: BTreeMap<i64, Files>,
@@ -200,7 +201,6 @@ impl<'a> Look<'a> {
       live,
       closing,
       stages: stage_waits::every(db).await?,
-      launches: launches(db).await?,
       passed: passed(db).await?,
       items: BTreeMap::new(),
       branches: BTreeMap::new(),
@@ -272,13 +272,13 @@ impl<'a> Look<'a> {
     }
   }
 
+  // Whether the job at work on the item waits for files itself; a launch still waiting is no job at work.
   fn waits(&self, id: i64) -> bool {
-    self.launches.contains_key(&id)
-      || self.stages.iter().any(|wait| {
-        wait.item == id
-          && self.live.contains(&id)
-          && wait.files.as_ref().is_some_and(|files| !files.is_empty())
-      })
+    self.live.contains(&id)
+      && self
+        .stages
+        .iter()
+        .any(|wait| wait.item == id && wait.files.as_ref().is_some_and(|files| !files.is_empty()))
   }
 
   // What the item `of` waits for before it begins: the files it shares with the jobs that began, and with the ones
@@ -296,7 +296,6 @@ impl<'a> Look<'a> {
 
     let mut others: BTreeSet<i64> = self.live.union(&self.closing).copied().collect();
 
-    others.extend(self.launches.keys().copied());
     others.remove(&of);
 
     let mut shared = Vec::new();
@@ -422,7 +421,8 @@ pub async fn launch_gate(
   })
 }
 
-/// Every waiting job and launch judged anew, in the order they stand in, one reading for all of them.
+/// Every waiting job and launch judged anew, in the order they stand in, one reading for all of them. A wait that
+/// cannot be judged anew stands as it was until a later pass.
 pub async fn pass(ground: &Ground) -> Result<(), String> {
   let _held = ORDER.lock().await;
   let db = &ground.db;
@@ -435,35 +435,34 @@ pub async fn pass(ground: &Ground) -> Result<(), String> {
     .into_iter()
     .filter(|wait| wait.files.as_ref().is_some_and(|files| !files.is_empty()))
     .collect();
-  let open = service.every_page("/items", &[("state", "open")]).await;
-  let mut look = Look::open(ground, service).await;
-
-  if let Err(why) = &look {
-    eprintln!("same files: the items at work were not read, so nothing waits: {why}");
-  }
-
+  let open = service.every_page("/items", &[("state", "open")]).await?;
+  let mut look = Look::open(ground, service).await?;
   let mut queued = Vec::new();
 
   for wait in waiting {
-    let item = match &mut look {
-      Ok(look) => look.item(wait.item).await.unwrap_or_default(),
-      Err(_) => None,
-    };
-    let place = item.as_ref().map(|item| ordered(wait.item, item)).unwrap_or_default();
+    match look.item(wait.item).await {
+      Ok(item) => {
+        let place = item.as_ref().map(|item| ordered(wait.item, item)).unwrap_or_default();
 
-    queued.push((place, wait, item));
+        queued.push((place, wait, item));
+      }
+      Err(why) => eprintln!("same files: item #{} waits on, as it was not read: {why}", wait.item),
+    }
   }
 
   queued.sort_by_key(|(place, ..)| *place);
 
   for (_, wait, item) in queued {
-    let shared = match (&mut look, &item) {
-      (Ok(look), Some(item)) => look.blockers(wait.item, item).await.unwrap_or_else(|why| {
-        eprintln!("same files: item #{} was not judged, so it waits for nothing: {why}", wait.item);
+    let shared = match &item {
+      Some(item) => match look.blockers(wait.item, item).await {
+        Ok(shared) => shared,
+        Err(why) => {
+          eprintln!("same files: item #{} waits on, as it was not judged: {why}", wait.item);
 
-        Vec::new()
-      }),
-      _ => Vec::new(),
+          continue;
+        }
+      },
+      None => Vec::new(),
     };
 
     if wait.files.as_ref() == Some(&shared) {
@@ -476,43 +475,32 @@ pub async fn pass(ground: &Ground) -> Result<(), String> {
 
     stage_waits::change(db, wait.job, &wait.key, |current| current.files = Some(shared.clone())).await?;
 
-    if let Ok(look) = &mut look {
-      for current in look
-        .stages
-        .iter_mut()
-        .filter(|current| current.job == wait.job && current.key == wait.key)
-      {
-        current.files = Some(shared.clone());
-      }
+    for current in look
+      .stages
+      .iter_mut()
+      .filter(|current| current.job == wait.job && current.key == wait.key)
+    {
+      current.files = Some(shared.clone());
     }
   }
 
   let before = launches(db).await?;
   let mut now = BTreeMap::new();
 
-  if let (Ok(look), Ok(open)) = (&mut look, open) {
-    let mut planned: Vec<(i64, &Value)> = open
-      .iter()
-      .filter(|item| given_plan::pointed(item).is_some())
-      .filter_map(|item| Some((item["id"].as_i64()?, item)))
-      .collect();
+  for item in open.iter().filter(|item| given_plan::pointed(item).is_some()) {
+    let Some(id) = item["id"].as_i64() else { continue };
+    let shared = match look.blockers(id, item).await {
+      Ok(shared) => shared,
+      Err(why) => {
+        eprintln!("same files: the launch of item #{id} stands as it did, as it was not judged: {why}");
 
-    planned.sort_by_key(|(id, item)| ordered(*id, item));
-    look.launches.clear();
-
-    for (id, item) in planned {
-      let shared = look.blockers(id, item).await.unwrap_or_else(|why| {
-        eprintln!("same files: item #{id} was not judged, so it waits for nothing: {why}");
-
-        Vec::new()
-      });
-
-      if !shared.is_empty() {
-        look.launches.insert(id, shared);
+        before.get(&id).cloned().unwrap_or_default()
       }
-    }
+    };
 
-    now = look.launches.clone();
+    if !shared.is_empty() {
+      now.insert(id, shared);
+    }
   }
 
   if before != now {

@@ -1,7 +1,6 @@
 //! The same-file order: which job waits for which, and when the wait ends.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use agency_jobs::queue::stage_waits::{self, StageWait};
@@ -10,10 +9,8 @@ use agency_server::places::Ground;
 use bmo_agency_client::PlannedChange;
 use serde_json::{Value, json};
 
-use crate::support::git::{at, git, git_in, repository_of_one_commit};
 use crate::support::grounds::seeded_with;
 use crate::support::peers::{Peers, item, stand};
-use crate::support::rows::repository;
 use crate::support::scratch::Scratch;
 
 struct World {
@@ -201,67 +198,33 @@ async fn a_planned_launch_is_held_until_the_earlier_job_merged() {
   assert!(same_files::launch_gate(&world.ground, &planned).await.unwrap().is_ok());
 }
 
-// The checkouts of a job that waited are brought to their remote's main, and the testbed is told the checkouts of
-// the job another waits for, and nothing once that one merged.
+// A launch still waiting is no job at work, so it holds nobody; and a wait that cannot be judged anew stands.
 #[tokio::test]
-async fn a_waited_for_job_is_told_to_the_testbed_and_a_freed_one_starts_on_main() {
-  let scratch = Scratch::new().await;
-  let (peers, mut vars) = stand().await;
-  let home = tempfile::tempdir().unwrap();
-  let root = home.path();
-  let (origin, author, checkout) = (root.join("origin.git"), root.join("author"), root.join("web"));
+async fn only_a_job_at_work_is_waited_for_and_an_unread_service_releases_nobody() {
+  let world = world().await;
+  let planned = item(5, "open", json!({ "priority": 0, "labels": { "plan-from": "#4" } }));
 
-  repository_of_one_commit(&author);
-  git(&["clone", "-q", "--bare", &at(&author), &at(&origin)]);
-  git(&["clone", "-q", &at(&origin), &at(&checkout)]);
-  git_in(&author, &["commit", "-q", "--allow-empty", "-m", "the earlier job's change"]);
-  git_in(&author, &["push", "-q", &at(&origin), "main"]);
+  world.names(4, &["src/a.rs"]).await;
+  world.at_work(1, json!({ "priority": 5 })).await;
+  world.names(1, &["src/a.rs"]).await;
+  world.peers.lock().unwrap().items.insert(5, planned);
+  world.pass().await;
+  assert!(!world.gate(1).await, "the planned item has not started");
 
-  let asked = root.join("asked");
-  let program = root.join("bmo-testbed");
+  world.at_work(2, json!({})).await;
+  world.names(2, &["src/a.rs"]).await;
+  assert!(world.gate(2).await);
 
-  std::fs::write(&program, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", asked.display())).unwrap();
-  std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-  vars.insert("PATH".to_owned(), at(root));
-  crate::support::grounds::standalone(&root.join("data"));
+  world.peers.lock().unwrap().failing.insert("/items/1".to_owned());
+  assert!(same_files::pass(&world.ground).await.is_ok());
+  assert_eq!(world.waits_for(2).await, Some(vec![1]));
 
-  let ground = Arc::new(seeded_with(scratch.db(), root, &vars).await);
-  let world = World {
-    scratch,
-    peers,
-    ground,
-    _home: home,
-  };
-  let db = world.scratch.db();
-
-  repository(db, "web", &at(&checkout), &[]).await;
-  world.at_work(1, json!({})).await;
-  world.at_work(2, json!({ "labels": { "merge-after": "#1" } })).await;
-  world.peers.lock().unwrap().items.get_mut(&2).unwrap()["state"] = json!("open");
+  world.peers.lock().unwrap().failing.clear();
   world
     .scratch
-    .run(
-      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
-           "changed_at")
-         VALUES (1, 1, 'harness', 'web', 'running', 0, 0)"#,
-      vec![],
-    )
+    .run(r#"UPDATE "jobs" SET "state" = 'stopped' WHERE "id" = 1"#, vec![])
     .await;
+  world.pass().await;
 
-  agency_jobs::ahead::pass(&world.ground).await.unwrap();
-
-  let told = std::fs::read_to_string(&asked).unwrap();
-
-  assert_eq!(told, format!("ahead --checkout {}\n", at(&checkout)));
-
-  world.merged(1);
-  agency_jobs::ahead::pass(&world.ground).await.unwrap();
-  assert!(std::fs::read_to_string(&asked).unwrap().ends_with("\nahead\n"), "the set is told empty");
-
-  assert!(agency_jobs::job_review::brought_to_main(db, 1, 1).await.is_empty());
-  assert_eq!(
-    git_in(&checkout, &["rev-parse", "HEAD"]),
-    git_in(&author, &["rev-parse", "HEAD"]),
-    "the checkout stands on the remote's main"
-  );
+  assert_eq!(world.waits_for(2).await, Some(vec![]), "a stopped job holds nothing");
 }

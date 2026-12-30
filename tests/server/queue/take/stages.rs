@@ -1385,6 +1385,57 @@ async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
     .expect("a seat wait");
 
   assert_eq!(kept.files, None);
+
+  // Sent back once it began, it waits for nothing, another job at work on the same file or not.
+  stage_job(&scratch, 73, 43, json!({})).await;
+  peers.set(43, json!({ "id": 43, "state": "leased", "title": "stage job", "roomId": 9 }));
+
+  let begun =
+    json!({ "files": [{ "repository": "web", "path": "src/a.rs" }], "saidAt": now_ms(), "begunAt": 1 });
+
+  agency_server::queue::settings::set(db, "item_changes:43", &begun.to_string())
+    .await
+    .unwrap();
+  assert!(
+    !agency_jobs::same_files::stage_gate(&ground, a_stage_wait(71, 41, "implementation"))
+      .await
+      .unwrap()
+  );
+
   carried.abort();
   let _ = carried.await;
+}
+
+// A stage waiting for another job's files is asked about by no seat, and keeps none for the agent it names.
+#[tokio::test]
+async fn a_stage_waiting_for_files_takes_no_seat_s_question() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let front = crate::support::grounds::front_on(db, house.path());
+  let mut wait = a_stage_wait(71, 41, "implementation");
+
+  wait.files = Some(vec![agency_jobs::same_files::SharedFile {
+    item: 42,
+    repository: "web".to_owned(),
+    path: "src/a.rs".to_owned(),
+  }]);
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({ "implementation": { "agent": "coder-a" } })).await;
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1" }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+
+  let read = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+
+  take::pass(db, &vars, &front, &read, now_ms()).await.expect("the take looked");
+
+  let asked = peers.bodies("POST /questions");
+
+  assert_eq!(asked.iter().map(|one| &one["itemId"]).collect::<Vec<_>>(), [&json!(30)], "{asked:?}");
 }
