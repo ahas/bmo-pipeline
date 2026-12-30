@@ -164,7 +164,10 @@ pub(super) async fn sought_model(
     .filter(|(stage, seat)| {
       seat.begun
         && seat.agent.as_deref() == Some(base)
-        && pipeline_graph::seat_node_at(&pipeline, *stage, count).is_some_and(|node| node.key == key)
+        // A branch's seat is kept under its own node, a stage of the main line's under the node whose seat it runs on.
+        && [pipeline_graph::node_at, pipeline_graph::seat_node_at]
+          .into_iter()
+          .any(|at| at(&pipeline, *stage, count).is_some_and(|node| node.key == key))
     })
     .find_map(|(_, seat)| seat.model);
   let ran = match ran {
