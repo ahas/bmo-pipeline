@@ -23,6 +23,7 @@ use axum::routing::get;
 use harness_providers::Machine;
 
 use crate::support::scratch::Scratch;
+use crate::support::standing::HeldPort;
 
 const REFUSED: &str =
   "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)";
@@ -31,11 +32,7 @@ const CARRIED: &str = "the words the picked-up send carried";
 
 // A gateway address nothing listens on.
 async fn closed_port() -> String {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let base = format!("http://{}", listener.local_addr().unwrap());
-
-  drop(listener);
-  base
+  HeldPort::take().url()
 }
 
 // A gateway stand-in whose model list answers `status`.

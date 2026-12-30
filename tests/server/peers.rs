@@ -2,6 +2,7 @@
 //! stand-in of the test's own, which writes down each call and answers by its path, and by the defaults
 //! where the deployment names no address; and the supervisor each of agency's reference calls is read for.
 
+use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 
 use agency_server::config::{Config, PeerAddresses};
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::support::attached::filled;
+use crate::support::standing::HeldPort;
 
 /// One call as the stand-in took it: its method, its path and query, its authorization, and its body.
 #[derive(Clone, Debug, PartialEq)]
@@ -622,10 +624,7 @@ async fn a_brain_is_made_under_its_owner_s_account_where_the_agent_keeps_none() 
 
 #[tokio::test]
 async fn a_service_with_no_listener_is_unreachable() {
-  let listener = TcpListener::bind("[::1]:0").await.unwrap();
-  let address = format!("http://{}/", listener.local_addr().unwrap());
-
-  drop(listener);
+  let address = format!("{}/", HeldPort::take_at(Ipv6Addr::LOCALHOST).url());
 
   let fault = machines_at(&address).0.machines.machine_standing().await.unwrap_err();
 

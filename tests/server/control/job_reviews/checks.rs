@@ -227,11 +227,7 @@ async fn a_check_owed_across_a_cut_receiver_and_a_restart_is_told_as_its_one_lin
   let home = tempfile::tempdir().unwrap();
   let (peers, live) = stand().await;
   // The receiver cut: its address holds nothing that listens, so the first try is refused at the connection.
-  let cut = {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-
-    format!("http://{}", listener.local_addr().unwrap())
-  };
+  let cut = crate::support::standing::HeldPort::take().url();
   let mut vars = live.clone();
 
   vars.insert("BMO_RECEIVER_URL".to_owned(), cut);
