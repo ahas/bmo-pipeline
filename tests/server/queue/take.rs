@@ -353,6 +353,54 @@ fn numbered(path: &str, prefix: &str) -> Option<i64> {
   path.strip_prefix(prefix)?.split('/').next()?.parse().ok()
 }
 
+// A question put to the stand-in: refused as the service refuses it, else given the next number.
+async fn opened(peers: &Peers, body: &Value, bearer: Option<&str>) -> Response {
+  // The service's own rule, held here so a question put under the wrong caller cannot pass a test: a question
+  // the supervisor alone answers is taken from a caller the settings mark as supervising the work alone and
+  // answered 403 `not-the-addressee` from any other, and a question any caller asks for a person is opened for
+  // the supervisor instead (bmo-job's docs/api.md, 「The addressee」). Guessing none of it, this reads only
+  // what the service reads.
+  if body["supervisorOnly"].as_bool().unwrap_or(false) && bearer != Some(SUPERVISORS_TOKEN) {
+    return (
+      StatusCode::FORBIDDEN,
+      axum::Json(json!({
+        "code": "not-the-addressee",
+        "error": "Only a caller that supervises the work asks a question the supervisor alone answers."
+      })),
+    )
+      .into_response();
+  }
+
+  // An item the service holds no longer: the ask about it is refused, as `unknown-item`.
+  if peers
+    .refused_asks
+    .lock()
+    .unwrap()
+    .contains(&body["itemId"].as_i64().unwrap_or_default())
+  {
+    let id = body["itemId"].as_i64().unwrap_or_default();
+
+    return (
+      StatusCode::UNPROCESSABLE_ENTITY,
+      axum::Json(json!({ "code": "unknown-item", "error": format!("There is no item {id}.") })),
+    )
+      .into_response();
+  }
+
+  // The first two questions wait for each other, bounded, so the looks that put them are both past their
+  // reads when either writes its ask.
+  if let Some(meet) = peers.asks_meet.clone()
+    && peers.bodies("POST /questions").len() <= 2
+  {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), meet.wait()).await;
+  }
+
+  let mut next = peers.questions.lock().unwrap();
+  *next += 1;
+
+  (StatusCode::CREATED, axum::Json(json!({ "id": *next }))).into_response()
+}
+
 async fn served(State(peers): State<Peers>, request: Request) -> Response {
   let method = request.method().clone();
   let path = request.uri().path().to_owned();
@@ -378,52 +426,7 @@ async fn served(State(peers): State<Peers>, request: Request) -> Response {
   }
 
   match (method, path.as_str()) {
-    (axum::http::Method::POST, "/questions") => {
-      // The service's own rule, held here so a question put under the wrong caller cannot pass a test: a question
-      // the supervisor alone answers is taken from a caller the settings mark as supervising the work alone and
-      // answered 403 `not-the-addressee` from any other, and a question any caller asks for a person is opened for
-      // the supervisor instead (bmo-job's docs/api.md, 「The addressee」). Guessing none of it, this reads only
-      // what the service reads.
-      if body["supervisorOnly"].as_bool().unwrap_or(false) && bearer.as_deref() != Some(SUPERVISORS_TOKEN) {
-        return (
-          StatusCode::FORBIDDEN,
-          axum::Json(json!({
-            "code": "not-the-addressee",
-            "error": "Only a caller that supervises the work asks a question the supervisor alone answers."
-          })),
-        )
-          .into_response();
-      }
-
-      // An item the service holds no longer: the ask about it is refused, as `unknown-item`.
-      if peers
-        .refused_asks
-        .lock()
-        .unwrap()
-        .contains(&body["itemId"].as_i64().unwrap_or_default())
-      {
-        let id = body["itemId"].as_i64().unwrap_or_default();
-
-        return (
-          StatusCode::UNPROCESSABLE_ENTITY,
-          axum::Json(json!({ "code": "unknown-item", "error": format!("There is no item {id}.") })),
-        )
-          .into_response();
-      }
-
-      // The first two questions wait for each other, bounded, so the looks that put them are both past their
-      // reads when either writes its ask.
-      if let Some(meet) = peers.asks_meet.clone()
-        && peers.bodies("POST /questions").len() <= 2
-      {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), meet.wait()).await;
-      }
-
-      let mut next = peers.questions.lock().unwrap();
-      *next += 1;
-
-      (StatusCode::CREATED, axum::Json(json!({ "id": *next }))).into_response()
-    }
+    (axum::http::Method::POST, "/questions") => opened(&peers, &body, bearer.as_deref()).await,
     (axum::http::Method::POST, "/leases") => {
       let id = body["itemId"].as_i64().unwrap_or_default();
 
