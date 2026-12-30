@@ -230,10 +230,24 @@ async fn parked_on(db: &DatabaseConnection, id: i64, standing: &Standing, questi
     return true;
   }
 
+  if !given_up(db, id, standing.assignment).await {
+    return false;
+  }
+
+  println!(
+    "job {id}: gave its checkout {} up while its question #{question} waits",
+    standing.worker
+  );
+
+  true
+}
+
+/// The checkout of a waiting job released and its seat left to be given back. False where the checkout could not be.
+pub(super) async fn given_up(db: &DatabaseConnection, id: i64, assignment: i64) -> bool {
   if let Err(why) = run(
     db,
     r#"UPDATE "assignments" SET "state" = 'released', "changed_at" = $1 WHERE "id" = $2 AND "state" IN ('held', 'running')"#,
-    vec![agency_server::now_ms().into(), standing.assignment.into()],
+    vec![agency_server::now_ms().into(), assignment.into()],
   )
   .await
   {
@@ -242,10 +256,6 @@ async fn parked_on(db: &DatabaseConnection, id: i64, standing: &Standing, questi
   }
 
   let _ = run(db, r#"UPDATE "jobs" SET "review_parked" = true WHERE "id" = $1"#, vec![id.into()]).await;
-  println!(
-    "job {id}: gave its checkout {} up while its question #{question} waits",
-    standing.worker
-  );
 
   true
 }

@@ -232,6 +232,13 @@ pub(crate) async fn written_end(
     agency_server::queue::settings::forget(&ground.db, &crate::job_review::handed_close_key(id)).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::words::told_key(id)).await;
   let _ = agency_server::queue::settings::forget(&ground.db, &crate::work_checks::kept_key(id)).await;
+  let _ = agency_server::queue::settings::forget(&ground.db, &crate::merge_waits::said_key(id)).await;
+
+  if let Ok((member, _)) = job(&ground.db, id).await
+    && let Some(item) = member["itemId"].as_i64()
+  {
+    crate::merge_waits::withdraw(&ground.db, ground.vars(), item).await;
+  }
 
   if let Some(outcome) = &outcome {
     noted(ground, id, outcome, report.as_deref()).await;

@@ -1,5 +1,6 @@
 use super::checks::{Heard, Told, check_moved, check_owed};
 use super::heads::{HandedClose, handed_close, let_carried_heads_go, set_handed_close, unmerged};
+use super::merge_hold;
 use super::plan::{holds_steps, plan_asked, plan_of_job, rework_asked, settled_plan, settles_plan};
 use super::questions::{escalated, put_blocked};
 use super::record::{entry, parts_entry};
@@ -468,6 +469,17 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
   id: i64,
   standing: &mut Standing,
 ) -> Result<bool, Refused> {
+  // A job already held is asked about its wait before its repositories are, which would ask their remotes.
+  let held = standing.parked
+    && agency_server::queue::settings::get(&ground.db, &crate::merge_waits::said_key(id))
+      .await
+      .map_err(|why| Refused::failed(why.detail))?
+      .is_some();
+
+  if held && merge_hold::holds(&ground, id, standing).await? {
+    return Ok(true);
+  }
+
   let owed = match unmerged(&ground.db, id, standing).await {
     Ok(owed) => owed,
     Err(why) => {
@@ -477,7 +489,19 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
   };
 
   if owed.is_empty() {
+    // A close that was handed and left nothing outside main merged, whether or not a deployment follows.
+    if handed_close(&ground.db, id).await.is_some()
+      && let Err(why) = stamp_merged(ground.vars(), standing.item).await
+    {
+      eprintln!("job {id}: its item was not marked as merged: {why}");
+      return Ok(stands_waiting(&ground.db, id, WAIT_CLOSE).await?);
+    }
+
     return Ok(false);
+  }
+
+  if !held && merge_hold::holds(&ground, id, standing).await? {
+    return Ok(true);
   }
 
   let commits: BTreeMap<String, String> = owed
@@ -561,6 +585,15 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
   println!("job {id}: the review permitted {listed} to merge and handed the close over");
 
   Ok(true)
+}
+
+async fn stamp_merged(vars: &BTreeMap<String, String>, item: i64) -> Result<(), String> {
+  let Some(service) = JobService::of(vars) else { return Ok(()) };
+
+  match service.item(item).await? {
+    Some(item) => crate::merge_waits::mark_merged(&service, &item).await,
+    None => Ok(()),
+  }
 }
 
 // The close handed once, over commits that still read outside main with no work since, put to the supervisor as
@@ -703,7 +736,11 @@ pub(super) async fn held_for_steps(
 // The wait a review stands in written, and answered as standing: the close send is then owed by the pass that
 // reads the standing jobs again. The examination is behind its report once the wait stands, so the writing lets
 // go of the check due with it.
-async fn stands_waiting(db: &DatabaseConnection, id: i64, waits: &str) -> Result<bool, store::Fault> {
+pub(super) async fn stands_waiting(
+  db: &DatabaseConnection,
+  id: i64,
+  waits: &str,
+) -> Result<bool, store::Fault> {
   run(
     db,
     &format!(

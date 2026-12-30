@@ -1337,3 +1337,73 @@ async fn a_merge_notice_names_the_earlier_repository_of_a_change_riding_in_its_d
 
   assert!(order.contains("may deploy now, in order: web, drive"), "{order}");
 }
+
+#[tokio::test]
+async fn a_merged_item_is_marked_and_a_merge_wait_is_told_as_it_is_set_and_withdrawn_with_its_label() {
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let changed = |id: i64, item_id: i64| {
+    let data = peers.lock().unwrap().items[&item_id].clone();
+
+    event(id, "item.changed", data)
+  };
+  let told = || {
+    peers
+      .lock()
+      .unwrap()
+      .instructed()
+      .iter()
+      .filter(|one| one["kind"] == "job-merge-wait:95")
+      .map(|one| one["said"]["order"].clone())
+      .collect::<Vec<_>>()
+  };
+  let label = |label: Option<&str>| {
+    let labels = label.map_or(json!({}), |label| json!({ "merge-after": label }));
+
+    peers.lock().unwrap().items.insert(95, item(95, "leased", json!({ "labels": labels })));
+  };
+  let merged =
+    json!({ "closeRecord": [{ "repository": null, "phase": "waiting-batch", "commit": "abc" }] });
+
+  peers.lock().unwrap().items.insert(96, item(96, "leased", merged));
+  settings::set(db, CURSOR_KEY, "50").await.unwrap();
+
+  label(Some("soon"));
+  let events = vec![changed(51, 95), changed(52, 95), changed(53, 96)];
+  peers.lock().unwrap().events = events;
+  pass(db, &vars).await.unwrap();
+
+  assert!(peers.lock().unwrap().items[&96]["labels"]["change-merged"].is_string());
+  assert_eq!(told(), [json!("Job#95 merge-after soon: soon names no condition")]);
+
+  label(None);
+  let event = changed(54, 95);
+  peers.lock().unwrap().events.push(event);
+  pass(db, &vars).await.unwrap();
+
+  assert!(agency_server::outbox::owed(db, "job-merge-wait:").await.unwrap().is_empty());
+
+  // A label set after the merge was permitted is late where it still waits, and not where it has come.
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+           "started_at", "prompt", "review_step")
+         VALUES (1, 95, 9, 'agent-a', 1, 'w1', 'running', 0, '', 'close')"#,
+      vec![],
+    )
+    .await;
+
+  for (id, value) in [(55, "#96"), (56, "release")] {
+    label(Some(value));
+    let event = changed(id, 95);
+    peers.lock().unwrap().events.push(event);
+    pass(db, &vars).await.unwrap();
+  }
+
+  assert_eq!(
+    told().last(),
+    Some(&json!("Job#95 merge-after release: its merge was already permitted"))
+  );
+  assert_eq!(told().len(), 2, "a wait already come is not told as late: {:?}", told());
+}

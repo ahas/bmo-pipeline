@@ -261,6 +261,7 @@ async fn a_live_commit_waits_no_more_and_a_main_its_last_run_failed_at_waits_for
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": second }).to_string()).unwrap();
   peers.lock().unwrap().items.insert(81, waiting(81, "web", &first));
   assert!(flushed(&deployments).await.is_empty(), "a commit the live one holds waits no more");
+  assert!(peers.lock().unwrap().items[&81]["labels"]["change-merged"].is_string());
 
   std::fs::write(root.path().join("deployed.json"), json!({ "commit": first }).to_string()).unwrap();
   peers.lock().unwrap().items.insert(82, waiting(82, "web", &second));

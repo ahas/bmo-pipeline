@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::after_work;
 use crate::job_notices;
+use crate::merge_waits;
 use crate::watches::closes;
 use crate::watches::closes::Close;
 use crate::watches::goal_waits;
@@ -379,6 +380,13 @@ async fn item_changed(
   }
 
   deploy_told(db, vars, service, data).await?;
+
+  // A refused mark is only logged, so it never holds the events of every item behind it.
+  if let Err(why) = merge_waits::mark_where_merged(service, data).await {
+    eprintln!("queue: item #{} was not marked as merged: {why}", data["id"]);
+  }
+
+  merge_waits::item_changed(db, vars, service, data).await?;
 
   if let Some(was) = data["previousState"].as_str() {
     moved_told(db, vars, service, data, was).await?;

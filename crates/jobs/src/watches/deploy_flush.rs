@@ -14,6 +14,7 @@ use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
 use crate::item_states::repository_of;
+use crate::merge_waits;
 use crate::watches::closes;
 use crate::watches::deploy_stalls;
 use crate::watches::deploy_stalls::{Stall, Wait};
@@ -384,6 +385,19 @@ async fn take_back(vars: &BTreeMap<String, String>, lived: &[(i64, Vec<Option<St
   let mut all = true;
 
   for (item, repositories) in lived {
+    // Marked before the record that says so is taken back; an item not marked keeps its record.
+    let marked = match supervisor.item(*item).await {
+      Ok(Some(found)) => merge_waits::mark_where_merged(&supervisor, &found).await,
+      Ok(None) => Ok(()),
+      Err(why) => Err(why),
+    };
+
+    if let Err(why) = marked {
+      eprintln!("deploy flush: item #{item} was not marked as merged: {why}");
+      all = false;
+      continue;
+    }
+
     if let Err(why) = closes::taken_back(&supervisor, *item, repositories).await {
       eprintln!("deploy flush: item #{item}'s live closes were not taken back: {why}");
       all = false;

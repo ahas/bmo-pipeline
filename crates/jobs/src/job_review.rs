@@ -7,6 +7,7 @@ mod account;
 mod checks;
 mod diffs;
 mod heads;
+mod merge_hold;
 mod moves;
 mod opening;
 mod paid;
