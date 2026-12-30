@@ -33,6 +33,7 @@ use agency_server::deployed::held_by;
 use agency_server::deployed::local_checkouts;
 use agency_server::deployed::read_json;
 use agency_server::places::Ground;
+use agency_server::queue::merge_order;
 use agency_server::queue::orderer::JobService;
 use bmo_agency_client::GoalWait;
 
@@ -281,7 +282,7 @@ async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &V
 /// What the item's `merge-after` label waits for, where its merge is still to come; none where the label has come
 /// about.
 fn merge_wait_of(named: &Named<'_>, item: i64, member: &Value) -> Value {
-  let Some(label) = member["labels"][merge_waits::LABEL].as_str() else {
+  let Some(label) = member["labels"][merge_order::LABEL].as_str() else {
     return Value::Null;
   };
 
@@ -289,16 +290,16 @@ fn merge_wait_of(named: &Named<'_>, item: i64, member: &Value) -> Value {
     return Value::Null;
   }
 
-  let parts: Vec<Value> = merge_waits::parts(label)
+  let parts: Vec<Value> = merge_order::parts(label)
     .into_iter()
     .map(|part| match part {
-      merge_waits::Part::Item(id) => {
+      merge_order::Part::Item(id) => {
         let come = merged(named, item, id);
 
         json!({ "kind": "item-merge", "item": id, "raw": format!("#{id}"), "come": come })
       }
-      merge_waits::Part::Release => json!({ "kind": "merge-release", "raw": "release", "come": false }),
-      merge_waits::Part::Unreadable(words) => {
+      merge_order::Part::Release => json!({ "kind": "merge-release", "raw": "release", "come": false }),
+      merge_order::Part::Unreadable(words) => {
         json!({ "kind": "unknown", "raw": words, "come": Value::Null })
       }
     })
@@ -797,10 +798,10 @@ async fn named_items(
   let merges: BTreeSet<i64> = held
     .values()
     .filter(|item| !merge_waits::merge_over(item))
-    .filter_map(|item| item["labels"][merge_waits::LABEL].as_str())
-    .flat_map(merge_waits::parts)
+    .filter_map(|item| item["labels"][merge_order::LABEL].as_str())
+    .flat_map(merge_order::parts)
     .filter_map(|part| match part {
-      merge_waits::Part::Item(id) => Some(id),
+      merge_order::Part::Item(id) => Some(id),
       _ => None,
     })
     .collect();

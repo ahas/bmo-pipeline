@@ -1,6 +1,7 @@
 //! What an item's `merge-after` label waits for, judged (agency's docs/job-review.md, 「The close's send」).
 
-use agency_jobs::merge_waits::{Never, Part, State, judge};
+use agency_jobs::merge_waits::{Never, State, judge};
+use agency_server::queue::merge_order::{Part, parts};
 use agency_server::queue::orderer::JobService;
 use serde_json::{Value, json};
 
@@ -109,5 +110,5 @@ async fn words_that_name_no_condition_hold_the_merge() {
     ]
   );
   assert_eq!(judged("", Vec::new()).await, [unreadable("\"\"")]);
-  assert_eq!(agency_jobs::merge_waits::parts("#7"), [Part::Item(7)]);
+  assert_eq!(parts("#7"), [Part::Item(7)]);
 }

@@ -14,52 +14,14 @@ use crate::queue::take::{WAITING_FOR_LABEL, Wait, waits_of};
 use crate::watches::closes::{self, Close};
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, instruction};
+use agency_server::queue::merge_order::{LABEL, Part, parts};
 use agency_server::queue::orderer::JobService;
 
-/// The label of an item naming what its merge waits for.
-pub const LABEL: &str = "merge-after";
 /// The label of an item whose change merged, its value the moment it was written: the record of closes that told
 /// it is emptied once the change is live.
 pub const MERGED_LABEL: &str = "change-merged";
 /// The event of the notice of a wait that cannot hold its merge.
 pub const EVENT: &str = "job-merge-wait";
-
-const RELEASE: &str = "release";
-
-/// One part of a `merge-after` label.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Part {
-  /// That item's change merged.
-  Item(i64),
-  /// The supervisor taking the label off.
-  Release,
-  /// Words that name no condition.
-  Unreadable(String),
-}
-
-/// The parts a label holds; a label with none is one that names no condition.
-pub fn parts(label: &str) -> Vec<Part> {
-  let parts: Vec<Part> =
-    label.split(',').map(str::trim).filter(|word| !word.is_empty()).map(part).collect();
-
-  match parts.is_empty() {
-    true => vec![Part::Unreadable(format!("\"{label}\""))],
-    false => parts,
-  }
-}
-
-fn part(word: &str) -> Part {
-  if word == RELEASE {
-    return Part::Release;
-  }
-
-  word
-    .strip_prefix('#')
-    .filter(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
-    .and_then(|number| number.parse().ok())
-    .filter(|number| *number > 0)
-    .map_or_else(|| Part::Unreadable(word.to_owned()), Part::Item)
-}
 
 /// Why a part can never come about.
 #[derive(Clone, Debug, PartialEq, Eq)]
