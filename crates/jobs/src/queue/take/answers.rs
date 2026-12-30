@@ -1,4 +1,4 @@
-use super::ask::{Ask, by_question, carried, held_on, kept_answer, let_go, settled, standing_asks};
+use super::ask::{Ask, by_question, carried, held_on, kept_answer, let_go, settled, standing_asks, unanswered};
 use super::ends::{Named, wait_come};
 use super::held_text::{Wait, kept, waiting_whole, waits_of};
 use super::launch::{changed_by_try, checkout_repositories, launched, repository_of, running};
@@ -179,6 +179,30 @@ pub(super) async fn withdraw(
   outbox::let_go(db, vars, &ask.owed()).await?;
   let_go(db, ask.id, Some(why), agency_server::now_ms()).await.map_err(|why| why.detail)?;
   println!("queue: the seat {}'s ask for item #{} is taken back: {why}", ask.agent, ask.item);
+
+  Ok(())
+}
+
+/// The open ask ended where its question ended unanswered: its notice is let go, and its item, or the stage `wait`
+/// names, rests `ask_again_seconds` while its seat is free for another ask.
+pub(super) async fn end_unanswered(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  ask: &Ask,
+  wait: Option<&StageWait>,
+  now: i64,
+) -> Result<(), String> {
+  outbox::let_go(db, vars, &ask.owed()).await?;
+
+  let why = "the question was taken back unanswered";
+
+  if unanswered(db, ask.id, why, now).await.map_err(|why| why.detail)? {
+    if let Some(wait) = wait {
+      stage_refused(db, wait, now).await;
+    }
+
+    println!("queue: the seat {}'s ask for item #{} is over: {why}", ask.agent, ask.item);
+  }
 
   Ok(())
 }

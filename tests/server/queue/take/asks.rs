@@ -757,3 +757,88 @@ async fn no_ask_is_put_for_an_item_set_to_wait_between_the_look_and_its_ask() {
     "the item that stands open to be taken is asked about",
   );
 }
+
+// An ask whose question was taken back is told no more, ends on the take's next look, and leaves its seat free for
+// the next item while its own item rests.
+#[tokio::test]
+async fn an_ask_whose_question_was_taken_back_ends_and_frees_its_seat() {
+  for state in ["withdrawn", "unsent"] {
+    let peers = Peers::default();
+    let vars = stand(&peers).await;
+    let scratch = Scratch::new().await;
+    let db = scratch.db();
+    let service = JobService::of(&vars).expect("the deployment's caller");
+
+    seat_row(&scratch, "coder-a", true).await;
+    for number in [40, 41] {
+      peers.set(
+        number,
+        json!({ "id": number, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+      );
+    }
+    stand_an_ask(&scratch, 40, "coder-a", 900).await;
+    peers.question_state(900, state);
+
+    assert_eq!(
+      take::retold_now(db, &vars, &service, 900).await,
+      Ok(true),
+      "no notice is left to the caller"
+    );
+    assert!(peers.told("queue-ask:").is_empty(), "a {state} question is not told again");
+
+    let read = standing(
+      vec![item(40, GLOBAL_PLACE), item(41, GLOBAL_PLACE)],
+      vec![seat("coder-a", Some(GLOBAL_PLACE))],
+    );
+    let house = tempfile::TempDir::new().unwrap();
+    let own = crate::support::grounds::front_on(db, house.path());
+
+    take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+    let ended = take::by_question(db, 900).await.expect("read").expect("the ask");
+
+    assert_eq!(ended.state, "refused", "the {state} question's ask is over");
+
+    take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked again");
+
+    let asked = peers.bodies("POST /questions");
+
+    assert_eq!(
+      asked.iter().map(|body| body["itemId"].as_i64()).collect::<Vec<_>>(),
+      vec![Some(41)],
+      "the seat asks the next item and the ended one rests"
+    );
+    assert_eq!(peers.told("queue-ask:").len(), 1, "the next item's notice alone");
+    assert!(
+      peers.bodies("PATCH /questions/").is_empty(),
+      "an ended question is not taken back again"
+    );
+  }
+}
+
+#[tokio::test]
+async fn the_notice_of_a_question_taken_back_is_let_go() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  peers.set(
+    40,
+    json!({ "id": 40, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+  );
+
+  let read = standing(vec![item(40, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  assert!(outbox::owed(db, "queue-ask:").await.expect("owed").contains_key("40@coder-a"));
+
+  peers.question_state(1, "withdrawn");
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked again");
+
+  assert!(!outbox::owed(db, "queue-ask:").await.expect("owed").contains_key("40@coder-a"));
+}

@@ -1245,3 +1245,51 @@ async fn a_look_takes_a_closed_question_off_a_stage() {
   take::pass(db, &vars, &front, &working, now_ms()).await.expect("the take looked");
   assert_eq!(told(), 0);
 }
+
+// A stage ask whose question was taken back ends on the take's next look: the stage rests and the seat is free.
+#[tokio::test]
+async fn a_stage_ask_whose_question_was_taken_back_ends_and_frees_its_seat() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+
+  seat_row(&scratch, "coder-a", true).await;
+  stage_job(&scratch, 71, 41, json!({})).await;
+  peers.set(
+    30,
+    json!({ "id": 30, "state": "open", "queueName": GLOBAL_PLACE, "assigneeName": "w1", "roomId": 5 }),
+  );
+  peers.set(41, json!({ "id": 41, "state": "leased", "title": "stage job", "roomId": 9 }));
+
+  let mut wait = a_stage_wait(71, 41, "implementation");
+
+  wait.question = Some(900);
+  agency_jobs::queue::stage_waits::write(db, &wait).await.unwrap();
+  stand_an_ask(&scratch, 41, "coder-a", 900).await;
+  peers.question_state(900, "withdrawn");
+
+  let read = standing(vec![item(30, GLOBAL_PLACE)], vec![seat("coder-a", Some(GLOBAL_PLACE))]);
+  let house = tempfile::TempDir::new().unwrap();
+  let own = crate::support::grounds::front_on(db, house.path());
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked");
+
+  let kept = agency_jobs::queue::stage_waits::read(db, 71, "implementation")
+    .await
+    .unwrap()
+    .expect("the wait stands");
+
+  assert!(kept.question.is_none() && kept.refused_at.is_some(), "the stage rests: {kept:?}");
+
+  take::pass(db, &vars, &own, &read, now_ms()).await.expect("the take looked again");
+
+  let asked = peers.bodies("POST /questions");
+
+  assert_eq!(
+    asked.iter().map(|body| body["itemId"].as_i64()).collect::<Vec<_>>(),
+    vec![Some(30)],
+    "the seat asks the open item and not the resting stage"
+  );
+  assert_eq!(peers.told("queue-ask:").len(), 1, "the open item's notice alone");
+}

@@ -143,6 +143,8 @@ struct Peers {
   questions: Arc<Mutex<i64>>,
   /// The settling reply each question was given, by its number.
   answers: Answers,
+  /// The state of each question a test set one for, by its number.
+  states: Arc<Mutex<BTreeMap<i64, String>>>,
   /// Whether the queue's reads are refused outright, as a job service mid-restart or one with its store gone
   /// answers them.
   refused: Arc<Mutex<bool>>,
@@ -202,6 +204,11 @@ impl Peers {
       .lock()
       .unwrap()
       .insert(question, (choice.to_owned(), text.map(str::to_owned)));
+  }
+
+  /// The state the service answers a question with from now on.
+  fn question_state(&self, question: i64, state: &str) {
+    self.states.lock().unwrap().insert(question, state.to_owned());
   }
 
   /// Whether every settling reply stands written for its question, as a read of them answers.
@@ -433,6 +440,14 @@ async fn served(State(peers): State<Peers>, request: Request) -> Response {
       let question = path["/questions/".len()..path.len() - "/replies".len()].parse().unwrap_or_default();
 
       axum::Json(peers.replies(question)).into_response()
+    }
+    (axum::http::Method::GET, _) if numbered(&path, "/questions/").is_some() => {
+      let question = numbered(&path, "/questions/").unwrap_or_default();
+
+      match peers.states.lock().unwrap().get(&question) {
+        Some(state) => axum::Json(json!({ "id": question, "state": state })).into_response(),
+        None => axum::Json(json!({ "id": 1 })).into_response(),
+      }
     }
     // The queue list the minute pass reads: the global queue open and holding nothing.
     (axum::http::Method::GET, "/queues") => axum::Json(json!({

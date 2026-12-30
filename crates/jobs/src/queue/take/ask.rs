@@ -1,4 +1,4 @@
-use super::{ASK_OWED, PENDING};
+use super::{ASK_OWED, PENDING, outcome};
 use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::{ConnectionTrait, QueryResult};
 use std::collections::BTreeMap;
@@ -254,6 +254,25 @@ pub(super) async fn carried(
   .await?;
 
   Ok(())
+}
+
+/// The open ask whose question ended unanswered, recorded as refused at `now`, from which what it asked about rests.
+/// False where the ask stands open no longer.
+pub(super) async fn unanswered(
+  db: &impl ConnectionTrait,
+  ask: i64,
+  why: &str,
+  now: i64,
+) -> Result<bool, agency_server::Refusal> {
+  let wrote = run(
+    db,
+    r#"UPDATE "queue_asks" SET "state" = $2, "outcome" = $2, "why" = $3, "answered_at" = $4
+       WHERE "id" = $1 AND "state" = 'open'"#,
+    vec![ask.into(), outcome::REFUSED.into(), why.into(), now.into()],
+  )
+  .await?;
+
+  Ok(wrote > 0)
 }
 
 /// The moment the ask was told at last.

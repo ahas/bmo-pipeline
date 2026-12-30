@@ -362,6 +362,17 @@ async fn carried_answer(db: &DatabaseConnection, seat: &str) -> Result<Option<St
   )))
 }
 
+/// Whether an ask's question has ended with no answer to come: the service holds it no longer, or it stands
+/// withdrawn or unsent. A question in any other state still stands.
+pub(super) async fn question_ended(service: &JobService, question: i64) -> Result<bool, String> {
+  Ok(
+    service
+      .question(question)
+      .await?
+      .is_none_or(|held| matches!(held["state"].as_str(), Some("withdrawn" | "unsent"))),
+  )
+}
+
 /// The ask the supervisor has let stand is put to the same supervisor again, in the one notice the room already
 /// holds: the question's due time is the job service's clock, and the notice is replaced on the take's own span,
 /// so a supervisor inside one long send is told once and not every minute. True where the question was an ask, so
@@ -382,6 +393,11 @@ pub async fn retold_now(
   }
 
   if agency_server::now_ms() - ask.told_at < QUEUE_IDLE.ask_again_seconds.saturating_mul(1000) {
+    return Ok(true);
+  }
+
+  // The take's own look ends an ask whose question has ended; here it is only not told again.
+  if question_ended(service, question).await? {
     return Ok(true);
   }
 

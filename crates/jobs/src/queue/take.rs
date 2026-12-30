@@ -58,8 +58,8 @@ use agency_server::control::Front;
 use agency_server::outbox::Receiver;
 use agency_server::queue::orderer::JobService;
 use agency_server::role_agents::RoleAgent;
-use answers::{Carried, carried_out, still_kept_for, withdraw};
-use asks::{asked, asked_stage, tell, tell_stage};
+use answers::{Carried, carried_out, end_unanswered, still_kept_for, withdraw};
+use asks::{asked, asked_stage, question_ended, tell, tell_stage};
 use ends::{ends_over, stages_over};
 use failures::{Failure, Step, kept_failures};
 use matching::{seat_ready, stage_wait_set, stands_to_ask};
@@ -175,6 +175,32 @@ async fn answer_carried(looking: &Looking<'_>, question: i64, choice: &str, said
   }
 }
 
+// Whether an open ask goes no further in this look: its question has ended unanswered and the ask is ended with it,
+// or the question could not be read.
+async fn closed_to_answers(
+  looking: &Looking<'_>,
+  ask: &Ask,
+  wait: Option<&StageWait>,
+  failed: &mut BTreeMap<i64, Failure>,
+) -> bool {
+  match question_ended(looking.asker, ask.question).await {
+    Ok(false) => false,
+    Ok(true) => {
+      if let Err(why) = end_unanswered(looking.db, looking.vars, ask, wait, looking.now).await {
+        eprintln!("queue: item #{}'s ask was not ended: {why}", ask.item);
+        failed.insert(ask.item, Failure::of(Step::Withdraw, format!("its ask would not be ended: {why}")));
+      }
+
+      true
+    }
+    Err(why) => {
+      eprintln!("queue: question #{} of item #{}'s ask was not read: {why}", ask.question, ask.item);
+
+      true
+    }
+  }
+}
+
 // A standing ask about a stage: taken back where the seat can no longer take the wait, else its answer read or the
 // question told again.
 async fn stage_ask_tended(
@@ -215,6 +241,10 @@ async fn stage_ask_tended(
   }
 
   if ask.state == "open" {
+    if closed_to_answers(looking, ask, Some(wait), failed).await {
+      return;
+    }
+
     match looking.asker.settled_answer(ask.question).await {
       Ok(Some((choice, said))) => {
         answer_carried(looking, ask.question, &choice, said.as_deref()).await;
@@ -286,6 +316,10 @@ async fn item_ask_tended(
       // event reaches the answer first, this reading finds the ask already taken and does nothing (the event
       // watch carries it too), and where both reach it in the same moment the writing of the answer decides
       // which one carries it out (docs/agent-control.md, 「An answered ask is carried out by the shorter road」).
+      if closed_to_answers(looking, ask, None, failed).await {
+        return Tended::Left;
+      }
+
       match looking.asker.settled_answer(ask.question).await {
         Ok(Some((choice, said))) => {
           answer_carried(looking, ask.question, &choice, said.as_deref()).await;
