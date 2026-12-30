@@ -4,8 +4,8 @@
 //! read of where an item stands gives, so a job's read, an item's place and the screen that shows them cannot say
 //! different things about what one job stands on.
 //!
-//! The answer carries no sentence but `said`: the supervisor's reason for a `wait`, or the refusal a `room` wait
-//! was held by. A hold's `heldFor` stays what it always was, the line the job's log and its orderer's notice carry,
+//! The answer carries no sentence but `said`: the supervisor's reason for a `wait`, the refusal a `room` wait was
+//! held by, or what a close held by a merge wait is for. A hold's `heldFor` stays what it always was, the line the job's log and its orderer's notice carry,
 //! and the kind and the facts are written beside it by the reader that opened the hold, each naming its own wait.
 //! Each kind's value stands under the key that names the thing it names, as an item's wait parts do, and nothing beside it: a seat names the agent or the role behind it, a checkout names the
 //! repository, a card names its service. The resting mark is read of agency's watches, so a wait held of a place
@@ -92,7 +92,7 @@ pub struct Waiting {
   pub service: Option<String>,
   /// The question an `answer` wait waits on, or a `seat` wait whose stage ask is open.
   pub question: Option<i64>,
-  /// The code telling why a `seat` wait still stands, and the words that go with a `seat` or `room` wait.
+  /// The code telling why a `seat` wait still stands, and the words that go with a `seat`, `room` or held `review` wait.
   pub reason: Option<String>,
   pub said: Option<String>,
   /// Whether the job gave its checkout up while that question or that review waits.

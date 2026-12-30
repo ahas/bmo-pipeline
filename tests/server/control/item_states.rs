@@ -571,6 +571,20 @@ async fn a_held_merge_is_what_an_item_waits_on_until_it_comes_about() {
     held.items.insert(4, behind(4, "#2"));
   }
 
+  going(&scratch, 90, 1, &["Implement"], 1).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "state" = 'reviewing', "review_waits" = 'close' WHERE "id" = 90"#,
+      vec![],
+    )
+    .await;
+  scratch
+    .run(
+      r#"INSERT INTO "settings" ("key", "value") VALUES ('job_merge_wait:90', 'Job#2 to merge')"#,
+      vec![],
+    )
+    .await;
+
   let answer = item_states::read(&ground, &[1, 4]).await;
 
   assert_eq!(
@@ -585,4 +599,5 @@ async fn a_held_merge_is_what_an_item_waits_on_until_it_comes_about() {
     })
   );
   assert_eq!(answer["items"][1]["wait"], Value::Null, "a label come about is waited on no more");
+  assert_eq!(answer["items"][0]["jobWaiting"]["said"], "Job#2 to merge");
 }

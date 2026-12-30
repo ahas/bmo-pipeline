@@ -516,14 +516,21 @@ async fn a_live_job_off_the_model_never_answers_its_wait_or_its_moment_as_null()
   row_of(&scratch, 506, "running", r#""run_name""#, &format!("'{rested}'")).await;
   row_of(&scratch, 507, "running", r#""run_name""#, &format!("'{stood}'")).await;
   row_of(&scratch, 508, "running", r#""run_name""#, "'job-invariant-model'").await;
+  row_of(&scratch, 509, "reviewing", r#""review_waits", "review_parked""#, "'close', true").await;
+  scratch
+    .run(
+      r#"INSERT INTO "settings" ("key", "value") VALUES ('job_merge_wait:509', 'Job#7 to merge')"#,
+      vec![],
+    )
+    .await;
 
   agency_server::run_waits::park(rested, true);
   agency_server::run_waits::read_calls(stood, &open_command(stood, "bmo check", None, 20 * MINUTE), 0);
 
-  let marks = job_waits::marks(scratch.db(), &[501, 502, 503, 504, 505, 506, 507, 508])
+  let marks = job_waits::marks(scratch.db(), &[501, 502, 503, 504, 505, 506, 507, 508, 509])
     .await
     .expect("the rows are read");
-  let mut members: Vec<Value> = (501..=508).map(|id| json!({ "id": id })).collect();
+  let mut members: Vec<Value> = (501..=509).map(|id| json!({ "id": id })).collect();
 
   job_waits::carry(&marks, &mut members);
 
@@ -534,6 +541,10 @@ async fn a_live_job_off_the_model_never_answers_its_wait_or_its_moment_as_null()
     assert!(!waiting["since"].is_null(), "job {} says from when: {waiting}", member["id"]);
   }
 
+  assert_eq!(
+    members[8]["jobWaiting"]["said"], "Job#7 to merge",
+    "a held close says what it waits for"
+  );
   assert_eq!(members[1]["jobWaiting"]["for"], "review");
   assert_eq!(members[1]["jobWaiting"]["check"], "promises");
   assert_eq!(members[1]["jobWaiting"]["orderer"], "bmo");
@@ -603,21 +614,4 @@ fn a_seat_or_room_wait_says_why_it_stands() {
 
   assert_eq!((room.kind, room.reason, room.checkout), (agency_server::job_hold::ROOM, None, None));
   assert_eq!(room.said, held(agency_server::job_hold::ROOM).why);
-}
-
-#[test]
-fn a_close_held_by_a_merge_wait_says_what_it_waits_for() {
-  let waiting = job_waits::read(&Job {
-    state: "reviewing".to_owned(),
-    owes: Some("close".to_owned()),
-    merge_said: Some("Job#7 to merge".to_owned()),
-    parked: true,
-    ..Job::default()
-  })
-  .expect("a held close waits");
-
-  assert_eq!(
-    (waiting.kind, waiting.owes.as_deref(), waiting.said.as_deref()),
-    (agency_server::job_hold::REVIEW, Some("close"), Some("Job#7 to merge"))
-  );
 }

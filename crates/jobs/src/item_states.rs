@@ -186,7 +186,7 @@ pub struct Standing {
   pub deploying: Option<String>,
   /// Whether a run that carried one of the item's waiting commits ended without going live.
   pub deploy_failed: bool,
-  /// What the item waits on, read of its two labels and of the things the one it named each are: null where it
+  /// What the item waits on, read of its waiting labels and of the things they name: null where it
   /// waits on nothing.
   pub wait: Value,
   /// The reason an item in the queue with no job of it under way waits: the words its `wait-reason` label keeps
@@ -871,7 +871,7 @@ fn waiting_for(member: &Value) -> Option<&str> {
 /// What is read of one item beside what the job service and agency's own store have already answered: the
 /// deployment carrying one of its commits, what the item waits on, and the reason it waits. The deployment read
 /// looks at the commits of the item's record that wait, and answers nothing where none does. The wait is read of
-/// the item's two labels alone, so an item waiting on nothing costs no read at all. The waiting reason is the
+/// the item's waiting labels alone, so an item waiting on nothing costs no read at all. The waiting reason is the
 /// item's own `wait-reason` label's words as they stand, else the reason derived of its last ended job, which
 /// the read already holds.
 async fn standing(
