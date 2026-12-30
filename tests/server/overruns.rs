@@ -180,7 +180,9 @@ async fn a_queued_job_names_the_runs_ahead_their_long_tests_and_the_checks_that_
 
   assert!(said.contains("cargo test (ran 0m, waited 20m)"), "{said}");
   assert!(
-    said.contains("ahead cargo test --workspace in /w/other (20m, log /logs/running, long tests slow_one (300s));"),
+    said.contains(
+      "ahead cargo test --workspace in /w/other (20m, log /logs/running, long tests slow_one (300s));"
+    ),
     "{said}"
   );
   assert!(said.contains("returned bmo check failed 1x;"), "{said}");
