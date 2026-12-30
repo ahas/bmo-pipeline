@@ -76,6 +76,10 @@ Files an item in the job service. It is raised as the account owner's own word a
   item's change is merged, `release` until you take the label off, several joined by commas, all of them needed.
   Set it when filing, or on a filed item at any moment before its merge is permitted, with `bmo/todo_set`'s
   `labels`; take it off with `null` there.
+  `deploy-order=<first>><then>` has one repository of the item's change live before another is deployed, several
+  pairs joined by commas; without it the repositories deploy without waiting for one another. Set only an order the
+  work truly needs, when filing or later with `bmo/todo_set`'s `labels`; the value is replaced whole, and `null`
+  takes it off.
 - `priority`, `assigneeName` (the worker, the repository's name where `repository` names one), `requesterName`.
 
 ```

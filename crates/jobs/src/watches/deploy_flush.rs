@@ -305,6 +305,10 @@ pub async fn flush(
   let judged = goal_waits::judge(db, &service, &chains).await?;
 
   settings::set(db, LAST_KEY, &now.to_string()).await.map_err(|why| why.detail)?;
+  if let Err(why) = deploy_orders::tell(db, vars, &service, &chains, deploy_orders::Reading::Flush).await {
+    eprintln!("deploy flush: the deploy orders that cannot be kept were not told: {why}");
+  }
+
   // A commit waiting for its goal is not timed: the stall clock starts once its repository may be deployed.
   waiting.retain(|repository, _| judged.ready.contains(repository));
 

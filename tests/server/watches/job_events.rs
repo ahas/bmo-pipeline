@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use agency_jobs::watches::deploy_flush::{LAST_KEY, flush};
 use agency_jobs::watches::job_events::{CURSOR_KEY, DEPLOY_OWED, QUESTION_OWED};
 use agency_server::control::Front;
 use agency_server::outbox::owed;
@@ -21,6 +22,7 @@ use agency_server::queue::settings;
 use serde_json::{Value, json};
 
 use crate::server::after_work::Held;
+use crate::server::watches::deploy_flush::StandIn;
 use crate::server::watches::goal_waits::{deploying, goal, ordered_by, under};
 use crate::support::grounds::FRONT_TOKEN;
 use crate::support::peers::{Peers, item, stand};
@@ -1412,4 +1414,167 @@ async fn a_merged_item_is_marked_and_a_merge_wait_is_told_as_it_is_set_and_withd
     Some(&json!("Job#95 merge-after release: its merge was already permitted"))
   );
   assert_eq!(told().len(), 2, "a wait already come is not told as late: {:?}", told());
+}
+
+// Checkouts of `names` that each declare a deploy root, registered as this machine's, with the event cursor set.
+async fn ordering(
+  scratch: &Scratch,
+  names: &[&str],
+) -> (tempfile::TempDir, std::collections::BTreeMap<String, std::path::PathBuf>) {
+  let (folder, checkouts) = deploying(names);
+
+  for (name, checkout) in &checkouts {
+    repository(scratch.db(), name, checkout.to_str().unwrap(), &[]).await;
+  }
+
+  settings::set(scratch.db(), CURSOR_KEY, "1").await.unwrap();
+
+  (folder, checkouts)
+}
+
+// The orders told of the deploy order of the item `id`.
+fn order_told(peers: &Peers, id: i64) -> Vec<String> {
+  peers
+    .lock()
+    .unwrap()
+    .instructed()
+    .iter()
+    .filter(|one| one["kind"] == format!("job-deploy-order:{id}"))
+    .map(|one| one["said"]["order"].as_str().unwrap().to_owned())
+    .collect()
+}
+
+// The next flush after the last one, and the repositories whose deployment it started.
+async fn flushed(
+  scratch: &Scratch,
+  vars: &std::collections::BTreeMap<String, String>,
+  checkouts: &std::collections::BTreeMap<String, std::path::PathBuf>,
+  at: i64,
+) -> Vec<String> {
+  let mut deployments = StandIn::default();
+
+  deployments.mains = checkouts.values().map(|checkout| (checkout.clone(), "a-main".to_owned())).collect();
+  let home = std::path::Path::new("/nonexistent");
+
+  settings::set(scratch.db(), LAST_KEY, "0").await.unwrap();
+  flush(scratch.db(), vars, checkouts, home, at * 3_600_000, 60, &deployments)
+    .await
+    .unwrap();
+
+  let mut started: Vec<String> = deployments
+    .started()
+    .into_iter()
+    .map(|(checkout, ..)| checkout.file_name().unwrap().to_string_lossy().into_owned())
+    .collect();
+
+  started.sort();
+  started
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_notice_says_the_order_kept_and_what_it_bars() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let (_folder, _) = ordering(&scratch, &["web", "drive", "site", "voice", "face", "eye"]).await;
+  let ordered = under(81, "leased", "none", "web", &[("drive", "aaaa1111"), ("web", "bbbb1111")]);
+
+  merged(&scratch, &peers, &vars, 2, ordered_by(ordered, "web>drive")).await;
+
+  let order = merge_told(&peers, 81);
+
+  assert!(order.contains("may deploy now, in order: web, drive"), "{order}");
+  assert!(order.contains("deploy order: web before drive"), "{order}");
+
+  let unordered = under(83, "leased", "none", "site", &[("site", "aaaa3333"), ("voice", "bbbb3333")]);
+
+  merged(&scratch, &peers, &vars, 3, unordered).await;
+
+  let order = merge_told(&peers, 83);
+
+  assert!(order.contains("no deploy order is set"), "{order}");
+
+  let unmet = under(85, "leased", "none", "eye", &[("eye", "aaaa5555")]);
+
+  merged(&scratch, &peers, &vars, 4, ordered_by(unmet, "face>eye")).await;
+
+  let order = merge_told(&peers, 85);
+
+  assert!(
+    order.contains("eye does not deploy: face is not live, and Job#85 puts it before eye"),
+    "{order}"
+  );
+  assert!(!order.contains("may deploy now"), "{order}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opposed_orders_are_told_to_both_orderers_once_and_withdrawn_when_one_is_taken_off() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let (_folder, checkouts) = ordering(&scratch, &["web", "drive"]).await;
+  let both = |id: i64, order: &str| {
+    ordered_by(under(id, "leased", "none", "web", &[("web", "aaaa1111"), ("drive", "bbbb1111")]), order)
+  };
+
+  merged(&scratch, &peers, &vars, 2, both(91, "web>drive")).await;
+  merged(&scratch, &peers, &vars, 3, both(92, "drive>web")).await;
+  merged(&scratch, &peers, &vars, 4, both(92, "drive>web")).await;
+
+  assert!(flushed(&scratch, &vars, &checkouts, 1).await.is_empty(), "a circle deploys nothing");
+
+  for id in [91, 92] {
+    let told = order_told(&peers, id);
+
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+      told[0].contains("drive, web stand in a circle of orders, of Job#91, Job#92"),
+      "{told:?}"
+    );
+  }
+
+  let mut released = both(92, "drive>web");
+
+  released["labels"].as_object_mut().unwrap().remove("deploy-order");
+  merged(&scratch, &peers, &vars, 5, released).await;
+
+  let owed = agency_server::outbox::owed(scratch.db(), "job-deploy-order:").await.unwrap();
+
+  assert!(owed.is_empty(), "both are withdrawn");
+  assert_eq!(flushed(&scratch, &vars, &checkouts, 2).await, ["web"], "the order left is kept");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_not_about_to_go_live_is_told_by_a_flush_once_its_merge_is_over() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+  let (_folder, checkouts) = ordering(&scratch, &["web", "drive"]).await;
+  let unmet = ordered_by(under(93, "leased", "none", "drive", &[("drive", "bbbb1111")]), "web>drive");
+  let unreadable = ordered_by(under(94, "leased", "none", "drive", &[("drive", "cccc1111")]), "web-drive");
+  let also_unreadable =
+    ordered_by(under(95, "leased", "none", "drive", &[("drive", "dddd1111")]), "drive>nowhere");
+
+  merged(&scratch, &peers, &vars, 2, unmet.clone()).await;
+  at_work(&scratch, 1, 93).await;
+  flushed(&scratch, &vars, &checkouts, 1).await;
+  assert!(order_told(&peers, 93).is_empty(), "neither a change nor a job at work tells it");
+
+  scratch.run(r#"DELETE FROM "jobs""#, vec![]).await;
+  merged(&scratch, &peers, &vars, 3, unreadable).await;
+  merged(&scratch, &peers, &vars, 4, also_unreadable).await;
+  flushed(&scratch, &vars, &checkouts, 2).await;
+  merged(&scratch, &peers, &vars, 5, unmet).await;
+  flushed(&scratch, &vars, &checkouts, 3).await;
+
+  assert_eq!(
+    order_told(&peers, 93),
+    ["Job#93 deploy-order web>drive: web is not live, and Job#93 puts it before drive"]
+  );
+  assert_eq!(order_told(&peers, 94).len(), 1, "each item with an unreadable label is told");
+  assert_eq!(order_told(&peers, 95).len(), 1, "each item with an unreadable label is told");
+  assert!(
+    agency_server::outbox::owed(scratch.db(), "job-deploy-order:")
+      .await
+      .unwrap()
+      .contains_key("93"),
+    "a later change keeps the flush's notice"
+  );
 }

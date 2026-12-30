@@ -20,6 +20,7 @@ use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
 use crate::after_work;
+use crate::deploy_orders;
 use crate::job_notices;
 use crate::merge_waits;
 use crate::watches::closes;
@@ -387,6 +388,7 @@ async fn item_changed(
   }
 
   merge_waits::item_changed(db, vars, service, data).await?;
+  deploy_orders::item_changed(db, vars, service, data).await?;
 
   if let Some(was) = data["previousState"].as_str() {
     moved_told(db, vars, service, data, was).await?;

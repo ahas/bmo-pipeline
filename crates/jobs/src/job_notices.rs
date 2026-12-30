@@ -286,7 +286,8 @@ pub fn awaits_deploy(item: &Value, waiting: &[Close], stands: &ItemStanding, ord
   )
 }
 
-/// How an item's waiting commits stand to deploy: the repositories free to go, then each one its goal holds.
+/// How an item's waiting commits stand to deploy: the repositories free to go, each one its goal holds, the deploy
+/// order kept and each repository it bars.
 fn standing_said(stands: &ItemStanding) -> String {
   let ready = (!stands.ready.is_empty())
     .then(|| fill_marks(&JOB_NOTICES.standing_ready, &[("repositories", &stands.ready.join(", "))]));
@@ -304,7 +305,28 @@ fn standing_said(stands: &ItemStanding) -> String {
     )
   });
 
-  ready.into_iter().chain(held).collect::<Vec<_>>().join("; ")
+  let orders: Vec<String> = stands
+    .orders
+    .iter()
+    .map(|order| {
+      fill_marks(&JOB_NOTICES.go_live_order_pair, &[("first", &order.first), ("then", &order.then)])
+    })
+    .collect();
+  let kept =
+    (!orders.is_empty()).then(|| fill_marks(&JOB_NOTICES.go_live_order, &[("orders", &orders.join(", "))]));
+  let unordered = stands.unordered.then(|| JOB_NOTICES.go_live_no_order.clone());
+  let barred = stands.barred.iter().map(|(repository, why)| {
+    fill_marks(&JOB_NOTICES.go_live_barred, &[("repository", repository), ("why", &why.said())])
+  });
+
+  ready
+    .into_iter()
+    .chain(held)
+    .chain(kept)
+    .chain(unordered)
+    .chain(barred)
+    .collect::<Vec<_>>()
+    .join("; ")
 }
 
 /// The commits `waiting` closes merged, each as `merged_commit` gives it, joined by a semicolon.

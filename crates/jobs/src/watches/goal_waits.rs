@@ -73,7 +73,7 @@ pub async fn read(
   judge(db, service, &chains_of(service, checkouts, home).await?).await
 }
 
-async fn chains_of(
+pub(crate) async fn chains_of(
   service: &JobService,
   checkouts: &BTreeMap<String, PathBuf>,
   home: &Path,
@@ -98,6 +98,10 @@ pub struct ItemStanding {
   pub held: Vec<GoalWait>,
   /// Those of its repositories a deploy order keeps back, and why.
   pub barred: Vec<(String, Bar)>,
+  /// The orders kept for its repositories.
+  pub orders: Vec<Order>,
+  /// Whether several of its repositories wait with no order among them and nothing barred.
+  pub unordered: bool,
 }
 
 /// The judgement as it stands on the commits of `item`.
@@ -119,10 +123,13 @@ pub async fn of_item(
     .collect();
   let mut ready: Vec<String> = Vec::new();
   let mut barred: Vec<(String, Bar)> = Vec::new();
+  let mut own: BTreeSet<String> = BTreeSet::new();
 
   for close in closes::of(item).iter().filter(|close| close.waiting().is_some()) {
     let Some(named) = repository_of(close, item) else { continue };
     let named = closes::canonical_repository(&checkouts, &named);
+
+    own.insert(named.clone());
 
     if let Some(why) = judged.barred.get(&named) {
       barred.push((named, why.clone()));
@@ -145,10 +152,28 @@ pub async fn of_item(
 
   ready.sort_by_key(|named| judged.ready.iter().position(|ordered| ordered == named).unwrap_or(usize::MAX));
 
+  // Another item's order counts only where it stands between two of this one's repositories.
+  let mut orders: Vec<Order> = Vec::new();
+
+  for chain in &chains {
+    for order in &chain.orders {
+      let kept =
+        own.contains(&order.then) && (chain.number() == number(item) || own.contains(&order.first));
+
+      if kept && !orders.contains(order) {
+        orders.push(order.clone());
+      }
+    }
+  }
+
+  let unordered = own.len() > 1 && orders.is_empty() && barred.is_empty();
+
   Ok(ItemStanding {
     ready,
     held,
     barred,
+    orders,
+    unordered,
   })
 }
 

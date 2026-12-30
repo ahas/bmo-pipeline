@@ -29,15 +29,15 @@ const MINUTE: i64 = 60_000;
 /// Deployments as a test sets them: main's commit for each checkout, and every deployment started, with its checkout,
 /// its commit and its reason.
 #[derive(Default)]
-struct StandIn {
-  mains: BTreeMap<PathBuf, String>,
+pub(crate) struct StandIn {
+  pub(crate) mains: BTreeMap<PathBuf, String>,
   started: Mutex<Vec<(PathBuf, String, String)>>,
   /// Checkouts whose deploy call the testbed refuses, as its verb ends 2 with its refusal on standard error.
   refusing: Vec<PathBuf>,
 }
 
 impl StandIn {
-  fn started(&self) -> Vec<(PathBuf, String, String)> {
+  pub(crate) fn started(&self) -> Vec<(PathBuf, String, String)> {
     std::mem::take(&mut *self.started.lock().unwrap())
   }
 }

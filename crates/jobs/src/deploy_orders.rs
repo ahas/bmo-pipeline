@@ -4,18 +4,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use policy::fill_marks;
+use policy::job_notices::JOB_NOTICES;
+use sea_orm::DatabaseConnection;
 use serde_json::Value;
 
 use crate::item_states::repository_of;
+use crate::job_notices;
+use crate::job_rows;
 use crate::watches::closes;
+use crate::watches::goal_waits;
 use crate::watches::goal_waits::Chain;
-use agency_server::deployed::deploy_root;
+use crate::watches::queue_idle::notices_off;
+use agency_server::deployed::{deploy_root, local_checkouts};
+use agency_server::outbox;
+use agency_server::outbox::{Keep, Notice, instruction};
 use agency_server::queue::orderer::JobService;
 
 /// The label naming the order, `<first>><then>` pairs joined by commas.
 pub const LABEL: &str = "deploy-order";
 /// The label naming the repositories of an item that went live, which only the pipeline writes.
 pub const LIVE_LABEL: &str = "live-repositories";
+/// The event of the notice of an order that cannot be kept.
+pub const EVENT: &str = "job-deploy-order";
 
 /// `first` is live before `then` is deployed, each by the name this machine holds it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +161,41 @@ pub enum Bar {
   },
 }
 
+impl Bar {
+  /// The reason as the notices give it.
+  pub fn said(&self) -> String {
+    match self {
+      Bar::Ring {
+        repositories,
+        items,
+      } => {
+        let items: Vec<String> = items
+          .iter()
+          .map(|item| fill_marks(&JOB_NOTICES.deploy_failed_item, &[("item", &item.to_string())]))
+          .collect();
+
+        fill_marks(
+          &JOB_NOTICES.go_live_ring,
+          &[("repositories", &repositories.join(", ")), ("items", &items.join(", "))],
+        )
+      }
+      Bar::Unreadable { part, .. } => fill_marks(&JOB_NOTICES.go_live_unreadable, &[("part", part)]),
+      Bar::Unmet { first, then, item } => fill_marks(
+        &JOB_NOTICES.go_live_unmet,
+        &[("first", first), ("then", then), ("item", &item.to_string())],
+      ),
+    }
+  }
+
+  // The items whose labels make the trouble.
+  fn items(&self) -> &[i64] {
+    match self {
+      Bar::Ring { items, .. } => items,
+      Bar::Unreadable { item, .. } | Bar::Unmet { item, .. } => std::slice::from_ref(item),
+    }
+  }
+}
+
 /// The repositories `repository` is deployed only after.
 pub fn firsts_of<'a>(chains: &'a [Chain], repository: &'a str) -> impl Iterator<Item = &'a String> {
   chains
@@ -159,17 +205,23 @@ pub fn firsts_of<'a>(chains: &'a [Chain], repository: &'a str) -> impl Iterator<
     .map(|order| &order.first)
 }
 
-/// Each repository the orders of `chains` keep from being deployed. A circle bars every repository in it, an
-/// unreadable label every waiting repository of its item, and a `first` that is not about to go live its `then`;
-/// what is ordered after a barred repository is barred for the same reason.
-pub fn barred(chains: &[Chain]) -> BTreeMap<String, Bar> {
+// One trouble of the orders themselves, and the repositories it bars.
+struct Cause {
+  repositories: Vec<String>,
+  bar: Bar,
+}
+
+// Every trouble of `chains`: each circle once, each unreadable part of each item and each order whose `first` is not
+// about to go live.
+fn causes(chains: &[Chain]) -> Vec<Cause> {
   let orders = || chains.iter().flat_map(|chain| chain.orders.iter().map(move |order| (chain, order)));
-  let mut barred = BTreeMap::new();
+  let mut causes = Vec::new();
+  let mut ringed: BTreeSet<&str> = BTreeSet::new();
 
   for (_, order) in orders() {
     let after = reached(chains, &order.then);
 
-    if !after.contains(order.then.as_str()) {
+    if ringed.contains(order.then.as_str()) || !after.contains(order.then.as_str()) {
       continue;
     }
 
@@ -182,22 +234,26 @@ pub fn barred(chains: &[Chain]) -> BTreeMap<String, Bar> {
       .filter(|(_, order)| ring.contains(order.first.as_str()) && ring.contains(order.then.as_str()))
       .map(|(chain, _)| chain.number())
       .collect();
+    let repositories: Vec<String> = ring.iter().map(|named| (*named).to_owned()).collect();
 
-    for repository in &ring {
-      barred.entry((*repository).to_owned()).or_insert_with(|| Bar::Ring {
-        repositories: ring.iter().map(|named| (*named).to_owned()).collect(),
-        items: items.iter().copied().collect(),
-      });
-    }
+    ringed.extend(ring);
+    causes.push(Cause {
+      repositories: repositories.clone(),
+      bar: Bar::Ring {
+        repositories,
+        items: items.into_iter().collect(),
+      },
+    });
   }
 
   for chain in chains {
-    let Some(part) = chain.unreadable.first() else { continue };
-
-    for (repository, _) in &chain.commits {
-      barred.entry(repository.clone()).or_insert_with(|| Bar::Unreadable {
-        part: part.clone(),
-        item: chain.number(),
+    for part in &chain.unreadable {
+      causes.push(Cause {
+        repositories: chain.commits.iter().map(|(repository, _)| repository.clone()).collect(),
+        bar: Bar::Unreadable {
+          part: part.clone(),
+          item: chain.number(),
+        },
       });
     }
   }
@@ -214,11 +270,29 @@ pub fn barred(chains: &[Chain]) -> BTreeMap<String, Bar> {
       && (!chain.ended || waited.contains(order.first.as_str()));
 
     if !coming {
-      barred.entry(order.then.clone()).or_insert_with(|| Bar::Unmet {
-        first: order.first.clone(),
-        then: order.then.clone(),
-        item: chain.number(),
+      causes.push(Cause {
+        repositories: vec![order.then.clone()],
+        bar: Bar::Unmet {
+          first: order.first.clone(),
+          then: order.then.clone(),
+          item: chain.number(),
+        },
       });
+    }
+  }
+
+  causes
+}
+
+/// Each repository the orders of `chains` keep from being deployed. A circle bars every repository in it, an
+/// unreadable label every waiting repository of its item, and a `first` that is not about to go live its `then`;
+/// what is ordered after a barred repository is barred for the same reason.
+pub fn barred(chains: &[Chain]) -> BTreeMap<String, Bar> {
+  let mut barred = BTreeMap::new();
+
+  for cause in causes(chains) {
+    for repository in cause.repositories {
+      barred.entry(repository).or_insert_with(|| cause.bar.clone());
     }
   }
 
@@ -227,7 +301,7 @@ pub fn barred(chains: &[Chain]) -> BTreeMap<String, Bar> {
   while grew {
     grew = false;
 
-    for (_, order) in orders() {
+    for order in chains.iter().flat_map(|chain| &chain.orders) {
       if let Some(why) = barred.get(&order.first).cloned()
         && !barred.contains_key(&order.then)
       {
@@ -238,6 +312,150 @@ pub fn barred(chains: &[Chain]) -> BTreeMap<String, Bar> {
   }
 
   barred
+}
+
+/// What reads the orders to tell their troubles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+  /// The hourly flush, which tells every trouble.
+  Flush,
+  /// An item's change, which tells no `first` that is not about to go live: a merge under way looks like one.
+  Change,
+}
+
+fn notice_key(item: i64) -> String {
+  format!("{EVENT}:{item}")
+}
+
+// Whether the merge of `first` for the item is still under way.
+async fn merging(db: &DatabaseConnection, item: &Value, first: &str) -> Result<bool, String> {
+  let entered = closes::of(item).iter().any(|close| {
+    (close.open() || close.testing())
+      && repository_of(close, item).is_some_and(|named| closes::same_name(&named, first))
+  });
+
+  if entered {
+    return Ok(true);
+  }
+
+  let id = item["id"].as_i64().unwrap_or_default();
+
+  job_rows::holds_item(db, id, i64::MAX).await.map_err(|why| why.detail)
+}
+
+// The troubles of one item that stand to be told.
+async fn standing_troubles<'a>(
+  db: &DatabaseConnection,
+  item: &Value,
+  troubles: &'a [Bar],
+) -> Result<Vec<&'a Bar>, String> {
+  let mut standing = Vec::new();
+
+  for bar in troubles {
+    if let Bar::Unmet { first, .. } = bar
+      && merging(db, item, first).await?
+    {
+      continue;
+    }
+
+    standing.push(bar);
+  }
+
+  Ok(standing)
+}
+
+/// The orderer of each item told why its deploy order cannot be kept, once for the same label and reasons, and the
+/// notice of every item with no such reason any more let go.
+pub async fn tell(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  chains: &[Chain],
+  reading: Reading,
+) -> Result<(), String> {
+  let mut owed = outbox::owed(db, &format!("{EVENT}:")).await?;
+  let mut troubles: BTreeMap<i64, Vec<Bar>> = BTreeMap::new();
+
+  for cause in causes(chains) {
+    for item in cause.bar.items() {
+      troubles.entry(*item).or_default().push(cause.bar.clone());
+    }
+  }
+
+  for (id, troubles) in troubles {
+    let told = owed.remove(&id.to_string());
+    let Some(chain) = chains.iter().find(|chain| chain.number() == id) else { continue };
+    let label = chain.item["labels"][LABEL].as_str().unwrap_or_default();
+    let marked = |bars: &[&Bar]| {
+      let why = bars.iter().map(|bar| bar.said()).collect::<Vec<_>>().join("; ");
+
+      (format!("{label}: {why}"), why)
+    };
+    let mut standing = match notices_off(&chain.item) {
+      true => Vec::new(),
+      false => standing_troubles(db, &chain.item, &troubles).await?,
+    };
+
+    if !standing.is_empty() && told.as_ref().is_some_and(|told| told.mark == marked(&standing).0) {
+      continue;
+    }
+
+    if reading == Reading::Change {
+      standing.retain(|bar| !matches!(bar, Bar::Unmet { .. }));
+    }
+
+    if standing.is_empty() {
+      if told.is_some() {
+        job_notices::let_go(db, vars, id, &notice_key(id), "deploy order").await;
+      }
+
+      continue;
+    }
+
+    let (mark, why) = marked(&standing);
+
+    if told.is_some_and(|told| told.mark == mark) {
+      continue;
+    }
+
+    let orderer = service.orderer_of(&chain.item).await?;
+    let order = fill_marks(
+      &JOB_NOTICES.go_live_wait_order,
+      &[("item", &id.to_string()), ("named", label), ("why", &why)],
+    );
+    let summary = format!("The deploy order of Job#{id} cannot be kept");
+    let body = instruction(EVENT, id, &orderer, summary, order);
+
+    outbox::owe(db, vars, Notice::instruction(body, Keep::Standing).marked(mark)).await?;
+    println!("job of item #{id}: its deploy order owed to its orderer: {why}");
+  }
+
+  for item in owed.keys().filter_map(|item| item.parse().ok()) {
+    job_notices::let_go(db, vars, item, &notice_key(item), "deploy order").await;
+  }
+
+  Ok(())
+}
+
+/// An item's change read for the deploy orders, so a trouble is told as it arises and a notice let go once its
+/// trouble is gone. Only an item naming an order, or told of one, is read for.
+pub async fn item_changed(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  data: &Value,
+) -> Result<(), String> {
+  let Some(id) = data["id"].as_i64() else { return Ok(()) };
+
+  if !data["labels"][LABEL].is_string() && !outbox::owed(db, &notice_key(id)).await?.contains_key("") {
+    return Ok(());
+  }
+
+  let checkouts = local_checkouts(db).await;
+  let home = PathBuf::from(vars.get("HOME").map(String::as_str).unwrap_or_default());
+  let chains = goal_waits::chains_of(service, &checkouts, &home).await?;
+
+  tell(db, vars, service, &chains, Reading::Change).await
 }
 
 // The repositories the orders lead to from `from`, itself among them only where a circle leads back.
