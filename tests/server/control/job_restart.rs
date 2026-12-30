@@ -174,6 +174,8 @@ async fn a_job_waiting_for_a_road_then_its_slot_is_launched_again_by_each_proces
   let variables = [("BMO_MCP_HOST_SOCKET", host_socket.as_str()), ("BMO_MCP_HOST_ISSUER_TOKEN", "issuer")];
   // The account service's relations, which judge whether the launching supervisor's person may take the seat.
   let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
+  crate::support::grounds::settled(scratch.db(), home.path()).await;
+
   let first = standing::stand_server_with(home.path(), &data, &scratch.address(), TOKEN, &variables);
 
   crate::support::rows::seated_on_order(scratch.db(), "worker").await;

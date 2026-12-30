@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 
 use crate::support::git::{at, git_in};
+use crate::support::grounds::deployment;
 use crate::support::grounds::{OrderEntry, deepseek_balance, set_provider_order, signed_in};
 use agency_jobs::control::work::{Carried, Carrier, carry_job};
 use agency_server::Service;
@@ -35,7 +36,6 @@ use agency_server::rest::{DeploymentResting, RestKind};
 use agency_server::road::Road;
 use agency_server::road::continued;
 use agency_server::run_log::{RunLog, Target};
-use agency_server::seeds::deployment;
 use agent_session::{Failure, Opened, SendEnd, SpannedAnswer};
 use harness_providers::Machine;
 use sea_orm::DatabaseConnection;

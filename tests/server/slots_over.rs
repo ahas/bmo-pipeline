@@ -188,6 +188,8 @@ async fn run_until_given_back(road: (&str, &str)) -> (Ran, Vec<Value>) {
     host,
   } = prepared().await;
   let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
+  crate::support::grounds::settled(scratch.db(), home.path()).await;
+
   let server = standing::stand_server_with(
     home.path(),
     &data,

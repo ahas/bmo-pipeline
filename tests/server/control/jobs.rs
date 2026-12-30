@@ -178,6 +178,8 @@ async fn a_job_waits_for_a_login_ends_with_why_and_frees_its_worker() {
 
   // The account service's relations, which judge whether the launching supervisor's person may take the seat.
   let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
+  crate::support::grounds::settled(scratch.db(), home.path()).await;
+
   let server = standing::stand_server_with(
     home.path(),
     &data,
@@ -1633,6 +1635,8 @@ async fn a_launch_held_by_a_seat_acts_for_the_seat_s_owner_and_takes_it() {
   scratch.run(r#"DELETE FROM "claude_accounts""#, vec![]).await;
 
   let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
+  crate::support::grounds::settled(scratch.db(), home.path()).await;
+
   let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
   let port = server.port;
   let db = scratch.db();
@@ -1696,6 +1700,8 @@ async fn the_standing_the_idle_notice_and_the_launch_judge_an_agent_s_room_alike
 
   // The account service's relations, which judge whether the launching supervisor's person may take the seat.
   let _relations = crate::support::relations::Stub::on(scratch.db(), &data).await;
+  crate::support::grounds::settled(scratch.db(), home.path()).await;
+
   let server = standing::stand_server(home.path(), &data, &scratch.address(), token);
   let port = server.port;
   let db = scratch.db();
