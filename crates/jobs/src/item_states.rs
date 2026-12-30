@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::agency::{self, RunWaits};
 use crate::job_end;
 use crate::job_waits;
+use crate::merge_waits;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::queue::take;
 use crate::queue::take::Named;
@@ -97,6 +98,8 @@ pub struct Job {
   pub kind: Option<job_waits::Held>,
   /// The oldest of the job's stage waits, read where it is held for a seat.
   pub stage_wait: Option<StageWait>,
+  /// What the job's merge is held for, where its item's `merge-after` label holds it.
+  pub merge_said: Option<String>,
   /// The run its send goes out under, and the agent whose place runs its background work.
   pub run: Option<String>,
   pub agent: Option<String>,
@@ -123,6 +126,7 @@ impl Job {
       place: self.place.clone(),
       held: self.kind.clone(),
       stage: self.stage_wait.clone(),
+      merge_said: self.merge_said.clone(),
       parked: self.parked,
       question: self.question,
       check: self.check.clone(),
@@ -263,7 +267,7 @@ async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &V
     (said(take::WAITING_FOR_LABEL), said(crate::watches::queue_idle::WAITING_WHY_LABEL));
 
   if named.is_none() && reason.is_none() {
-    return Value::Null;
+    return merge_wait_of(&page.named, item, member);
   }
 
   // The wait was given when the item last changed, which is the moment a named item's own jobs are read from.
@@ -272,6 +276,56 @@ async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &V
   let comes = take::parts_come(db, &page.named, item, &parts, given, page.at, None).await;
 
   json!({ "named": named, "reason": reason, "parts": carried_parts(&parts, comes) })
+}
+
+/// What the item's `merge-after` label waits for, where its merge is still to come; none where the label has come
+/// about.
+fn merge_wait_of(named: &Named<'_>, item: i64, member: &Value) -> Value {
+  let Some(label) = member["labels"][merge_waits::LABEL].as_str() else {
+    return Value::Null;
+  };
+
+  if merge_waits::merge_over(member) {
+    return Value::Null;
+  }
+
+  let parts: Vec<Value> = merge_waits::parts(label)
+    .into_iter()
+    .map(|part| match part {
+      merge_waits::Part::Item(id) => {
+        let come = merged(named, item, id);
+
+        json!({ "kind": "item-merge", "item": id, "raw": format!("#{id}"), "come": come })
+      }
+      merge_waits::Part::Release => json!({ "kind": "merge-release", "raw": "release", "come": false }),
+      merge_waits::Part::Unreadable(words) => {
+        json!({ "kind": "unknown", "raw": words, "come": Value::Null })
+      }
+    })
+    .collect();
+
+  if parts.iter().all(|part| part["come"] == true) {
+    return Value::Null;
+  }
+
+  json!({ "named": label, "reason": Value::Null, "parts": parts })
+}
+
+/// Whether the change of the item `id`, followed to the one it was merged into, has merged, as the page's read of
+/// the items named tells; none where that read failed. An item naming itself has not.
+fn merged(named: &Named<'_>, of: i64, mut id: i64) -> Option<bool> {
+  let Named::Gathered(Some(items)) = named else { return None };
+  let mut seen = BTreeSet::new();
+
+  while let Some(into) = items.get(&id).and_then(|item| number(item, "mergedInto")) {
+    if !seen.insert(id) {
+      break;
+    }
+
+    id = into;
+  }
+
+  Some(id != of && merge_waits::state_of(id, items.get(&id)) == merge_waits::State::Come)
 }
 
 /// Each part as the answer carries it, with whether it has come.
@@ -734,18 +788,29 @@ async fn goal_waits_of(
 /// The items the page's waits name, each read once, gathered in as few calls as the 500 items one call answers
 /// allows. None where the deployment names no job service, or where one of those calls failed: a wait then leaves
 /// every thing it named unknown rather than gone, which is not the same reading as none of them being there.
-/// Nothing is asked at all where no item of the page carries a `waiting-for` label, which is how a queue whose
-/// items wait on nothing is read.
+/// The items a `merge-after` label names are read with them, and then the ones those were merged into. Nothing is
+/// asked at all where no item of the page names another, which is how a queue whose items wait on nothing is read.
 async fn named_items(
   service: Option<&JobService>,
   held: &BTreeMap<i64, Value>,
   stage_waits: &BTreeMap<i64, StageWait>,
 ) -> Option<BTreeMap<i64, Value>> {
+  let merges: BTreeSet<i64> = held
+    .values()
+    .filter(|item| !merge_waits::merge_over(item))
+    .filter_map(|item| item["labels"][merge_waits::LABEL].as_str())
+    .flat_map(merge_waits::parts)
+    .filter_map(|part| match part {
+      merge_waits::Part::Item(id) => Some(id),
+      _ => None,
+    })
+    .collect();
   let named: Vec<i64> = held
     .values()
     .filter_map(waiting_for)
     .chain(stage_waits.values().filter_map(|wait| wait.waiting_for.as_deref()))
     .flat_map(|label| take::parts_of(label).into_iter().filter_map(|part| part.named_item()))
+    .chain(merges.iter().copied())
     .collect::<BTreeSet<_>>()
     .into_iter()
     .collect();
@@ -766,6 +831,31 @@ async fn named_items(
         return None;
       }
     }
+  }
+
+  let mut ahead: Vec<i64> = merges.into_iter().collect();
+
+  loop {
+    let next: Vec<i64> = ahead
+      .iter()
+      .filter_map(|id| gathered.get(id).and_then(|item| number(item, "mergedInto")))
+      .filter(|id| !gathered.contains_key(id))
+      .collect();
+
+    if next.is_empty() {
+      break;
+    }
+
+    match read_items(Some(service), &next).await {
+      Ok(items) => gathered.extend(items),
+      Err(why) => {
+        eprintln!("item states: the items the merge waits follow were not read: {why}");
+
+        return None;
+      }
+    }
+
+    ahead = next;
   }
 
   Some(gathered)
@@ -940,6 +1030,7 @@ async fn under_ways(db: &DatabaseConnection, items: &[i64]) -> Option<BTreeMap<i
                 }
               }),
               stage_wait: None,
+              merge_said: row.try_get("", "merge_said").ok().flatten(),
               run: row.try_get("", "run_name").ok().flatten(),
               agent: row.try_get("", "item_agent").ok().flatten(),
               place: row.try_get("", "place").ok().flatten(),

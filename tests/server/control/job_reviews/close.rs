@@ -1511,3 +1511,56 @@ async fn a_merge_wait_holds_no_job_with_nothing_to_merge() {
 
   assert_eq!(stands(&scratch, 180).await["waits"], Value::Null, "the final report stands");
 }
+
+// The notes a send of the verification took stand behind the close's instruction; one the implementation took does
+// not (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_close_carries_the_notes_the_verification_took() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(290, item(290, "leased", json!({ "roomId": -5, "closeRecord": [] })));
+  running_at(&scratch, "worker-190", 190, 290, &fixed_plan(), 3).await;
+  seated(&scratch, 190).await;
+
+  let base = checkout_of(&scratch, home.path(), "worker-190", false, false).await;
+
+  commit_ahead(&base, home.path(), "worker-190", "work/290");
+  sends_held(&scratch, 190, "worker-190").await;
+
+  {
+    let mut held = peers.lock().unwrap();
+    let now = now_ms();
+
+    held.reviews.entry(290).or_default().push(json!({
+      "id": 1, "kind": "report", "stage": 2, "ref": "job:190", "createdAt": now - 60_000,
+    }));
+    held.note(290, "Said while it was built.", json!({}));
+    held.note(290, "Merge the guard alone.", json!({}));
+    held.notes.get_mut(&290).unwrap()[0]["createdAt"] = json!(now - 120_000);
+  }
+
+  for note in [1, 2] {
+    scratch
+      .run(
+        r#"INSERT INTO "job_words" ("job_id", "text", "said_by", "note_id", "said_at", "handed_at")
+             VALUES (190, 'said', 'tester', $1, 1, 1)"#,
+        vec![i64::from(note).into()],
+      )
+      .await;
+  }
+
+  said_done(&ground, 190, &[]).await;
+  agency_jobs::job_review::reported(&ground, 190, "The change passes every check.", None, true).await;
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  let words = owed_send(&scratch, 190).await[1].as_str().unwrap().to_owned();
+
+  assert!(words.contains("tester: Merge the guard alone."), "{words}");
+  assert!(!words.contains("Said while it was built."), "{words}");
+}

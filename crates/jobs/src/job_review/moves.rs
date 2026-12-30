@@ -1,4 +1,5 @@
 use super::checks::{Heard, Told, check_moved, check_owed};
+use super::close_notes::close_notes;
 use super::heads::{HandedClose, handed_close, let_carried_heads_go, set_handed_close, unmerged};
 use super::merge_hold;
 use super::plan::{holds_steps, plan_asked, plan_of_job, rework_asked, settled_plan, settles_plan};
@@ -534,6 +535,15 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
     return Ok(stands_waiting(&ground.db, id, WAIT_CLOSE).await?);
   };
 
+  // Read before the permission is written, so a close never goes out without them.
+  let notes = match close_notes(&ground, id, standing.item).await {
+    Ok(notes) => notes,
+    Err(why) => {
+      eprintln!("job {id}: the close waits: the notes of its verification were not read: {why}");
+      return Ok(stands_waiting(&ground.db, id, WAIT_CLOSE).await?);
+    }
+  };
+
   if let Err(why) = closes::permitted(&supervisor, standing.item, &owed).await {
     eprintln!("job {id}: the merge was not permitted: {why}");
     return Ok(stands_waiting(&ground.db, id, WAIT_CLOSE).await?);
@@ -551,7 +561,7 @@ pub(super) async fn close_sent<S: agent_session::Sessions + 'static>(
 
   let_carried_heads_go(&ground.db, id, standing).await?;
 
-  let words = close_words(&listed);
+  let words = format!("{}{notes}", close_words(&listed));
 
   standing.step = Some(CLOSE.to_owned());
   standing.waits = None;

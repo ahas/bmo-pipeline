@@ -50,6 +50,7 @@ fn job(id: i64, state: &str, stages: i64, stage: Option<i64>) -> Job {
     held: false,
     kind: None,
     stage_wait: None,
+    merge_said: None,
     run: Some(format!("job-{id}")),
     agent: Some("worker-01".to_owned()),
     place: None,

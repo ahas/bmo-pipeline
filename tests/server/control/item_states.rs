@@ -550,3 +550,39 @@ async fn a_commit_its_goal_holds_names_the_goal_and_the_items_it_waits_for() {
   assert_eq!(released["items"][0]["state"], "awaiting-deploy");
   assert_eq!(released["items"][0]["goalWait"], Value::Null);
 }
+
+// An item held behind another's merge says so where nothing else is waited for, the item it names followed to the
+// one it was merged into (docs/api.md, 「item states」).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_merge_is_what_an_item_waits_on_until_it_comes_about() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  let behind =
+    |id: i64, label: &str| peers::item(id, "leased", json!({ "labels": { "merge-after": label } }));
+
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(1, behind(1, "#2, release"));
+    held.items.insert(2, peers::item(2, "merged", json!({ "mergedInto": 3 })));
+    held.items.insert(3, held_item(3, "leased", &[("bmo-agency", "waiting-batch")]));
+    held.items.insert(4, behind(4, "#2"));
+  }
+
+  let answer = item_states::read(&ground, &[1, 4]).await;
+
+  assert_eq!(
+    answer["items"][0]["wait"],
+    json!({
+      "named": "#2, release",
+      "reason": Value::Null,
+      "parts": [
+        { "kind": "item-merge", "item": 2, "raw": "#2", "come": true },
+        { "kind": "merge-release", "raw": "release", "come": false },
+      ],
+    })
+  );
+  assert_eq!(answer["items"][1]["wait"], Value::Null, "a label come about is waited on no more");
+}

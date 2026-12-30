@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use store::all;
 
 use crate::agency;
+use crate::merge_waits::SAID_PREFIX;
 use crate::queue::stage_waits::{self, StageWait};
 use agency_server::job_hold::ANSWER;
 use agency_server::job_hold::BACKGROUND_WORK;
@@ -142,6 +143,8 @@ pub struct Job {
   pub held: Option<Held>,
   /// The oldest of the job's stage waits, read where it is held for a seat.
   pub stage: Option<StageWait>,
+  /// What the job's merge is held for, where its item's `merge-after` label holds it.
+  pub merge_said: Option<String>,
   /// Whether the job gave its checkout up while the owner's question waits, and that question.
   pub parked: bool,
   pub question: Option<i64>,
@@ -277,6 +280,10 @@ fn review_wait(job: &Job) -> Option<Waiting> {
     parked: Some(job.parked),
     orderer: job.orderer.clone().filter(|name| !name.is_empty()),
     check: job.check.clone(),
+    said: job
+      .merge_said
+      .clone()
+      .filter(|_| job.check.is_none() && owes.as_deref() == Some("close")),
     owes: owes.filter(|_| job.check.is_none()),
     ..Waiting::default()
   })
@@ -349,10 +356,13 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
 
   let rows = match all(
     db,
-    r#"SELECT "id", "state", "run_name", "item_agent", "stage_seats"::jsonb ->> 'place' AS "place", "held_for", "held_kind", "held_of", "wait_since",
+    &format!(
+      r#"SELECT "id", "state", "run_name", "item_agent", "stage_seats"::jsonb ->> 'place' AS "place", "held_for", "held_kind", "held_of", "wait_since",
               "review_parked", "review_question", "review_check", "review_waits", "review_step", "review_since",
-              COALESCE(NULLIF("ordered_by", ''), "holder_name") AS "orderer"
-       FROM "jobs" WHERE "id" IN (SELECT jsonb_array_elements($1::jsonb)::bigint)"#,
+              COALESCE(NULLIF("ordered_by", ''), "holder_name") AS "orderer",
+              (SELECT "value" FROM "settings" WHERE "key" = '{SAID_PREFIX}' || "jobs"."id") AS "merge_said"
+       FROM "jobs" WHERE "id" IN (SELECT jsonb_array_elements($1::jsonb)::bigint)"#
+    ),
     vec![format!("[{asked}]").into()],
   )
   .await
@@ -390,6 +400,7 @@ pub async fn marks(db: &DatabaseConnection, ids: &[i64]) -> Option<BTreeMap<i64,
           id,
           Job {
             stage: stages.remove(&id),
+            merge_said: row.try_get("", "merge_said").ok().flatten(),
             state: row.try_get("", "state").ok()?,
             run_wait: run.as_deref().and_then(|run| run_waits.run(run)).cloned(),
             agent: row.try_get("", "item_agent").ok().flatten(),

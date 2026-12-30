@@ -72,6 +72,10 @@ Files an item in the job service. It is raised as the account owner's own word a
   implementation, whose seat `agent` and `model` then name, and the verification is as ever. Where any of it is
   still unsettled, leave the label off. An item already filed takes the label as well, set before it starts. An
   item one of whose commits has already been closed is investigated whatever the label says.
+  `merge-after=<condition>` holds the item's merge until the condition has come about: `#<number>` until that
+  item's change is merged, `release` until you take the label off, several joined by commas, all of them needed.
+  Set it when filing, or on a filed item at any moment before its merge is permitted, with `bmo/todo_set`'s
+  `labels`; take it off with `null` there.
 - `priority`, `assigneeName` (the worker, the repository's name where `repository` names one), `requesterName`.
 
 ```

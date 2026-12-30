@@ -2,6 +2,7 @@
 //! a module outside the pipeline asks it here rather than writing its own SQL over the table, so the reads the
 //! pipeline owes the rest of agency stand in one place.
 
+use crate::merge_waits::SAID_PREFIX;
 use sea_orm::{DatabaseConnection, QueryResult};
 use store::{Fault, all, one};
 
@@ -212,7 +213,8 @@ pub async fn live_of_items(db: &DatabaseConnection, items: &str) -> Result<Vec<Q
       r#"SELECT "id", "item_id", "state", "review_stages", "review_stage", "review_waits", "held_for", "held_kind",
               "held_of", "wait_since", "run_name", "item_agent", "review_parked", "review_question",
               "review_check", "review_step", "review_since", "stage_seats"::jsonb ->> 'place' AS "place",
-              COALESCE(NULLIF("ordered_by", ''), "holder_name") AS "orderer"
+              COALESCE(NULLIF("ordered_by", ''), "holder_name") AS "orderer",
+              (SELECT "value" FROM "settings" WHERE "key" = '{SAID_PREFIX}' || "jobs"."id") AS "merge_said"
        FROM "jobs"
        WHERE "state" IN {LIVE}
          AND "item_id" IN (SELECT jsonb_array_elements($1::jsonb)::bigint)

@@ -149,7 +149,7 @@ fn all_merged(closes: &[Close]) -> bool {
 }
 
 // Whether the change of the item `id` merged, as the item read under it tells.
-fn state_of(id: i64, item: Option<&Value>) -> State {
+pub(crate) fn state_of(id: i64, item: Option<&Value>) -> State {
   let Some(item) = item else { return State::Never(Never::Gone(id)) };
 
   if item["state"] == "dropped" {
@@ -297,9 +297,12 @@ pub async fn mark_where_merged(service: &JobService, item: &Value) -> Result<(),
   }
 }
 
+/// What the key of a held job's settings row begins with, its number after it.
+pub(crate) const SAID_PREFIX: &str = "job_merge_wait:";
+
 /// The settings row what a held job waits for stands under, until its merge is let go or it ends.
 pub(crate) fn said_key(job: i64) -> String {
-  format!("job_merge_wait:{job}")
+  format!("{SAID_PREFIX}{job}")
 }
 
 fn notice_key(item: i64) -> String {
@@ -367,6 +370,11 @@ async fn close_handed(db: &DatabaseConnection, item: i64) -> Result<bool, String
   .map_err(|why| why.detail)
 }
 
+/// Whether no merge of the item is left to wait: it ended, or every close of it merged.
+pub(crate) fn merge_over(item: &Value) -> bool {
+  matches!(item["state"].as_str(), Some("done" | "dropped" | "merged")) || all_merged(&closes::of(item))
+}
+
 /// An item's change read for its merge wait, so a label that cannot hold the merge is told as it is set and the
 /// notice is let go once it no longer stands.
 pub async fn item_changed(
@@ -382,11 +390,7 @@ pub async fn item_changed(
   }
 
   // The event's own data may lag behind the item.
-  let item = service.item(id).await?.filter(|item| {
-    let ended = matches!(item["state"].as_str(), Some("done" | "dropped" | "merged"));
-
-    !ended && !all_merged(&closes::of(item))
-  });
+  let item = service.item(id).await?.filter(|item| !merge_over(item));
   let Some((item, label)) = item.as_ref().and_then(|item| Some((item, item["labels"][LABEL].as_str()?)))
   else {
     withdraw(db, vars, id).await;

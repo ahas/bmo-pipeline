@@ -604,3 +604,20 @@ fn a_seat_or_room_wait_says_why_it_stands() {
   assert_eq!((room.kind, room.reason, room.checkout), (agency_server::job_hold::ROOM, None, None));
   assert_eq!(room.said, held(agency_server::job_hold::ROOM).why);
 }
+
+#[test]
+fn a_close_held_by_a_merge_wait_says_what_it_waits_for() {
+  let waiting = job_waits::read(&Job {
+    state: "reviewing".to_owned(),
+    owes: Some("close".to_owned()),
+    merge_said: Some("Job#7 to merge".to_owned()),
+    parked: true,
+    ..Job::default()
+  })
+  .expect("a held close waits");
+
+  assert_eq!(
+    (waiting.kind, waiting.owes.as_deref(), waiting.said.as_deref()),
+    (agency_server::job_hold::REVIEW, Some("close"), Some("Job#7 to merge"))
+  );
+}

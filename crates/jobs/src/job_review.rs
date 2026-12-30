@@ -5,6 +5,7 @@
 
 mod account;
 mod checks;
+mod close_notes;
 mod diffs;
 mod heads;
 mod merge_hold;
