@@ -274,6 +274,7 @@ impl Route for SayDone {
       parts,
       blocked,
       results,
+      changes: None,
     };
 
     println!("job {job_id}: its send said the work is done");
