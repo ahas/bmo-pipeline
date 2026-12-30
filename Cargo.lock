@@ -102,6 +102,7 @@ dependencies = [
  "sha2",
  "shlex",
  "signal-hook-registry",
+ "similar",
  "sse-stream",
  "store",
  "strip-ansi-escapes",
