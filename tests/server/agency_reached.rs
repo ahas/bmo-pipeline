@@ -330,6 +330,7 @@ async fn holding_a_session() -> (String, UnboundedReceiver<String>) {
           handoff_lost: false,
           handoff_skipped: false,
           replacement_owed: None,
+          unopened: false,
           run_going: Some("run-41".to_owned()),
         })
         .into_response()
