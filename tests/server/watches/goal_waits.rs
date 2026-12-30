@@ -150,3 +150,39 @@ async fn a_change_riding_in_a_deployment_has_its_earlier_repository_deployed_fir
   assert_eq!(released.ready, ["web", "drive"]);
   assert!(released.held.is_empty(), "{released:?}");
 }
+
+#[tokio::test]
+async fn an_ended_item_still_holding_a_record_is_not_read() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = stand().await;
+
+  goal(&peers, "g1", json!({ "account": 1 }));
+  put(&peers, under(81, "leased", "g1", "web", &[("web", "aaaa1111")]));
+  put(&peers, under(82, "open", "g1", "web", &[]));
+  put(&peers, under(83, "leased", "none", "drive", &[("drive", "bbbb2222")]));
+
+  let before = judged(scratch.db(), &vars).await;
+
+  put(&peers, under(84, "done", "g1", "web", &[("web", "cccc3333")]));
+  put(&peers, under(85, "dropped", "g1", "brain", &[("brain", "dddd4444")]));
+  put(&peers, under(86, "merged", "none", "chat", &[("chat", "eeee5555")]));
+  peers.lock().unwrap().calls.clear();
+
+  assert_eq!(judged(scratch.db(), &vars).await, before);
+
+  let held = peers.lock().unwrap();
+  let reads: Vec<&str> = held
+    .calls
+    .iter()
+    .filter(|call| call.path == "/items" && call.query.contains("close="))
+    .map(|call| call.query.as_str())
+    .collect();
+
+  assert!(!reads.is_empty(), "the waiting items were not read");
+  assert!(
+    reads
+      .iter()
+      .all(|query| !["done", "dropped", "merged"].iter().any(|state| query.contains(state))),
+    "{reads:?}"
+  );
+}

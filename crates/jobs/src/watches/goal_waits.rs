@@ -65,7 +65,8 @@ async fn chains_of(
   checkouts: &BTreeMap<String, PathBuf>,
   home: &Path,
 ) -> Result<Vec<Chain>, String> {
-  let items = closes::every_waiting(service).await?;
+  // An ended item waits for nothing, and reading one costs a git run for each of its commits.
+  let items = closes::waiting_items(service).await?;
   let deployed = deploy_flush::deployed_commits(checkouts, home);
 
   Ok(deploy_flush::waiting(items, checkouts, &deployed).await.chains)
