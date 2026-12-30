@@ -26,16 +26,12 @@ pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settle
   let current_agent: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let stage: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
   let Some(stage) = stage else {
-    gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?;
-
-    return Ok(Settled::Done(true));
+    return Ok(Settled::Done(gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?));
   };
   let item: i64 = row.try_get("", "item_id").map_err(|why| why.to_string())?;
   let kept: Option<String> = row.try_get("", "stage_seats").map_err(|why| why.to_string())?;
   let Some(config) = StageSeats::read(id, kept.as_deref())? else {
-    gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?;
-
-    return Ok(Settled::Done(true));
+    return Ok(Settled::Done(gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?));
   };
   let count = match row.try_get::<Option<String>>("", "review_stages").map_err(|why| why.to_string())? {
     Some(text) => serde_json::from_str::<Vec<String>>(&text)
@@ -48,9 +44,7 @@ pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settle
   // A stage that runs no send of its own, a tool node, has no seat to settle; a review or an instruction node that
   // names no agent runs on the seat of the node before it.
   let Some(seat_node) = pipeline_graph::seat_node_at(&pipeline, stage, count) else {
-    gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?;
-
-    return Ok(Settled::Done(true));
+    return Ok(Settled::Done(gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?));
   };
   let key = seat_node.key.as_str();
   // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names and runs as

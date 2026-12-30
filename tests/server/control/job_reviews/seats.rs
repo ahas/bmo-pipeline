@@ -440,15 +440,26 @@ async fn a_job_waiting_in_a_deleted_agent_s_line_goes_out_on_another_seat_of_its
   );
 }
 
-// A send that settles no stage, the final report, drops the agent its row names where that seat is gone, and the
-// line gives it a free seat of its role.
+// A send that settles no stage, the final report, whose row names a gone agent goes to a seat of the model it ran
+// on that can work, passing one at rest, and waits saying the model while every such seat is at work.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_final_report_whose_row_names_a_gone_agent_asks_for_a_seat_of_its_role() {
+async fn a_final_report_whose_row_names_a_gone_agent_waits_for_a_seat_that_can_work() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (ground, _peers, _vars) = ground_on_peers(&scratch, home.path()).await;
 
-  seated_at_implementation(&scratch, 61, 121, "coder-spare", &[("coder-spare", true)]).await;
+  seated_at_implementation(&scratch, 61, 121, "coder-spare", &[("coder-busy", true)]).await;
+  scratch
+    .run(
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "rest")
+         VALUES ('coder-a-rests', 'coder', 'registered', 'example-one', 1)"#,
+      vec![],
+    )
+    .await;
+  running(&scratch, "worker-busy", 62, 122, &["one", "two", "three"]).await;
+  scratch
+    .run(r#"UPDATE "jobs" SET "item_agent" = 'coder-busy' WHERE "id" = 62"#, vec![])
+    .await;
   scratch
     .run(
       r#"UPDATE "jobs" SET "review_stage" = NULL, "item_agent" = 'coder-deleted', "role" = 'coder'
@@ -456,9 +467,31 @@ async fn a_final_report_whose_row_names_a_gone_agent_asks_for_a_seat_of_its_role
       vec![],
     )
     .await;
-  carried_once(ground, 61).await;
 
-  assert_ne!(item_agent(&scratch, 61).await.as_deref(), Some("coder-deleted"));
+  let carried = tokio::spawn(carried_once(ground, 61));
+
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "jobs"
+         WHERE "id" = $1 AND "held_kind" = 'seat' AND "held_for" LIKE '%on the model example-one%'"#,
+    61,
+    "the final report waits for a seat of its model",
+  )
+  .await;
+  assert_eq!(item_agent(&scratch, 61).await.as_deref(), Some("coder-deleted"));
+  scratch
+    .run(
+      r#"INSERT INTO "role_agents" ("name", "role", "provider", "model", "rest")
+         VALUES ('coder-spare', 'coder', 'registered', 'example-one', 0)"#,
+      vec![],
+    )
+    .await;
+  tokio::time::timeout(Duration::from_secs(30), carried)
+    .await
+    .expect("the send ends")
+    .unwrap();
+
+  assert_eq!(item_agent(&scratch, 61).await.as_deref(), Some("coder-spare"));
 }
 
 // A stage that names a model alone asks the line for no seat by that model: it waits for its supervisor to name
@@ -1527,10 +1560,25 @@ async fn a_parked_job_at_no_stage_asks_for_a_free_agent_of_its_role_where_its_ow
     .run(r#"UPDATE "jobs" SET "review_stage" = NULL WHERE "id" = 5895"#, vec![])
     .await;
   at_other_work(&scratch, 5892, "coder-line").await;
+  scratch
+    .run(r#"UPDATE "role_agents" SET "rest" = 1 WHERE "name" = 'coder-spare'"#, vec![])
+    .await;
 
   let sessions = StandIn::holding();
 
   work::resume_launches(&ground, Some(sessions.clone())).await;
+  until_counted(
+    &scratch,
+    r#"SELECT COUNT(*) FROM "jobs"
+         WHERE "id" = $1 AND "held_kind" = 'seat' AND "held_for" LIKE '%on the model deepseek-flash%'"#,
+    5895,
+    "the job waits rather than take a seat at rest",
+  )
+  .await;
+  assert_eq!(item_agent(&scratch, 5895).await.as_deref(), Some("coder-line"));
+  scratch
+    .run(r#"UPDATE "role_agents" SET "rest" = 0 WHERE "name" = 'coder-spare'"#, vec![])
+    .await;
   gone_out_on(&sessions).await;
 
   assert_eq!(item_agent(&scratch, 5895).await.as_deref(), Some("coder-spare"));

@@ -2,14 +2,16 @@
 //! takes」): an agent the register no longer holds, or one switched off that the job holds no active request on. The
 //! stage goes to a free seat of its role, or is left naming none and waits for its supervisor to give it one.
 
+use agency_server::job_hold::{Hold, SEAT};
 use agency_server::places::Ground;
 use agency_server::role_agents::{ItemSeats, RoleAgent, Unseated};
 use store::{one, run};
 
 use super::job_moves::{Wanted, seat_moved};
+use super::resumed_seats::held_as;
 use super::work::{
-  Branch, SLOT_ASK_EVERY, StageSeats, called_off, kept_seat, noted_line, orderer_has_road, orderer_of_job,
-  promised_seats, stage_seats_of, standing,
+  Branch, SLOT_ASK_EVERY, StageSeats, called_off, hold_job, kept_seat, noted_line, orderer_has_road,
+  orderer_of_job, promised_seats, seat_hold_words, stage_seats_of, standing,
 };
 use crate::job_review::TakenSeats;
 use crate::watches::queue_idle::Standing;
@@ -91,37 +93,153 @@ pub(super) async fn agent_gone(
   }
 }
 
-/// The agent a send that settles no stage runs on, cleared from the job's row where it is gone, so the line gives the
-/// send a free seat of its role.
-pub(super) async fn item_agent_left(ground: &Ground, id: i64, agent: Option<&str>) -> Result<(), String> {
+/// The stage key of a job at no stage: it names no node, so only the job's own row says what model it ran on.
+pub(super) const NO_STAGE: &str = "";
+
+/// The agent a send that settles no stage runs on, replaced where it is gone: by a seat picked as a stage's is, and
+/// waited for where none is free, or cleared where the job kept no stage seats, so the line gives the send a free
+/// seat of its role. False where the job was called off while it waited.
+pub(super) async fn item_agent_left(ground: &Ground, id: i64, agent: Option<&str>) -> Result<bool, String> {
   let Some(agent) = agent.filter(|agent| !agent.is_empty()) else {
-    return Ok(());
+    return Ok(true);
   };
   let held = kept_seat(ground, id).await?.and_then(|kept| kept.seat);
-  let gone = named_gone(ground, agent, held.as_deref()).await?;
 
-  if !gone {
-    return Ok(());
+  if !named_gone(ground, agent, held.as_deref()).await? {
+    return Ok(true);
   }
 
+  if stage_seats_of(ground, id).await?.is_none() {
+    let changed = run(
+      &ground.db,
+      r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1 AND "item_agent" = $2"#,
+      vec![id.into(), agent.into()],
+    )
+    .await
+    .map_err(|why| why.to_string())?;
+
+    if changed > 0 {
+      noted_line(
+        ground,
+        id,
+        &format!("The agent {agent} is gone, so the send asks for a free seat of its role"),
+      )
+      .await;
+    }
+
+    return Ok(true);
+  }
+
+  let mut waits = false;
+  let goes_on = loop {
+    if called_off(ground, id).await {
+      break false;
+    }
+
+    let row = one(
+      &ground.db,
+      r#"SELECT "item_agent", "role" FROM "jobs" WHERE "id" = $1"#,
+      vec![id.into()],
+    )
+    .await
+    .map_err(|why| why.to_string())?;
+    let Some(row) = row else { break false };
+    let now: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
+
+    if now.as_deref() != Some(agent) || !named_gone(ground, agent, held.as_deref()).await? {
+      break true;
+    }
+
+    let role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
+    let Some(config) = stage_seats_of(ground, id).await? else { break true };
+    let seeking = Seeking {
+      id,
+      key: NO_STAGE,
+      role: &role,
+      config: &config,
+      mine: [None, None],
+      model: sought_model(ground, id, NO_STAGE, &config, agent).await?,
+      seat_gone: true,
+    };
+
+    match free_seat(ground, seeking).await? {
+      Ok(other) => {
+        if reseated(ground, id, agent, &other).await? {
+          noted_line(
+            ground,
+            id,
+            &format!("The agent {agent} is gone, so the send goes to the agent {}", other.name),
+          )
+          .await;
+
+          break true;
+        }
+      }
+      Err(model) => {
+        if !waits {
+          waits = true;
+          waiting_for_seat(ground, id, &role, None, model.as_deref()).await;
+        }
+      }
+    }
+
+    tokio::time::sleep(SLOT_ASK_EVERY).await;
+  };
+
+  if waits && held_as(ground, id, SEAT).await {
+    hold_job(ground, id, None, false).await;
+  }
+
+  Ok(goes_on)
+}
+
+/// The row of a job at no stage moved from the agent `was` to `agent` and the road it runs on, where the row still
+/// names `was`; false where it does not.
+pub(super) async fn reseated(
+  ground: &Ground,
+  id: i64,
+  was: &str,
+  agent: &RoleAgent,
+) -> Result<bool, String> {
+  let road = agent.road();
   let changed = run(
     &ground.db,
-    r#"UPDATE "jobs" SET "item_agent" = NULL WHERE "id" = $1 AND "item_agent" = $2"#,
-    vec![id.into(), agent.into()],
+    r#"UPDATE "jobs" SET "item_agent" = $3, "item_provider" = COALESCE($4, "item_provider"),
+         "item_model" = COALESCE($5, "item_model"), "standing_road" = NULL
+       WHERE "id" = $1 AND "item_agent" = $2"#,
+    vec![
+      id.into(),
+      was.into(),
+      agent.name.clone().into(),
+      road.as_ref().map(|road| road.provider.clone()).into(),
+      road.as_ref().map(|road| road.model.clone()).into(),
+    ],
   )
   .await
   .map_err(|why| why.to_string())?;
 
-  if changed > 0 {
-    noted_line(
-      ground,
-      id,
-      &format!("The agent {agent} is gone, so the send asks for a free seat of its role"),
-    )
-    .await;
+  Ok(changed > 0)
+}
+
+/// The job held at the seat it waits for, saying the model where one is sought: behind the agent it ran on where
+/// that one still stands, else behind its role.
+pub(super) async fn waiting_for_seat(
+  ground: &Ground,
+  id: i64,
+  role: &str,
+  agent: Option<&str>,
+  model: Option<&str>,
+) {
+  let mut why = seat_hold_words(ground, id, role, agent).await;
+  let mut line = format!("Waiting for a free seat of the {role} role");
+
+  if let Some(model) = model {
+    why.push_str(&format!("; waits for a free seat on the model {model}"));
+    line.push_str(&format!(" on the model {model}"));
   }
 
-  Ok(())
+  hold_job(ground, id, Some(Hold::naming(SEAT, agent.unwrap_or(role), why)), false).await;
+  noted_line(ground, id, &line).await;
 }
 
 /// The model the seat of the job's stage `key` is picked on, none where the job names none: the one the stage's

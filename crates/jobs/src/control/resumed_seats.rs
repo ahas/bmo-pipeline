@@ -1,14 +1,14 @@
 //! The seat a job takes again once its owner's answer ends the pause its review put it in (docs/job-review.md,
 //! 「The owner's word」). A parked job is promised no seat, so the agent it ran on may be at other work by then.
 
-use agency_server::job_hold::{Hold, SEAT};
+use agency_server::job_hold::SEAT;
 use agency_server::places::Ground;
 use store::one;
 
-use super::gone_seats::{Seeking, free_seat, is_gone, sought_model};
+use super::gone_seats::{NO_STAGE, Seeking, free_seat, is_gone, reseated, sought_model, waiting_for_seat};
 use super::job_moves::{Wanted, seat_moved};
 use super::work::{
-  SLOT_ASK_EVERY, StageSeats, hold_job, kept_seat, noted_line, promised_seats, seat_hold_words, stop_asked,
+  SLOT_ASK_EVERY, StageSeats, hold_job, kept_seat, noted_line, promised_seats, stop_asked,
 };
 use crate::pipeline_graph;
 
@@ -73,7 +73,7 @@ async fn looked(
   let item_agent: Option<String> = row.try_get("", "item_agent").map_err(|why| why.to_string())?;
   let stage: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
   let kept: Option<String> = row.try_get("", "stage_seats").map_err(|why| why.to_string())?;
-  let (Some(stage), Some(config)) = (stage, StageSeats::read(id, kept.as_deref())?) else {
+  let Some(config) = StageSeats::read(id, kept.as_deref())? else {
     let Some(agent) = item_agent else { return Ok(true) };
 
     if !free(ground, &agent).await? {
@@ -81,6 +81,12 @@ async fn looked(
     }
 
     return Ok(true);
+  };
+  let current_role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
+  let Some(stage) = stage else {
+    let Some(agent) = item_agent else { return Ok(true) };
+
+    return at_no_stage(ground, id, &config, &current_role, &agent, waits).await;
   };
   let count = match row.try_get::<Option<String>>("", "review_stages").map_err(|why| why.to_string())? {
     Some(text) => serde_json::from_str::<Vec<String>>(&text)
@@ -106,7 +112,6 @@ async fn looked(
     return Ok(true);
   }
 
-  let current_role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
   let role = Some(node.agent.as_str())
     .filter(|role| !role.is_empty())
     .or(seat.role.as_deref())
@@ -152,19 +157,62 @@ async fn looked(
   if !*waits {
     *waits = true;
 
-    let mut why = seat_hold_words(ground, id, role, Some(&agent)).await;
-    let mut line = format!("Waiting for a free seat of the {role} role");
-
-    if let Some(model) = model {
-      why.push_str(&format!("; waits for a free seat on the model {model}"));
-      line.push_str(&format!(" on the model {model}"));
-    }
-
-    hold_job(ground, id, Some(Hold::naming(SEAT, agent.as_str(), why)), false).await;
-    noted_line(ground, id, &line).await;
+    waiting_for_seat(ground, id, role, Some(&agent), model.as_deref()).await;
   }
 
   Ok(false)
+}
+
+// The look of a job at no stage, whose row alone names the agent it goes out on. An agent that is gone is left to
+// the send's own settling.
+async fn at_no_stage(
+  ground: &Ground,
+  id: i64,
+  config: &StageSeats,
+  role: &str,
+  agent: &str,
+  waits: &mut bool,
+) -> Result<bool, String> {
+  let held = kept_seat(ground, id).await?.and_then(|kept| kept.seat);
+
+  if is_gone(ground, agent, config.account, &config.place, held.as_deref()).await?
+    || free(ground, agent).await?
+  {
+    return Ok(true);
+  }
+
+  let seeking = Seeking {
+    id,
+    key: NO_STAGE,
+    role,
+    config,
+    mine: [None, None],
+    model: sought_model(ground, id, NO_STAGE, config, agent).await?,
+    seat_gone: false,
+  };
+
+  match free_seat(ground, seeking).await? {
+    Ok(other) => {
+      if reseated(ground, id, agent, &other).await? {
+        noted_line(
+          ground,
+          id,
+          &format!("The agent {agent} is at other work, so the send goes to the agent {}", other.name),
+        )
+        .await;
+      }
+
+      Ok(true)
+    }
+    Err(model) => {
+      if !*waits {
+        *waits = true;
+        waiting_for_seat(ground, id, role, Some(agent), model.as_deref()).await;
+      }
+
+      Ok(false)
+    }
+  }
 }
 
 // Whether the agent takes another run now and is promised to no job.
@@ -176,7 +224,7 @@ async fn free(ground: &Ground, agent: &str) -> Result<bool, String> {
   Ok(carried.takes_more(agent) && !promised_seats(ground).await?.contains(agent))
 }
 
-// The busy agent cleared from the row of a job at no stage, so the line gives its send a free seat of its role.
+// The busy agent cleared from the row of a job that kept no stage seats, so the line gives its send a free seat of its role.
 async fn unpinned(ground: &Ground, id: i64, agent: &str) -> Result<(), String> {
   store::run(
     &ground.db,
