@@ -226,6 +226,18 @@ async fn started(program: &Program, line: &str) -> i32 {
   found.unwrap()
 }
 
+// Waits until a `sleep` of the task's own shell is asleep, so none of its starting is read as the command moving.
+async fn sleeping(program: &Program, task: &str) {
+  until(&format!("the sleep of {task} is up"), || {
+    task_processes(program.pid, &[task.to_owned()]).into_iter().any(|pid| {
+      procfs::process::Process::new(pid)
+        .and_then(|process| process.stat())
+        .is_ok_and(|stat| stat.comm == "sleep" && stat.state == 'S')
+    })
+  })
+  .await;
+}
+
 // The sentences a watcher's notes read as.
 fn sentences(notes: Vec<ClockNote>) -> Vec<String> {
   notes.iter().map(ClockNote::sentence).collect()

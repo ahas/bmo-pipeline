@@ -23,7 +23,8 @@ async fn looked_at_rest(
 #[tokio::test]
 async fn a_resting_command_that_writes_nothing_is_asked_about_within_the_window_and_runs_on() {
   let dir = tempfile::tempdir().unwrap();
-  let program = with_tasks(dir.path(), &[("brest", "while :; do sleep 0.2; done")]);
+  let program = with_tasks(dir.path(), &[("brest", "while :; do sleep 5; done")]);
+  sleeping(&program, "brest").await;
   let began = agency_server::now_ms();
   let calls = [rested(
     "brest",
@@ -73,13 +74,7 @@ async fn a_resting_command_with_no_moment_of_its_own_is_counted_from_when_the_cl
   let program = with_tasks(dir.path(), &[("bnone", "while :; do sleep 0.2; done")]);
 
   // The one look reads the command only once its shell stands on its output file.
-  for _ in 0..100 {
-    if !task_processes(program.pid, &["bnone".to_owned()]).is_empty() {
-      break;
-    }
-
-    tokio::time::sleep(Duration::from_millis(20)).await;
-  }
+  sleeping(&program, "bnone").await;
 
   let now = agency_server::now_ms();
   let calls = [rested("bnone", "bmo job close --then x", None)];
@@ -113,16 +108,17 @@ async fn a_resting_command_whose_awaited_work_moves_is_left_alone_until_that_wor
   std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
   let log = dir.path().join("check.log").to_string_lossy().into_owned();
   let output = dir.path().join("tasks/bwait.output").to_string_lossy().into_owned();
-  let wait = format!("until grep -q '^exit ' {log}; do sleep 0.5; done");
+  let wait = format!("until grep -q '^exit ' {log}; do sleep 5; done");
   // The job's own work: a process of the program's tree holding its log open as a check's output. Beside it the
   // command the round rests on, polling that log and writing nothing of its own.
   let script = "( exec -a held-check sleep 1000 ) >> \"$0\" 2>&1 & bash -c \"$1\" > \"$2\" 2>&1 & wait";
-  let began = agency_server::now_ms();
   let program = Program::spawn_args(&["bash", "-c", script, &log, wait.as_str(), &output]);
 
   let writer = started(&program, "held-check 1000").await;
   started(&program, &format!("bash -c {wait}")).await;
+  started(&program, "sleep 5").await;
 
+  let began = agency_server::now_ms();
   let calls = [rested("bwait", &wait, Some(began))];
   let mut resting = resting(1_000, i64::MAX / 4);
   let mut said = vec![];
@@ -177,8 +173,10 @@ async fn a_resting_command_whose_awaited_work_moves_is_left_alone_until_that_wor
 #[tokio::test]
 async fn a_resting_command_keeping_a_server_up_is_not_asked_about_while_a_wait_beside_it_is() {
   let dir = tempfile::tempdir().unwrap();
-  let serve = "bun -e 'Bun.serve({hostname:\"127.0.0.1\",port:0,fetch(){return new Response(\"ok\")}})'";
-  let program = with_tasks(dir.path(), &[("bserve", serve), ("bwait", "while :; do sleep 0.2; done")]);
+  let serve = "bun -e 'Bun.serve({hostname:\"127.0.0.1\",port:0,fetch(){return new Response(\"ok\")}});console.log(\"serving\")'";
+  let program = with_tasks(dir.path(), &[("bserve", serve), ("bwait", "while :; do sleep 5; done")]);
+  written(&dir.path().join("tasks/bserve.output"), "serving").await;
+  sleeping(&program, "bwait").await;
   let began = agency_server::now_ms();
   let calls = [
     rested("bserve", serve, Some(began)),
@@ -215,6 +213,8 @@ async fn a_resting_round_that_stands_still_is_told_as_stalled_once_and_let_go_wh
   let dir = tempfile::tempdir().unwrap();
   let program =
     with_tasks(dir.path(), &[("bstall", "echo 'asking the deployment whether it is up'; sleep 1000")]);
+  written(&dir.path().join("tasks/bstall.output"), "asking the deployment").await;
+  sleeping(&program, "bstall").await;
   let began = agency_server::now_ms();
   let calls = [rested("bstall", "bmo wait log /tmp/deploy.log --for live --timeout 900", Some(began))];
   let mut resting = resting(i64::MAX / 4, 600);
@@ -357,6 +357,8 @@ async fn a_resting_command_whose_own_log_keeps_failing_is_handed_once_with_that_
     log.display()
   );
   let program = with_tasks(dir.path(), &[("bfail", &script)]);
+  written(&log, "1 failed").await;
+  sleeping(&program, "bfail").await;
   let began = agency_server::now_ms();
   let calls = [rested("bfail", "bmo-testbed cargo test --workspace", Some(began))];
   let mut resting = resting(i64::MAX / 4, i64::MAX / 4);
@@ -414,7 +416,8 @@ async fn a_resting_command_whose_own_log_keeps_failing_is_handed_once_with_that_
 #[tokio::test]
 async fn a_cut_on_a_resting_command_stops_its_processes_and_says_the_resting_road() {
   let dir = tempfile::tempdir().unwrap();
-  let program = with_tasks(dir.path(), &[("bcut", "while :; do sleep 0.2; done")]);
+  let program = with_tasks(dir.path(), &[("bcut", "while :; do sleep 5; done")]);
+  sleeping(&program, "bcut").await;
   let began = agency_server::now_ms();
   let calls = [rested(
     "bcut",
@@ -442,7 +445,7 @@ async fn a_cut_on_a_resting_command_stops_its_processes_and_says_the_resting_roa
       "job-42",
       &silent.id,
       CallVerdict::Cut("the line it waits for is never going to be printed".to_owned()),
-      agency_server::now_ms(),
+      now,
     )
     .await;
   let words = answered.words.unwrap_or_default();

@@ -19,7 +19,7 @@ fn asking(min_ms: i64, window_ms: i64) -> ToolClock {
 // A wait that polls as a job's does: one line said, then a loop that sleeps and looks for a file that never
 // comes, beginning a process on every pass and writing nothing.
 const POLLING: &str =
-  "echo waiting for the other job to close; until [ -e /nonexistent/closed ]; do sleep 0.1; done";
+  "echo waiting for the other job to close; until [ -e /nonexistent/closed ]; do sleep 1; done";
 
 // The clock looked at every 100 ms for up to `steps` looks, until a call is handed over as silent.
 async fn looked_until_silent(
@@ -53,11 +53,15 @@ async fn a_call_that_polls_with_no_new_output_is_asked_about_and_runs_on() {
   let began = agency_server::now_ms();
   let records = vec![used("t1", POLLING, began)];
   let mut said = vec![];
-  let (at, silent) = looked_until_silent(&mut watch, &records, program.pid, began, 30, &mut said)
+
+  written(&scratch.path().join("call.output"), "waiting for the other job").await;
+
+  let from = agency_server::now_ms();
+  let (at, silent) = looked_until_silent(&mut watch, &records, program.pid, from, 30, &mut said)
     .await
     .unwrap_or_else(|| panic!("the polling call was handed over as silent: {said:?}"));
 
-  assert!(at - began <= 2_000, "it is asked about within its window: {}ms", at - began);
+  assert!(at - from <= 2_000, "it is asked about within its window: {}ms", at - from);
   assert_eq!(silent.id, "t1");
   assert!(
     silent.tool.starts_with("Bash echo waiting"),
@@ -65,7 +69,7 @@ async fn a_call_that_polls_with_no_new_output_is_asked_about_and_runs_on() {
     silent.tool
   );
   assert!(
-    silent.tool.contains("sleep 0.1"),
+    silent.tool.contains("sleep 1"),
     "the whole command, not the line's cut: {}",
     silent.tool
   );
@@ -106,18 +110,24 @@ async fn a_call_that_polls_with_no_new_output_is_asked_about_and_runs_on() {
 async fn a_call_whose_output_keeps_growing_is_not_asked_about() {
   let scratch = tempfile::tempdir().unwrap();
   let script = "while :; do echo one more pass; sleep 0.1; done";
-  let program = Program::spawn_writing(script, &scratch.path().join("call.output"));
+  let output = scratch.path().join("call.output");
+  let program = Program::spawn_writing(script, &output);
   let mut watch = ToolWatch::new(asking(200, 400));
   let began = agency_server::now_ms();
   let records = vec![used("t1", script, began)];
   let mut said = vec![];
 
-  assert!(
-    looked_until_silent(&mut watch, &records, program.pid, began, 15, &mut said)
-      .await
-      .is_none(),
-    "a call writing on every pass is left alone: {said:?}"
-  );
+  written(&output, "one more pass").await;
+
+  let from = agency_server::now_ms();
+
+  for step in 0..15 {
+    let handed = looked_at(&mut watch, &records, program.pid, from + step * 100, &mut said).await;
+
+    assert!(handed.is_none(), "a call writing on every pass is left alone: {said:?}");
+    grows("the call writes its next pass", 1, || size_of(&output)).await;
+  }
+
   assert!(!said.iter().any(|line| line.contains("cut after")), "and is not cut: {said:?}");
 }
 
@@ -129,7 +139,11 @@ async fn a_kept_wait_goes_on_and_is_asked_about_again_once_its_keep_runs_out() {
   let began = agency_server::now_ms();
   let records = vec![used("t1", POLLING, began)];
   let mut said = vec![];
-  let (at, _) = looked_until_silent(&mut watch, &records, program.pid, began, 30, &mut said)
+
+  written(&scratch.path().join("call.output"), "waiting for the other job").await;
+
+  let from = agency_server::now_ms();
+  let (at, _) = looked_until_silent(&mut watch, &records, program.pid, from, 30, &mut said)
     .await
     .expect("the polling call was handed over");
 
@@ -202,7 +216,7 @@ async fn a_call_polling_the_log_of_the_job_s_own_work_is_asked_about_only_once_t
   let log = scratch.path().join("check.log").to_string_lossy().into_owned();
   // The job's own work, put in the background before the call: a process of the program's tree, not the
   // call's, holding the log open as a check's output; and the call polling that log, writing nothing.
-  let poll = format!("while :; do sleep 0.05; done; cat {log}");
+  let poll = format!("while :; do sleep 5; done; cat {log}");
   // The call's record is written before its process starts, as a program writes it: a moment taken once the
   // processes stood would leave the call's own shell older than the call by however long a loaded machine took
   // to show it, past the slack a call's processes are read within.
@@ -216,6 +230,7 @@ async fn a_call_polling_the_log_of_the_job_s_own_work_is_asked_about_only_once_t
   ]);
   let writer = started(&program, "held-log 1000").await;
   started(&program, &format!("bash -c {poll}")).await;
+  started(&program, "sleep 5").await;
   let mut watch = ToolWatch::new(ToolClock {
     in_process_ms: 60_000,
     ..asking(1_000, 2_000)
@@ -330,6 +345,7 @@ async fn a_wait_on_the_job_s_own_work_that_stands_still_is_told_once_as_a_stall_
 
   started(&program, "held-clip 1000").await;
   started(&program, &format!("bash -c {poll}")).await;
+  started(&program, "sleep 30").await;
 
   let mut watch = ToolWatch::stalling(
     ToolClock {
@@ -383,40 +399,22 @@ async fn a_wait_on_the_job_s_own_work_that_stands_still_is_told_once_as_a_stall_
   assert_eq!(changes, [StallChange::Resumed], "{said:?}");
 }
 
-// Waits, a bounded while, for a child of `parent` whose command line is `line`.
-async fn child_named(parent: i32, line: &str) -> i32 {
-  for _ in 0..100 {
-    let children =
-      std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).unwrap_or_default();
-
-    if let Some(pid) = children.split_whitespace().filter_map(|pid| pid.parse::<i32>().ok()).find(|pid| {
-      std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|read| read == format!("{line}\0").as_bytes())
-    }) {
-      return pid;
-    }
-
-    tokio::time::sleep(Duration::from_millis(20)).await;
-  }
-
-  panic!("no child of {parent} came up as {line}");
-}
-
 #[tokio::test]
 async fn a_call_waiting_on_the_job_s_question_is_neither_asked_about_nor_stopped_until_a_window_after_it() {
   // A wait that burns nothing and begins no process, as the job's ask does while its question waits.
+  let began = agency_server::now_ms();
   let program = Program::spawn(BLOCKED);
   let mut watch = ToolWatch::new(ToolClock {
     stall_ms: 1_000,
     in_process_ms: 60_000,
     ..asking(200, 400)
   });
-  let began = agency_server::now_ms();
   let records = vec![used("t1", "cat", began)];
   let mut said = vec![];
   let mut handed = 0;
   let mut now = began;
 
-  child_named(program.pid, "cat").await;
+  child_runs(program.pid, "cat").await;
 
   // While the question waits, the policy answers so on every hand-over: no ask, and no stall cut, though
   // the stall passes several times over.

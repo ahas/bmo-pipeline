@@ -114,15 +114,7 @@ async fn a_background_shell_whose_output_grows_is_not_cut_at_its_stall() {
   let began = agency_server::now_ms();
   let calls = [background("bsays", began)];
 
-  // The shell's `sleep`, asleep, so none of its starting is read as the shell moving.
-  until("the shell's sleep is up", || {
-    task_processes(program.pid, &["bsays".to_owned()]).into_iter().any(|pid| {
-      procfs::process::Process::new(pid)
-        .and_then(|process| process.stat())
-        .is_ok_and(|stat| stat.comm == "sleep" && stat.state == 'S')
-    })
-  })
-  .await;
+  sleeping(&program, "bsays").await;
 
   assert!(
     clock.look(program.pid, &calls, began).await.is_empty(),
