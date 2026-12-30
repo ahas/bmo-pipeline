@@ -48,6 +48,7 @@ fn a_stage_wait(job: i64, item: i64, key: &str) -> agency_jobs::queue::stage_wai
     refused_at: None,
     busy: None,
     held: None,
+    files: None,
   }
 }
 
@@ -1300,4 +1301,90 @@ async fn a_stage_ask_whose_question_was_taken_back_ends_and_frees_its_seat() {
     "the seat asks the open item and not the resting stage"
   );
   assert_eq!(peers.told("queue-ask:").len(), 1, "the open item's notice alone");
+}
+
+// ── the same-file order at the first implementation ────────────────────────────────────────────────────────
+
+// An implementation is neither seated nor sent while an earlier job changing the same files is not merged, and is
+// settled from the start once it is; sent back after that, it waits for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
+  let peers = Peers::default();
+  let vars = stand(&peers).await;
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let house = tempfile::TempDir::new().unwrap();
+  let ground = Arc::new(crate::support::grounds::seeded_with(db, house.path(), &vars).await);
+  seat_row(&scratch, "coder-a", true).await;
+
+  let named = || {
+    vec![bmo_agency_client::PlannedChange {
+      repository: "web".to_owned(),
+      path: "src/a.rs".to_owned(),
+    }]
+  };
+
+  for (job, item) in [(71, 41), (72, 42)] {
+    stage_job(&scratch, job, item, json!({})).await;
+    peers.set(item, json!({ "id": item, "state": "leased", "title": "stage job", "roomId": 9 }));
+    agency_jobs::same_files::declared(db, item, named()).await.unwrap();
+  }
+
+  let mut earlier = a_stage_wait(72, 42, "implementation");
+
+  earlier.role = "coder".to_owned();
+  assert!(!agency_jobs::same_files::stage_gate(&ground, earlier).await.unwrap());
+
+  let sessions = crate::support::stand_in::StandIn::holding();
+  let send = || agency_jobs::job_review::ReviewSend {
+    words: "Do this stage now.".into(),
+    resume: None,
+    fresh: false,
+  };
+  let carried = tokio::spawn(agency_jobs::control::work::carry_review_send(
+    ground.clone(),
+    Some(sessions.clone()),
+    71,
+    send(),
+  ));
+  let held_for = async |said: &str| {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+      loop {
+        let found = scratch
+          .count(
+            r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 71 AND "held_for" LIKE $1"#,
+            vec![format!("%{said}%").into()],
+          )
+          .await;
+
+        if found == 1 {
+          return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+      }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the job is not held for: {said}"));
+  };
+
+  held_for("waits for Job#42 to be merged: both change web:src/a.rs").await;
+  assert!(sessions.sends().is_empty(), "nothing is sent while it waits");
+
+  peers.change(42, |item| {
+    item["state"] = json!("done");
+    item["labels"]["change-merged"] = json!("1");
+  });
+  agency_jobs::same_files::pass(&ground).await.unwrap();
+
+  held_for("waits for the supervisor to give it a seat").await;
+
+  let kept = agency_jobs::queue::stage_waits::read(db, 71, "implementation")
+    .await
+    .unwrap()
+    .expect("a seat wait");
+
+  assert_eq!(kept.files, None);
+  carried.abort();
+  let _ = carried.await;
 }

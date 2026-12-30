@@ -2,7 +2,7 @@ use super::ask::Ask;
 use super::held_text::waits_said;
 use super::{
   CODE_AGENTS_ASKING, CODE_ANSWER, CODE_CHECKOUT, CODE_COULD_START, CODE_FAILED, CODE_KEPT, CODE_LAUNCH,
-  CODE_LIMIT, CODE_NO_SEAT, CODE_WAIT, PENDING,
+  CODE_LIMIT, CODE_NO_SEAT, CODE_SAME_FILES, CODE_WAIT, PENDING,
 };
 use crate::queue::stage_waits::{self, StageWait};
 use crate::watches::queue_idle::{Open, Standing, open_of, serves};
@@ -53,6 +53,10 @@ pub fn held_by(standing: &Standing, item: &Open, ask: Option<&Ask>) -> Option<(&
     };
   }
 
+  if let Some(words) = standing.same_files.get(&item.id).filter(|_| !item.start_now) {
+    return Some((CODE_SAME_FILES, words.clone()));
+  }
+
   let why = item.waiting_why.as_deref()?;
   let waits = item.waiting_for.clone();
 
@@ -72,6 +76,10 @@ fn kept_held(standing: &Standing, item: &Open, ask: &Ask) -> (&'static str, Stri
 
   if let Some(held) = standing.room.held(item.start_now) {
     return (held.code, format!("{seat}; {}", held.said()));
+  }
+
+  if let Some(words) = standing.same_files.get(&item.id).filter(|_| !item.start_now) {
+    return (CODE_SAME_FILES, format!("{seat}; {words}"));
   }
 
   if !standing.free_for(item.assignee.as_deref()) {
@@ -144,6 +152,10 @@ pub fn stage_held(
 ) -> &'static str {
   let again = QUEUE_IDLE.ask_again_seconds.saturating_mul(1000);
   let open = || asks.iter().filter(|ask| ask.state == "open");
+
+  if wait.files.is_some() {
+    return CODE_SAME_FILES;
+  }
 
   if wait.refused_at.is_some_and(|refused| now - refused < again) {
     return CODE_LAUNCH;

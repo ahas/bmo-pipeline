@@ -15,7 +15,10 @@ use policy::stage_time::STAGE_TIME;
 use crate::control::work;
 use crate::places::item_sweep::{StoreCluster, Sweep};
 use crate::watches::{deploy_failures, deploy_flush, queue_idle, resting};
-use crate::{job_branches, job_leases, job_review, overruns, pipeline_store, queue, sessions, stage_time};
+use crate::{
+  ahead, job_branches, job_leases, job_review, overruns, pipeline_store, queue, same_files, sessions,
+  stage_time,
+};
 
 /// The jobs the process before left taken up as this one starts, before the routes stand.
 pub async fn take_up(ground: &Arc<Ground>, front: &Front) {
@@ -136,6 +139,11 @@ pub fn keep(ground: &Arc<Ground>, front: &Arc<Front>) {
   // The ordered take looks at the queue on its own short clock, so a seat that freed and the top item of its place
   // come together in seconds (docs/agent-control.md, 「A free seat asks for the top item of its place」).
   on!("ordered take", take, take, [front], queue::take::look(&front).await);
+
+  // Who waits for whose files is judged on its own, so a queue pass that stops short strands no waiting job.
+  on!("same-file order", minute, minute, [ground], same_files::pass(&ground).await);
+
+  on!("jobs waited for", minute, minute, [ground], ahead::pass(&ground).await);
 
   on!("queue's minute pass", minute, minute, [ground, front], {
     queue_idle::pass(

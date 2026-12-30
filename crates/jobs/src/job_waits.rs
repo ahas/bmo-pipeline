@@ -217,8 +217,14 @@ fn held_wait(job: &Job, held: &Held) -> Option<Waiting> {
 
       if let Some(stage) = &job.stage {
         waiting.reason = stage.reason().map(str::to_owned);
+
         waiting.question = stage.question;
-        waiting.said = stage.why.clone().filter(|_| stage.question.is_none());
+        waiting.said = stage
+          .files
+          .as_deref()
+          .filter(|files| !files.is_empty())
+          .map(crate::same_files::words)
+          .or_else(|| stage.why.clone().filter(|_| stage.question.is_none()));
       }
     }
     CHECKOUT => waiting.checkout = named,

@@ -1,7 +1,8 @@
 use super::identity::{orderer_has_road, orderer_of_job, seat_runs, worker_node};
 use super::seats::kept_seat;
 use super::stages::{
-  Settled, StageSeats, WaitEnd, WaitFor, agent_unnamed, granted, role_seat_stood, stage_standing,
+  Settled, StageSeats, WaitEnd, WaitFor, agent_unnamed, granted, role_seat_stood, same_files_waited,
+  stage_standing,
 };
 use crate::control::gone_seats;
 use crate::pipeline_graph;
@@ -11,6 +12,8 @@ use agency_server::role_agents::{ItemSeats, RoleAgent};
 use policy::job_review::JOB_REVIEW;
 use sea_orm::QueryResult;
 use store::{one, run};
+
+const IMPLEMENTATION: &str = "implementation";
 
 pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> {
   let row = one(
@@ -47,6 +50,27 @@ pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settle
     return Ok(Settled::Done(gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?));
   };
   let key = seat_node.key.as_str();
+
+  // The first implementation waits for an earlier job changing the same files, before any seat is asked for.
+  if key == IMPLEMENTATION {
+    let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
+    let node = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
+    let role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
+    let wait = WaitFor {
+      id,
+      item,
+      key,
+      role: &role,
+      model: None,
+      config: &config,
+      node: node.as_deref(),
+    };
+
+    if let Some(settled) = same_files_waited(ground, wait).await? {
+      return Ok(settled);
+    }
+  }
+
   // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names and runs as
   // its node's role where it names none.
   let seat = match config.stages.get(key) {

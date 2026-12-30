@@ -26,20 +26,29 @@ pub fn counts(status: &Value) -> Counts {
   }
 }
 
-/// This machine's line as the testbed on the ground's `PATH` tells it, asking no placed machine; none where it
-/// cannot be read, and none on a test's server.
-pub async fn read(vars: &BTreeMap<String, String>, home: &Path) -> Option<Counts> {
+/// The testbed on the ground's `PATH`, run from `home`; none on a test's server.
+pub(crate) fn testbed(vars: &BTreeMap<String, String>, home: &Path) -> Option<tokio::process::Command> {
   if test_ground(vars) {
     return None;
   }
 
   let mut asked = tokio::process::Command::new(TESTBED);
 
-  asked.args(["status", "--json"]).env("BMO_TESTBED_PLACED", "1").current_dir(home);
+  asked.current_dir(home);
 
   if let Some(path) = vars.get("PATH") {
     asked.env("PATH", path);
   }
+
+  Some(asked)
+}
+
+/// This machine's line as the testbed tells it, asking no placed machine; none where it cannot be read, and none
+/// on a test's server.
+pub async fn read(vars: &BTreeMap<String, String>, home: &Path) -> Option<Counts> {
+  let mut asked = testbed(vars, home)?;
+
+  asked.args(["status", "--json"]).env("BMO_TESTBED_PLACED", "1");
 
   answered(asked).await.map(|status| counts(&status))
 }

@@ -318,7 +318,7 @@ async fn a_given_plan_opens_the_implementation_and_reaches_the_verification() {
   assert!(opened[0]["body"].as_str().unwrap().starts_with(head), "{opened:?}");
 
   scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 71"#, vec![]).await;
-  agency_jobs::job_review::say_done(&ground, 71, None, vec![], vec![], vec![], None, None)
+  agency_jobs::job_review::say_done(&ground, 71, None, vec![], vec![], vec![], None, None, None)
     .await
     .unwrap();
   agency_jobs::job_review::reported(&ground, 71, "Implemented step 3.", None, true).await;

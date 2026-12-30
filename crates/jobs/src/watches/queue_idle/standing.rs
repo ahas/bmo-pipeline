@@ -137,6 +137,8 @@ pub struct Standing {
   /// the one sentence the platform owner is told. None where the look has run
   /// (docs/agent-control.md, 「A take that cannot work an item says so」).
   pub stalled: Option<String>,
+  /// What each item whose launch waits for an earlier job's files is told, by its number.
+  pub same_files: BTreeMap<i64, String>,
   /// What holds a new job's start. While it holds an item, no seat asks for that item and no kept answer of its
   /// is carried out; a stage of a running job is still asked about (docs/agent-control.md, 「A launch waits for
   /// room」).
@@ -477,7 +479,15 @@ pub async fn held(
     .filter(agency_server::repositories::Repository::grows)
     .map(|repository| repository.name)
     .collect();
+  let same_files = crate::same_files::launches(db)
+    .await
+    .map_err(Refusal::failed)?
+    .into_iter()
+    .map(|(item, shared)| (item, crate::same_files::words(&shared)))
+    .collect();
+
   Ok(Standing {
+    same_files,
     failed: BTreeMap::new(),
     // What the take could not work is read into the standing by the pass that runs the look: the items'
     // sentences from the rows that keep them, and this look's own from the process that ran it.

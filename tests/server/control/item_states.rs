@@ -6,6 +6,7 @@ use agency_jobs::control::item_states::named;
 use agency_jobs::item_states;
 use agency_jobs::job_waits;
 use agency_jobs::queue::stage_waits::{self, StageWait};
+use agency_jobs::same_files::SharedFile;
 use agency_server::now_ms;
 use serde_json::{Value, json};
 
@@ -340,6 +341,7 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
       refused_at: None,
       busy: None,
       held: None,
+      files: None,
     },
   )
   .await
@@ -389,6 +391,29 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
   assert_eq!(answer["items"][0]["jobWaiting"], job_s_own_wait(&scratch, 30).await);
   assert_eq!(answer["items"][0]["jobWaiting"]["question"], 12);
   assert_eq!(answer["items"][0]["wait"], Value::Null);
+
+  // A wait for an earlier job's files names that item and the files.
+  asked.question = None;
+  asked.files = Some(vec![SharedFile {
+    item: 6,
+    repository: "web".to_owned(),
+    path: "src/a.rs".to_owned(),
+  }]);
+  stage_waits::write(scratch.db(), &asked).await.unwrap();
+
+  let answer = item_states::read(&ground, &[5]).await;
+  let said = "waits for Job#6 to be merged: both change web:src/a.rs";
+
+  assert_eq!(
+    answer["items"][0]["wait"],
+    json!({
+      "named": "#6",
+      "reason": said,
+      "parts": [{ "kind": "item-merge", "item": 6, "raw": "#6", "come": false }],
+    })
+  );
+  assert_eq!(answer["items"][0]["jobWaiting"]["reason"], "same-files");
+  assert_eq!(answer["items"][0]["jobWaiting"]["said"], said);
 }
 
 // A wait that names no thing says only what stands of it — a reason with no condition, or the words of a label

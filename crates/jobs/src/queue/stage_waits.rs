@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
-use crate::queue::take::{CODE_ANSWER, CODE_COULD_START, CODE_WAIT};
+use crate::queue::take::{CODE_ANSWER, CODE_COULD_START, CODE_SAME_FILES, CODE_WAIT};
+use crate::same_files::SharedFile;
 use agency_server::queue::settings;
 
 /// The settings key prefix each stage wait is kept under, `<job>:<key>` after it: the job's number and the stage
@@ -53,6 +54,10 @@ pub struct StageWait {
   /// itself and before any look read it.
   #[serde(default)]
   pub held: Option<String>,
+  /// The files an earlier job changes, which this stage waits for; none where it waits for no such thing, and an
+  /// empty list once they are free and its checkouts are still to be brought forward.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub files: Option<Vec<SharedFile>>,
 }
 
 impl StageWait {
@@ -60,6 +65,10 @@ impl StageWait {
   /// found; none for a job waiting in a busy agent's line that no look has read (docs/api.md, 「assignments and
   /// jobs」).
   pub fn reason(&self) -> Option<&str> {
+    if self.files.is_some() {
+      return Some(CODE_SAME_FILES);
+    }
+
     if self.question.is_some() {
       return Some(CODE_ANSWER);
     }
@@ -108,8 +117,7 @@ pub async fn write_again(db: &impl ConnectionTrait, wait: &StageWait) -> Result<
 }
 
 /// The held code of the job's stage record changed to `held`, and its question `closed` taken off where it still
-/// names it, only where the record still reads as it was read here: one forgotten or rewritten meanwhile is left as
-/// it stands.
+/// names it.
 pub async fn note_held(
   db: &DatabaseConnection,
   job: i64,
@@ -117,14 +125,28 @@ pub async fn note_held(
   held: Option<&str>,
   closed: Option<i64>,
 ) -> Result<bool, String> {
+  change(db, job, key, |wait| {
+    wait.held = held.map(str::to_owned);
+    wait.question = wait.question.filter(|question| Some(*question) != closed);
+  })
+  .await
+}
+
+/// The job's stage record changed, only where it still reads as it was read here: one forgotten or rewritten
+/// meanwhile is left as it stands.
+pub async fn change(
+  db: &DatabaseConnection,
+  job: i64,
+  key: &str,
+  changed: impl FnOnce(&mut StageWait),
+) -> Result<bool, String> {
   let name = record_key(job, key);
   let Some(text) = settings::get(db, &name).await.map_err(|why| why.detail)? else {
     return Ok(false);
   };
   let Ok(mut wait) = serde_json::from_str::<StageWait>(&text) else { return Ok(false) };
 
-  wait.held = held.map(str::to_owned);
-  wait.question = wait.question.filter(|question| Some(*question) != closed);
+  changed(&mut wait);
 
   let next = serde_json::to_string(&wait).map_err(|why| why.to_string())?;
   let written = store::run(

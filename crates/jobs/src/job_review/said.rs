@@ -9,8 +9,11 @@ use agency_server::Refusal;
 use agency_server::control::Refused;
 use agency_server::job_facts::CLOSE;
 use agency_server::places::Ground;
+use agency_server::queue::orderer::JobService;
 use axum::http::StatusCode;
+use bmo_agency_client::PlannedChange;
 use policy::fill_marks;
+use policy::job_handoff::JOB_HANDOFF;
 use policy::job_review::JOB_REVIEW;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
@@ -105,7 +108,8 @@ pub async fn say_done(
   part_repositories: Vec<String>,
   blocked: Option<String>,
   did_part: Option<i64>,
-) -> Result<BTreeMap<String, String>, Refused> {
+  changes: Option<Vec<PlannedChange>>,
+) -> Result<(BTreeMap<String, String>, Option<Vec<PlannedChange>>), Refused> {
   let standing = standing(&ground.db, id).await?;
 
   let pipeline = standing.pipeline();
@@ -122,6 +126,17 @@ pub async fn say_done(
       format!(
         "job {id} is not at its investigation, so only the investigation divides the work: say the word without \
          --part"
+      ),
+    ));
+  }
+
+  if changes.as_ref().is_some_and(|changes| !changes.is_empty()) && under_way != start {
+    return Err(refused(
+      StatusCode::CONFLICT,
+      "not-investigation",
+      format!(
+        "job {id} is not at its investigation, so only the investigation names the files to be changed: say the \
+         word without --changes"
       ),
     ));
   }
@@ -212,6 +227,12 @@ pub async fn say_done(
     .map_err(|why| Refused::failed(why.detail))?;
   }
 
+  let investigated = node.is_none() && blocked.is_none() && under_way == start;
+  let changes = match changes.filter(|_| investigated) {
+    Some(changes) => Some(keep_changes(ground, id, standing.item, changes).await?),
+    None => None,
+  };
+
   keep_work_heads(&ground.db, id, standing.assignment, &heads).await?;
   let said = SaidDone {
     heads: heads.clone(),
@@ -225,7 +246,37 @@ pub async fn say_done(
     .await
     .map_err(|why| Refused::failed(why.detail))?;
 
-  Ok(heads)
+  Ok((heads, changes))
+}
+
+// The files the investigation named kept on the item. An investigation that names none is said once on the item's
+// record, so how often that happens can be counted later.
+async fn keep_changes(
+  ground: &Ground,
+  id: i64,
+  item: i64,
+  changes: Vec<PlannedChange>,
+) -> Result<Vec<PlannedChange>, Refused> {
+  let (kept, first) =
+    crate::same_files::declared(&ground.db, item, changes).await.map_err(Refused::failed)?;
+
+  if first
+    && kept.is_empty()
+    && let Some(service) = JobService::of(ground.vars())
+  {
+    let note = serde_json::json!({
+      "text": format!("Job {id}'s investigation named no file to be changed, so it waits for no other job's."),
+      "actorName": JOB_HANDOFF.actor,
+      "labels": { "kind": "no-changes-named", "job": id.to_string() },
+    });
+    let posted = service.call(reqwest::Method::POST, &format!("/items/{item}/notes"), Some(&note)).await;
+
+    if let Err(why) = posted {
+      eprintln!("job {id}: that no file was named was not noted on item {item}: {why}");
+    }
+  }
+
+  Ok(kept)
 }
 
 /// The words the close's send goes out with: the close the review permitted, `permitted`, and how the send says

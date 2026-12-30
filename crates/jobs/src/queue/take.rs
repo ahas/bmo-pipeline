@@ -103,6 +103,8 @@ pub const CODE_ROOM: &str = "machine-room-held";
 /// The testbed's line, or the gap between starts beside it, holds new jobs: no seat asks about an item, and a kept
 /// answer waits (docs/agent-control.md, 「A launch waits for the test line」). A screen has fixed words for this code.
 pub const CODE_LINE: &str = "test-line-held";
+/// An earlier job changes the same files and is not merged yet.
+pub const CODE_SAME_FILES: &str = "same-files";
 /// The answer `start` stands kept for a checkout of the item's repository to free.
 pub const CODE_CHECKOUT: &str = "checkout-held";
 /// The answer `start` stands kept and is carried out on the take's own next look.
@@ -616,6 +618,10 @@ pub async fn pass(
 
     // Room freed before the next try would go to a less urgent item; one labelled to start now passes more.
     if short && !start_now {
+      continue;
+    }
+
+    if !start_now && standing.same_files.contains_key(&ask.item) {
       continue;
     }
 

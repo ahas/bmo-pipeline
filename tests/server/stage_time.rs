@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use agency_jobs::agency::RunWaits;
 use agency_jobs::stage_time::{
-  ACCOUNTS_KEY, Account, Doing, Line, Part, count, doing, steps_waiting, waits_in_line,
+  ACCOUNTS_KEY, Account, Doing, Line, Part, TIMES_KEY, count, doing, steps_waiting, waits_in_line,
 };
 use agency_jobs::stage_times;
 use bmo_agency_client::RunWait;
@@ -351,8 +351,44 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
   assert_eq!(accounts["2"]["model_ms"], json!(STEP * 3));
 
   stand.change(r#"UPDATE "jobs" SET "state" = 'ended'"#).await;
+  stand
+    .change(&format!(r#"UPDATE "jobs" SET "ended_at" = {}"#, agency_server::now_ms()))
+    .await;
+
+  let summed = |part: &str| -> i64 {
+    accounts.as_object().unwrap().values().filter_map(|stage| stage[part].as_i64()).sum()
+  };
+  let (model, queue) = (summed("model_ms"), summed("queue_ms"));
+  let db = stand.scratch.db();
+
+  // A record past its days goes as the ended job's own is written.
+  agency_server::queue::settings::set(
+    db,
+    &format!("{TIMES_KEY}5"),
+    r#"{"queueMs":1,"modelMs":1,"checksMs":0,"otherMs":0,"endedAt":1}"#,
+  )
+  .await
+  .unwrap();
   stand.read(8, 8, &working, &lines).await;
   assert_eq!(stand.accounts().await, None);
+
+  let kept = agency_server::queue::settings::get(db, &format!("{TIMES_KEY}61"))
+    .await
+    .unwrap()
+    .unwrap();
+  let time: Value = serde_json::from_str(&kept).unwrap();
+
+  assert_eq!(
+    (time["modelMs"].as_i64(), time["queueMs"].as_i64()),
+    (Some(model), Some(queue)),
+    "{time}"
+  );
+  assert!(
+    agency_server::queue::settings::get(db, &format!("{TIMES_KEY}5"))
+      .await
+      .unwrap()
+      .is_none()
+  );
 }
 
 #[tokio::test]

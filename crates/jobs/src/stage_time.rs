@@ -554,8 +554,11 @@ async fn open_jobs(db: &DatabaseConnection, waits: &RunWaits) -> Result<BTreeMap
   Ok(jobs)
 }
 
-// The accounts of every job no longer live forgotten.
+// The accounts of every job no longer live summed into its time record and forgotten, and the time records past
+// their days gone.
 async fn forget_ended(db: &DatabaseConnection) -> Result<(), String> {
+  expire_times(db).await?;
+
   let kept = settings::numbered(db, ACCOUNTS_KEY).await.map_err(|why| why.detail)?;
 
   if kept.is_empty() {
@@ -571,7 +574,72 @@ async fn forget_ended(db: &DatabaseConnection) -> Result<(), String> {
       .collect();
 
   for job in kept.into_iter().filter(|job| !live.contains(job)) {
+    keep_time(db, job).await?;
     settings::forget(db, &format!("{ACCOUNTS_KEY}{job}")).await.map_err(|why| why.detail)?;
+  }
+
+  Ok(())
+}
+
+/// What an ended job's time record is named by, before the job's number.
+pub const TIMES_KEY: &str = "job_time:";
+
+/// The time an ended job took, its stages summed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobTime {
+  pub queue_ms: i64,
+  pub model_ms: i64,
+  pub checks_ms: i64,
+  pub other_ms: i64,
+  pub ended_at: i64,
+}
+
+async fn keep_time(db: &DatabaseConnection, job: i64) -> Result<(), String> {
+  let key = format!("{ACCOUNTS_KEY}{job}");
+  let Some(kept) = settings::get(db, &key).await.map_err(|why| why.detail)? else {
+    return Ok(());
+  };
+  let Ok(accounts) = serde_json::from_str::<BTreeMap<String, Account>>(&kept) else {
+    eprintln!("stage time: {key} could not be read, so job {job} has no time record");
+
+    return Ok(());
+  };
+  let ended = store::one(db, r#"SELECT "ended_at" FROM "jobs" WHERE "id" = $1"#, vec![job.into()])
+    .await
+    .map_err(|why| why.detail)?
+    .and_then(|row| row.try_get::<Option<i64>>("", "ended_at").ok().flatten());
+  let mut time = JobTime {
+    ended_at: ended.unwrap_or_else(agency_server::now_ms),
+    ..Default::default()
+  };
+
+  for account in accounts.values() {
+    time.queue_ms += account.queue_ms;
+    time.model_ms += account.model_ms;
+    time.checks_ms += account.checks_ms;
+    time.other_ms += account.other_ms;
+  }
+
+  let text = serde_json::to_string(&time).map_err(|why| why.to_string())?;
+
+  settings::set(db, &format!("{TIMES_KEY}{job}"), &text).await.map_err(|why| why.detail)
+}
+
+async fn expire_times(db: &DatabaseConnection) -> Result<(), String> {
+  let days = i64::try_from(STAGE_TIME.ended_keep_days).unwrap_or(i64::MAX);
+  let oldest = agency_server::now_ms().saturating_sub(days.saturating_mul(86_400_000));
+
+  for job in settings::numbered(db, TIMES_KEY).await.map_err(|why| why.detail)? {
+    let key = format!("{TIMES_KEY}{job}");
+    let kept = settings::get(db, &key).await.map_err(|why| why.detail)?;
+    let Some(time) = kept.and_then(|text| serde_json::from_str::<JobTime>(&text).ok()) else {
+      continue;
+    };
+
+    if time.ended_at < oldest {
+      settings::forget(db, &key).await.map_err(|why| why.detail)?;
+    }
   }
 
   Ok(())

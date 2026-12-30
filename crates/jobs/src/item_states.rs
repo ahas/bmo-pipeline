@@ -24,6 +24,7 @@ use crate::merge_waits;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::queue::take;
 use crate::queue::take::Named;
+use crate::same_files::SharedFile;
 use crate::watches::closes;
 use crate::watches::closes::Close;
 use crate::watches::deploy_failures::{Judgement, judged};
@@ -168,6 +169,7 @@ struct Page<'a> {
   /// The wait of the stage a seat-waiting job of an item stands in, where it carries a reason: the oldest of
   /// them where the job's branches wait on their own.
   stage_waits: &'a BTreeMap<i64, StageWait>,
+  launches: &'a BTreeMap<i64, Vec<SharedFile>>,
   at: i64,
 }
 
@@ -253,6 +255,16 @@ fn row(item: i64, state: &str) -> Value {
 /// waiting on nothing answers none. The consumer reads all of it here rather than of the item's labels, and
 /// words it as it likes (docs/api.md, 「item states」).
 async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &Value) -> Value {
+  let files = page
+    .stage_waits
+    .get(&item)
+    .and_then(|stage| stage.files.as_ref())
+    .or_else(|| page.launches.get(&item));
+
+  if let Some(files) = files.filter(|files| !files.is_empty()) {
+    return files_wait(files);
+  }
+
   if let Some(stage) = page.stage_waits.get(&item) {
     let named = stage.waiting_for.as_deref();
     let parts = named.map(take::parts_of).unwrap_or_default();
@@ -277,6 +289,20 @@ async fn wait_of(db: &DatabaseConnection, page: &Page<'_>, item: i64, member: &V
   let comes = take::parts_come(db, &page.named, item, &parts, given, page.at, None).await;
 
   json!({ "named": named, "reason": reason, "parts": carried_parts(&parts, comes) })
+}
+
+/// The wait for the items that change the same files to be merged.
+fn files_wait(files: &[SharedFile]) -> Value {
+  let parts: Vec<Value> = files
+    .iter()
+    .map(|file| file.item)
+    .collect::<BTreeSet<_>>()
+    .into_iter()
+    .map(|id| json!({ "kind": "item-merge", "item": id, "raw": format!("#{id}"), "come": false }))
+    .collect();
+  let named = parts.iter().filter_map(|part| part["raw"].as_str()).collect::<Vec<_>>().join(",");
+
+  json!({ "named": named, "reason": crate::same_files::words(files), "parts": parts })
 }
 
 /// What the item's `merge-after` label waits for, where its merge is still to come; none where the label has come
@@ -386,7 +412,7 @@ async fn stage_waits_of(db: &DatabaseConnection, jobs: &BTreeMap<i64, Job>) -> B
 
   // Oldest first, so the first of an item's records is the one kept.
   for wait in every {
-    if wait.why.is_some()
+    if (wait.why.is_some() || wait.files.is_some())
       && let Some(item) = seated.get(&wait.job)
     {
       found.entry(*item).or_insert(wait);
@@ -726,6 +752,11 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
 
   let stage_waits = stage_waits_of(&ground.db, &jobs).await;
   let named = named_items(service.as_ref(), &held, &stage_waits).await;
+  let launches = crate::same_files::launches(&ground.db).await.unwrap_or_else(|why| {
+    eprintln!("item states: the launches waiting for files were not read: {why}");
+
+    BTreeMap::new()
+  });
   let goal_waits = goal_waits_of(ground, service.as_ref(), &checkouts, &held).await;
   let marks = crate::job_checks::Marks::read(&ground.db).await;
   let run_waits = agency::waits_told().await;
@@ -735,6 +766,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     named: Named::Gathered(named.as_ref()),
     run_waits: &run_waits,
     stage_waits: &stage_waits,
+    launches: &launches,
     at: read_at,
   };
 

@@ -8,8 +8,10 @@ use super::row::{body, job, number, publish, text};
 use super::seats::{named_agent_account, seat_hold_words};
 use super::stages::{Naming, StageSeats, node_seats_of};
 use crate::agency::RunStops;
+use crate::control::refused;
 use crate::given_plan::Unplanned;
 use crate::pipeline_graph;
+use crate::queue::take::CODE_SAME_FILES;
 use crate::seats;
 use crate::sessions::{self};
 use crate::watches::queue_idle::Standing;
@@ -236,6 +238,18 @@ impl Route for CreateJob {
       Some(held) => given_plan_of(call.ground(), held, &pipeline, StatusCode::CONFLICT).await?,
       None => None,
     };
+    // A plan given from another item starts at the implementation, which waits for an earlier job's files.
+    let cleared = match (&given, &held_by_service) {
+      (Some(_), Some(held)) => Some(
+        crate::same_files::launch_gate(call.ground(), held)
+          .await
+          .map_err(Refused::failed)?
+          .map_err(|shared| {
+            refused(StatusCode::CONFLICT, CODE_SAME_FILES, crate::same_files::words(&shared))
+          })?,
+      ),
+      _ => None,
+    };
     // Where the job starts: the stage it resumes, or the one its given plan starts it at, of a plan so long.
     let starts = match (&resumed, &given) {
       (Some((_, stage, count, _)), _) => Some((*stage, *count)),
@@ -357,6 +371,11 @@ impl Route for CreateJob {
     .await?;
 
     written.commit().await.map_err(|why| Refused::failed(why.to_string()))?;
+
+    if let Some(cleared) = cleared {
+      cleared.begun(db).await.map_err(Refused::failed)?;
+    }
+
     notices_let_go(call.ground(), item_id).await;
 
     stop_superseded(call.ground(), &RunStops::of_call(&call), item_id, id).await?;

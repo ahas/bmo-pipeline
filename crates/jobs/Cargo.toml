@@ -24,6 +24,7 @@ chrono = { workspace = true, features = ["clock"] }
 clap.workspace = true
 credential.workspace = true
 futures-util.workspace = true
+glob.workspace = true
 policy = { path = "../../../agency/crates/policy" }
 regex = "1.11.1"
 reqwest.workspace = true

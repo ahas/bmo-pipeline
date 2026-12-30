@@ -33,6 +33,7 @@ mod queue;
 mod review_sessions;
 mod run_stages;
 mod run_sweep;
+mod same_files;
 mod send_pickup;
 mod send_pickup_clocks;
 mod sessions_over;

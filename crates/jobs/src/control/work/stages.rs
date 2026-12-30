@@ -55,9 +55,20 @@ pub(crate) async fn promised_seats(ground: &Ground) -> Result<BTreeSet<String>, 
   .await
   .map_err(|why| format!("the promised seats could not be read: {}", why.detail))?;
   let mut promised = BTreeSet::new();
+  let waiting_for_files: BTreeSet<i64> = stage_waits::every(&ground.db)
+    .await?
+    .into_iter()
+    .filter(|wait| wait.files.is_some())
+    .map(|wait| wait.job)
+    .collect();
 
   for row in rows {
     let id: i64 = row.try_get("", "id").map_err(|why| why.to_string())?;
+
+    if waiting_for_files.contains(&id) {
+      continue;
+    }
+
     let kept: Option<String> = row.try_get("", "stage_seats").map_err(|why| why.to_string())?;
     let Some(config) = StageSeats::read(id, kept.as_deref())? else { continue };
     let under: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
@@ -388,6 +399,110 @@ pub(super) async fn granted(ground: &Ground, wait: WaitFor<'_>) -> Result<WaitEn
 
     tokio::time::sleep(SLOT_ASK_EVERY).await;
   }
+}
+
+// A first implementation waiting for an earlier job that changes the same files to be merged: the seat the stage
+// before held is given back and the job is held at its seat with what it waits for, until the queue's minute pass
+// finds the files free. The job's checkouts are then brought forward to their remote's main, and the stage is
+// settled from the start. None where it waits for nothing.
+pub(super) async fn same_files_waited(
+  ground: &Ground,
+  wait: WaitFor<'_>,
+) -> Result<Option<Settled>, String> {
+  let WaitFor {
+    id,
+    item,
+    key,
+    role,
+    model,
+    config,
+    node,
+  } = wait;
+
+  if stage_waits::read(&ground.db, id, key).await?.is_none_or(|kept| kept.files.is_none()) {
+    let record = StageWait {
+      job: id,
+      item,
+      key: key.to_owned(),
+      role: role.to_owned(),
+      model: model.map(str::to_owned),
+      place: config.place.clone(),
+      account: config.account,
+      node: node.map(str::to_owned),
+      since: now_ms(),
+      ..Default::default()
+    };
+
+    if !crate::same_files::stage_gate(ground, record).await? {
+      return Ok(None);
+    }
+  }
+
+  if let Some(kept) = kept_seat(ground, id).await? {
+    seats::of(ground)
+      .give_back(&kept.token, "released: its stage waits for an earlier job to merge the same files")
+      .await?;
+  }
+
+  agent_unnamed(&ground.db, id).await?;
+
+  let mut said = String::new();
+
+  loop {
+    if called_off(ground, id).await {
+      stage_waits::forget(&ground.db, id, key).await?;
+
+      return Ok(Some(Settled::Done(false)));
+    }
+
+    let Some(files) = stage_waits::read(&ground.db, id, key).await?.and_then(|kept| kept.files) else {
+      break;
+    };
+
+    if files.is_empty() {
+      brought_up(ground, id).await?;
+      stage_waits::forget(&ground.db, id, key).await?;
+
+      break;
+    }
+
+    let words = crate::same_files::words(&files);
+
+    if words != said {
+      let hold = agency_server::job_hold::Hold::naming(agency_server::job_hold::SEAT, role, words.clone());
+
+      hold_job(ground, id, Some(hold), false).await;
+      noted_line(ground, id, &format!("Waiting: stage {key} {words}")).await;
+      said = words;
+    }
+
+    tokio::time::sleep(SLOT_ASK_EVERY).await;
+  }
+
+  if job_held(ground, id).await {
+    hold_job(ground, id, None, false).await;
+  }
+
+  Ok(Some(Settled::Granted))
+}
+
+// The job's checkouts brought to their remote's main, which holds what it waited for; one that cannot be is said
+// on the job, which starts where it stands.
+async fn brought_up(ground: &Ground, id: i64) -> Result<(), String> {
+  let row = one(&ground.db, r#"SELECT "assignment_id" FROM "jobs" WHERE "id" = $1"#, vec![id.into()])
+    .await
+    .map_err(|why| why.to_string())?;
+  let Some(row) = row else { return Ok(()) };
+  let assignment: i64 = row.try_get("", "assignment_id").map_err(|why| why.to_string())?;
+
+  for (repository, why) in crate::job_review::brought_to_main(&ground.db, id, assignment).await {
+    let line = format!("{repository} was not brought forward to main, and starts where it stands: {why}");
+
+    eprintln!("job {id}: {line}");
+    noted_line(ground, id, &line).await;
+  }
+
+  Ok(())
 }
 
 // The agent each node of `pipeline` runs on for `account`, by node key: the one its reference names or the seat given

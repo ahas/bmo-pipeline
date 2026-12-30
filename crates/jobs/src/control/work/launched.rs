@@ -270,8 +270,18 @@ pub(crate) async fn called_tool(
   };
   let report = match crate::agency::call_tool(ground, &caller, tool).await {
     Ok(report) => {
-      match crate::job_review::say_done(ground, id, branch, Vec::new(), Vec::new(), Vec::new(), None, None)
-        .await
+      match crate::job_review::say_done(
+        ground,
+        id,
+        branch,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+        None,
+      )
+      .await
       {
         Ok(_) => report,
         Err(refused) => refused.error,

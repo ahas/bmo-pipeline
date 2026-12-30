@@ -548,10 +548,19 @@ async fn a_word_that_names_no_part_or_another_is_refused_and_the_part_stays() {
     .await;
 
   for said in [None, Some(2)] {
-    let refused =
-      agency_jobs::job_review::say_done(&ground, 160, None, Vec::new(), Vec::new(), Vec::new(), None, said)
-        .await
-        .expect_err("a word that names no part or another than the send's own is refused");
+    let refused = agency_jobs::job_review::say_done(
+      &ground,
+      160,
+      None,
+      Vec::new(),
+      Vec::new(),
+      Vec::new(),
+      None,
+      said,
+      None,
+    )
+    .await
+    .expect_err("a word that names no part or another than the send's own is refused");
 
     assert_eq!(refused.code.as_deref(), Some("not-this-part"), "{}", refused.error);
   }
@@ -613,6 +622,7 @@ async fn a_number_said_by_a_send_that_was_handed_no_part_is_refused() {
     Vec::new(),
     None,
     Some(1),
+    None,
   )
   .await
   .expect_err("a send of no part names none");
@@ -853,10 +863,19 @@ async fn a_job_whose_kept_live_checks_cannot_be_read_is_refused_naming_the_colum
     .run(r#"UPDATE "jobs" SET "review_live_checks" = 'not json' WHERE "id" = 101"#, vec![])
     .await;
 
-  let refused =
-    agency_jobs::job_review::say_done(&ground, 101, None, Vec::new(), Vec::new(), Vec::new(), None, None)
-      .await
-      .expect_err("a job whose live checks cannot be read is refused");
+  let refused = agency_jobs::job_review::say_done(
+    &ground,
+    101,
+    None,
+    Vec::new(),
+    Vec::new(),
+    Vec::new(),
+    None,
+    None,
+    None,
+  )
+  .await
+  .expect_err("a job whose live checks cannot be read is refused");
 
   assert!(
     refused.error.contains("job 101") && refused.error.contains("review_live_checks"),
@@ -1003,17 +1022,45 @@ async fn the_route_keeps_the_parts_only_from_an_investigation_and_refuses_what_i
     Some(r#"["worker-pt6","worker-pt6"]"#)
   );
 
-  scratch.run(r#"UPDATE "jobs" SET "review_stage" = 2 WHERE "id" = 95"#, vec![]).await;
-
+  // The files the investigation names are kept on the item; a repository agency does not know is refused, and a
+  // word naming none keeps the ones named before.
+  let named = json!([{ "repository": "worker-pt6", "path": "src/guard.rs" }]);
+  let unknown = json!([{ "repository": "no-such-repository", "path": "src/guard.rs" }]);
   let (said, answered) = call(
     port,
     reqwest::Method::POST,
     "/work-done",
-    Some(json!({ "runName": "job-95", "parts": ["Another part"] })),
+    Some(json!({ "runName": "job-95", "changes": unknown })),
   )
   .await;
 
-  assert_eq!((said, answered["code"].as_str()), (409, Some("not-investigation")), "{answered}");
+  assert_eq!((said, answered["code"].as_str()), (400, Some("bad-request")), "{answered}");
+
+  for body in [json!({ "runName": "job-95", "changes": named }), json!({ "runName": "job-95" })] {
+    let (said, answered) = call(port, reqwest::Method::POST, "/work-done", Some(body)).await;
+
+    assert_eq!((said, &answered["changes"]), (201, &named), "{answered}");
+  }
+
+  let kept = scratch
+    .count(
+      r#"SELECT COUNT(*) FROM "settings" WHERE "key" LIKE 'item_changes:%' AND "value" LIKE '%guard.rs%'"#,
+      vec![],
+    )
+    .await;
+
+  assert_eq!(kept, 1);
+
+  scratch.run(r#"UPDATE "jobs" SET "review_stage" = 2 WHERE "id" = 95"#, vec![]).await;
+
+  for body in [
+    json!({ "runName": "job-95", "parts": ["Another part"] }),
+    json!({ "runName": "job-95", "changes": named }),
+  ] {
+    let (said, answered) = call(port, reqwest::Method::POST, "/work-done", Some(body)).await;
+
+    assert_eq!((said, answered["code"].as_str()), (409, Some("not-investigation")), "{answered}");
+  }
 }
 
 // A send that opens without its session holds the plan once, whether or not its own words already carry it, for an

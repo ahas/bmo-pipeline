@@ -6,7 +6,7 @@
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use bmo_agency_client::{WorkDone, WorkDoneAsk};
+use bmo_agency_client::{PlannedChange, WorkDone, WorkDoneAsk};
 use policy::job_review::JOB_REVIEW;
 use sea_orm::DatabaseConnection;
 use store::one;
@@ -232,10 +232,37 @@ impl Route for SayDone {
       return Err(bad_request("a blocked word says what blocks the work and the answer needed".to_owned()));
     }
 
-    if blocked.is_some() && !(live_checks.is_empty() && parts.is_empty() && ask.results.is_empty()) {
+    if blocked.is_some()
+      && !(live_checks.is_empty() && parts.is_empty() && ask.results.is_empty() && ask.changes.is_empty())
+    {
       return Err(bad_request(
-        "a blocked word names no check owed once live, no part and no result".to_owned(),
+        "a blocked word names no check owed once live, no part, no file and no result".to_owned(),
       ));
+    }
+
+    let changes: Vec<PlannedChange> = ask
+      .changes
+      .iter()
+      .map(|change| PlannedChange {
+        repository: change.repository.trim().to_owned(),
+        path: change.path.trim().to_owned(),
+      })
+      .collect();
+
+    if changes.iter().any(|change| change.repository.is_empty() || change.path.is_empty()) {
+      return Err(bad_request("a file to be changed says its repository and its path".to_owned()));
+    }
+
+    for change in &changes {
+      if agency_server::repositories::named(&call.ground().db, &change.repository)
+        .await?
+        .is_none()
+      {
+        return Err(bad_request(format!(
+          "a file to be changed names the repository {}, which agency does not know",
+          change.repository
+        )));
+      }
     }
 
     result_files::shaped(&ask.results)?;
@@ -255,7 +282,7 @@ impl Route for SayDone {
 
     result_files::on_job_ground(ground, job_id, &ask.results).await?;
 
-    let heads = crate::job_review::say_done(
+    let (heads, changes) = crate::job_review::say_done(
       ground,
       job_id,
       job.node.as_deref(),
@@ -264,6 +291,7 @@ impl Route for SayDone {
       part_repositories.clone(),
       blocked.clone(),
       ask.did_part,
+      Some(changes),
     )
     .await?;
     let results = result_files::keep(&ground.db, job_id, ask.results).await?;
@@ -274,7 +302,7 @@ impl Route for SayDone {
       parts,
       blocked,
       results,
-      changes: None,
+      changes,
     };
 
     println!("job {job_id}: its send said the work is done");

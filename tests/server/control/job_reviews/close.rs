@@ -118,6 +118,7 @@ async fn the_close_s_send_says_it_merged_and_names_no_check() {
     Vec::new(),
     None,
     None,
+    None,
   )
   .await
   .expect_err("a check named in the close's send is refused");

@@ -25,6 +25,7 @@ dependencies = [
  "clap",
  "credential",
  "futures-util",
+ "glob",
  "policy",
  "regex",
  "reqwest",

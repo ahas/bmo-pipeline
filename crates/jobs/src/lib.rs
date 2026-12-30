@@ -4,6 +4,7 @@
 
 pub mod after_work;
 pub mod agency;
+pub mod ahead;
 pub mod apart;
 pub mod clocks;
 pub mod deploy_orders;
@@ -30,6 +31,7 @@ pub mod node_agents;
 pub mod overruns;
 pub mod pipeline_graph;
 pub mod pipeline_store;
+pub mod same_files;
 pub mod seats;
 pub mod sessions;
 pub mod stage_time;

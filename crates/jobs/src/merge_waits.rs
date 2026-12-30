@@ -146,7 +146,7 @@ async fn followed(service: &JobService, mut id: i64) -> Result<(i64, Option<Valu
 }
 
 // The items `item` waits for in any way it can wait for one.
-fn awaited(item: &Value, stages: &[StageWait]) -> Vec<i64> {
+pub(crate) fn awaited(item: &Value, stages: &[StageWait]) -> Vec<i64> {
   let label = |key: &str| item["labels"][key].as_str();
   let merges = label(LABEL).map(parts).unwrap_or_default().into_iter().filter_map(|part| match part {
     Part::Item(id) => Some(id),
@@ -169,11 +169,17 @@ fn awaited(item: &Value, stages: &[StageWait]) -> Vec<i64> {
     },
   );
 
-  merges.chain(holds).chain(named).collect()
+  let files = stages
+    .iter()
+    .filter(|wait| item["id"].as_i64() == Some(wait.item))
+    .flat_map(|wait| wait.files.iter().flatten())
+    .map(|file| file.item);
+
+  merges.chain(holds).chain(named).chain(files).collect()
 }
 
 // The items through which `first`, not yet merged, waits back for `of`, where it does.
-async fn cycle(
+pub(crate) async fn cycle(
   service: &JobService,
   stages: &[StageWait],
   of: i64,

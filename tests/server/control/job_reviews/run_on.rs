@@ -225,6 +225,7 @@ async fn a_job_resumed_at_the_rework_of_a_failed_verification_names_no_part() {
     Vec::new(),
     None,
     Some(2),
+    None,
   )
   .await
   .expect_err("a resumed rework names no part");
@@ -300,10 +301,19 @@ async fn a_step_running_on_over_files_no_commit_took_is_told_with_what_was_found
   running(&scratch, "worker-o", 64, 104, &["Cut the guard", "Verify the guard"]).await;
   checkout_of(&scratch, home.path(), "worker-o", false, true).await;
 
-  let refused =
-    agency_jobs::job_review::say_done(&ground, 64, None, Vec::new(), Vec::new(), Vec::new(), None, None)
-      .await
-      .expect_err("work left outside a commit is not said to be done");
+  let refused = agency_jobs::job_review::say_done(
+    &ground,
+    64,
+    None,
+    Vec::new(),
+    Vec::new(),
+    Vec::new(),
+    None,
+    None,
+    None,
+  )
+  .await
+  .expect_err("work left outside a commit is not said to be done");
 
   assert_eq!(refused.code.as_deref(), Some("uncommitted"), "{}", refused.error);
   assert!(

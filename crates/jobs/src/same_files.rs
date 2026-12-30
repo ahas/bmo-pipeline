@@ -1,0 +1,553 @@
+//! The same-file order: a job's first implementation waits for an earlier job changing the same files to be merged
+//! (docs/api.md, 「assignments and jobs」). An item's files are the ones its investigation named beside the ones its
+//! branch changes. One judgement at a time, so two jobs never pass it past one another.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use bmo_agency_client::PlannedChange;
+use policy::fill_marks;
+use policy::queue_idle::QUEUE_IDLE;
+use policy::stage_time::STAGE_TIME;
+use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::{Mutex, MutexGuard};
+
+use crate::given_plan;
+use crate::merge_waits;
+use crate::queue::stage_waits::{self, StageWait};
+use crate::start_room;
+use crate::watches::closes;
+use agency_server::now_ms;
+use agency_server::places::Ground;
+use agency_server::queue::orderer::JobService;
+use agency_server::queue::settings;
+
+/// The settings key an item's named files are kept under, the item's number after it.
+pub const CHANGES_PREFIX: &str = "item_changes:";
+/// The settings row of the items whose launch waits, each with what it waits for.
+const LAUNCHES_KEY: &str = "same_files_launches";
+const PASSED_KEY: &str = "same_files_passed";
+
+static ORDER: Mutex<()> = Mutex::const_new(());
+
+type Files = BTreeSet<(String, String)>;
+
+/// The files an item's investigation named, when, and when its implementation began.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemChanges {
+  pub files: Vec<PlannedChange>,
+  pub said_at: i64,
+  pub begun_at: Option<i64>,
+}
+
+/// One file a job waits for, and the item that changes it first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub struct SharedFile {
+  pub item: i64,
+  pub repository: String,
+  pub path: String,
+}
+
+/// What a job waiting for these files is told, one sentence an item waited for.
+pub fn words(shared: &[SharedFile]) -> String {
+  let mut by_item: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+
+  for file in shared {
+    by_item.entry(file.item).or_default().push(format!("{}:{}", file.repository, file.path));
+  }
+
+  by_item
+    .iter()
+    .map(|(item, files)| {
+      fill_marks(
+        &QUEUE_IDLE.same_files_held,
+        &[("item", &item.to_string()), ("files", &files.join(", "))],
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("; ")
+}
+
+pub async fn changes(db: &DatabaseConnection, item: i64) -> Result<Option<ItemChanges>, String> {
+  let key = format!("{CHANGES_PREFIX}{item}");
+
+  settings::get(db, &key)
+    .await
+    .map_err(|why| why.detail)?
+    .map(|text| serde_json::from_str(&text).map_err(|why| format!("{key} could not be read: {why}")))
+    .transpose()
+}
+
+async fn keep(db: &DatabaseConnection, item: i64, kept: &ItemChanges) -> Result<(), String> {
+  let text = serde_json::to_string(kept).map_err(|why| why.to_string())?;
+
+  settings::set(db, &format!("{CHANGES_PREFIX}{item}"), &text)
+    .await
+    .map_err(|why| why.detail)
+}
+
+/// The files the item's investigation named, kept; an empty list keeps the ones named before. Answers what is kept
+/// now, and whether the item had no record until now.
+pub async fn declared(
+  db: &DatabaseConnection,
+  item: i64,
+  files: Vec<PlannedChange>,
+) -> Result<(Vec<PlannedChange>, bool), String> {
+  let _held = ORDER.lock().await;
+  let before = changes(db, item).await?;
+  let first = before.is_none();
+  let mut kept = before.unwrap_or_default();
+
+  if !files.is_empty() {
+    kept.files = files;
+  }
+
+  kept.said_at = now_ms();
+  keep(db, item, &kept).await?;
+
+  Ok((kept.files, first))
+}
+
+async fn mark_begun(db: &DatabaseConnection, item: i64) -> Result<(), String> {
+  let mut kept = changes(db, item).await?.unwrap_or_default();
+
+  if kept.begun_at.is_none() {
+    kept.begun_at = Some(now_ms());
+    keep(db, item, &kept).await?;
+  }
+
+  Ok(())
+}
+
+/// What each item whose launch waits is waiting for.
+pub async fn launches(db: &DatabaseConnection) -> Result<BTreeMap<i64, Vec<SharedFile>>, String> {
+  Ok(
+    settings::get(db, LAUNCHES_KEY)
+      .await
+      .map_err(|why| why.detail)?
+      .and_then(|text| serde_json::from_str(&text).ok())
+      .unwrap_or_default(),
+  )
+}
+
+async fn keep_launches(
+  db: &DatabaseConnection,
+  launches: &BTreeMap<i64, Vec<SharedFile>>,
+) -> Result<(), String> {
+  let text = serde_json::to_string(launches).map_err(|why| why.to_string())?;
+
+  settings::set(db, LAUNCHES_KEY, &text).await.map_err(|why| why.detail)
+}
+
+// The patterns of the paths the order passes over: the settings row's, else the policy's.
+async fn passed(db: &DatabaseConnection) -> Result<Vec<glob::Pattern>, String> {
+  let patterns: Vec<String> = match settings::get(db, PASSED_KEY).await.map_err(|why| why.detail)? {
+    Some(text) => {
+      serde_json::from_str(&text).map_err(|why| format!("{PASSED_KEY} could not be read: {why}"))?
+    }
+    None => QUEUE_IDLE.same_files_passed.clone(),
+  };
+
+  patterns
+    .iter()
+    .map(|pattern| glob::Pattern::new(pattern).map_err(|why| format!("{PASSED_KEY}: {pattern}: {why}")))
+    .collect()
+}
+
+// Where an item stands among the others waiting, as `Open::ordered` orders a queue.
+fn ordered(id: i64, item: &Value) -> (i64, i64, i64) {
+  (
+    item["priority"].as_i64().unwrap_or_default(),
+    item["position"].as_i64().unwrap_or_default(),
+    id,
+  )
+}
+
+// One reading of the items at work, for as many judgements as are made together.
+struct Look<'a> {
+  ground: &'a Ground,
+  service: JobService,
+  live: BTreeSet<i64>,
+  closing: BTreeSet<i64>,
+  stages: Vec<StageWait>,
+  launches: BTreeMap<i64, Vec<SharedFile>>,
+  passed: Vec<glob::Pattern>,
+  items: BTreeMap<i64, Option<Value>>,
+  branches: BTreeMap<i64, Files>,
+}
+
+impl<'a> Look<'a> {
+  async fn open(ground: &'a Ground, service: JobService) -> Result<Self, String> {
+    let db = &ground.db;
+    let live = crate::job_rows::live_items(db)
+      .await
+      .map_err(|why| why.detail)?
+      .iter()
+      .filter_map(|row| row.try_get::<i64>("", "item_id").ok())
+      .collect();
+    let closing = closes::items(&service, &[closes::OPEN, closes::TESTING])
+      .await?
+      .iter()
+      .filter(|item| closes::of(item).iter().any(|close| close.open() || close.testing()))
+      .filter_map(|item| item["id"].as_i64())
+      .collect();
+
+    Ok(Self {
+      ground,
+      live,
+      closing,
+      stages: stage_waits::every(db).await?,
+      launches: launches(db).await?,
+      passed: passed(db).await?,
+      items: BTreeMap::new(),
+      branches: BTreeMap::new(),
+      service,
+    })
+  }
+
+  async fn item(&mut self, id: i64) -> Result<Option<Value>, String> {
+    if let Some(item) = self.items.get(&id) {
+      return Ok(item.clone());
+    }
+
+    let item = self.service.item(id).await?;
+
+    self.items.insert(id, item.clone());
+
+    Ok(item)
+  }
+
+  // The files the item's branch changes, by repository.
+  async fn branch(&mut self, id: i64) -> Result<Files, String> {
+    if let Some(files) = self.branches.get(&id) {
+      return Ok(files.clone());
+    }
+
+    let files: Files = agency_server::places::workspace::item_files(self.ground, id)
+      .await
+      .map_err(|why| why.detail)?
+      .into_iter()
+      .flat_map(|(repository, paths)| paths.into_iter().map(move |path| (repository.clone(), path)))
+      .collect();
+
+    self.branches.insert(id, files.clone());
+
+    Ok(files)
+  }
+
+  // The files compared for the item: the named ones, its given plan's where it named none, and its branch's.
+  async fn files(&mut self, id: i64, item: &Value) -> Result<Files, String> {
+    let db = &self.ground.db;
+    let mut named = changes(db, id).await?.map(|kept| kept.files).unwrap_or_default();
+
+    if named.is_empty()
+      && let Some(from) = given_plan::pointed(item)
+    {
+      named = changes(db, from).await?.map(|kept| kept.files).unwrap_or_default();
+    }
+
+    let mut files = self.branch(id).await?;
+
+    files.extend(named.into_iter().map(|change| (change.repository, change.path)));
+
+    let options = glob::MatchOptions {
+      require_literal_separator: true,
+      ..Default::default()
+    };
+    files.retain(|(_, path)| {
+      !self.passed.iter().any(|pattern| pattern.matches_path_with(Path::new(path), options))
+    });
+
+    Ok(files)
+  }
+
+  // Whether the item's implementation began: as marked, and for an item with no record as its branch tells.
+  async fn begun(&mut self, id: i64) -> Result<bool, String> {
+    match changes(&self.ground.db, id).await? {
+      Some(kept) => Ok(kept.begun_at.is_some()),
+      None => Ok(!self.branch(id).await?.is_empty()),
+    }
+  }
+
+  fn waits(&self, id: i64) -> bool {
+    self.launches.contains_key(&id)
+      || self.stages.iter().any(|wait| {
+        wait.item == id
+          && self.live.contains(&id)
+          && wait.files.as_ref().is_some_and(|files| !files.is_empty())
+      })
+  }
+
+  // What the item `of` waits for before it begins: the files it shares with the jobs that began, and with the ones
+  // waiting beside it that stand before it.
+  async fn blockers(&mut self, of: i64, item: &Value) -> Result<Vec<SharedFile>, String> {
+    if start_room::start_now(&item["labels"]) || self.begun(of).await? {
+      return Ok(Vec::new());
+    }
+
+    let mine = self.files(of, item).await?;
+
+    if mine.is_empty() {
+      return Ok(Vec::new());
+    }
+
+    let mut others: BTreeSet<i64> = self.live.union(&self.closing).copied().collect();
+
+    others.extend(self.launches.keys().copied());
+    others.remove(&of);
+
+    let mut shared = Vec::new();
+
+    for other in others {
+      let Some(found) = self.item(other).await? else { continue };
+
+      if merge_waits::state_of(other, Some(&found)) != merge_waits::State::Pending {
+        continue;
+      }
+
+      if self.waits(other) {
+        if ordered(other, &found) > ordered(of, item) {
+          continue;
+        }
+      } else if !self.begun(other).await? {
+        continue;
+      }
+
+      let common: Vec<SharedFile> = self
+        .files(other, &found)
+        .await?
+        .intersection(&mine)
+        .map(|(repository, path)| SharedFile {
+          item: other,
+          repository: repository.clone(),
+          path: path.clone(),
+        })
+        .collect();
+
+      if !common.is_empty()
+        && merge_waits::cycle(&self.service, &self.stages, of, (other, found)).await?.is_none()
+      {
+        shared.extend(common);
+      }
+    }
+
+    Ok(shared)
+  }
+}
+
+// What the item waits for now. A value that cannot be read holds nothing.
+async fn judged(ground: &Ground, service: JobService, id: i64, item: Option<&Value>) -> Vec<SharedFile> {
+  let read = async {
+    let mut look = Look::open(ground, service).await?;
+    let item = match item {
+      Some(item) => Some(item.clone()),
+      None => look.item(id).await?,
+    };
+
+    match item {
+      Some(item) => look.blockers(id, &item).await,
+      None => Ok(Vec::new()),
+    }
+  };
+
+  read.await.unwrap_or_else(|why: String| {
+    eprintln!("same files: item #{id} was not judged, so it waits for nothing: {why}");
+
+    Vec::new()
+  })
+}
+
+/// Whether the job of `record` waits before its first implementation: the record is written with what it waits
+/// for, or the item is marked as begun.
+pub async fn stage_gate(ground: &Ground, mut record: StageWait) -> Result<bool, String> {
+  let Some(service) = JobService::of(ground.vars()) else { return Ok(false) };
+  let _held = ORDER.lock().await;
+  let shared = judged(ground, service, record.item, None).await;
+
+  if shared.is_empty() {
+    mark_begun(&ground.db, record.item).await?;
+
+    return Ok(false);
+  }
+
+  record.files = Some(shared);
+  stage_waits::write(&ground.db, &record).await?;
+
+  Ok(true)
+}
+
+/// A launch that starts at the implementation let through; it holds the order until its job is written.
+pub struct Cleared {
+  item: i64,
+  _held: MutexGuard<'static, ()>,
+}
+
+impl Cleared {
+  /// The job is written: the item's implementation began.
+  pub async fn begun(self, db: &DatabaseConnection) -> Result<(), String> {
+    mark_begun(db, self.item).await
+  }
+}
+
+/// The gate of a launch of `item` that starts at the implementation: the files it waits for where it does.
+pub async fn launch_gate(
+  ground: &Ground,
+  item: &Value,
+) -> Result<Result<Cleared, Vec<SharedFile>>, String> {
+  let held = ORDER.lock().await;
+  let id = item["id"].as_i64().unwrap_or_default();
+  let shared = match JobService::of(ground.vars()) {
+    Some(service) => judged(ground, service, id, Some(item)).await,
+    None => Vec::new(),
+  };
+  let mut waiting = launches(&ground.db).await?;
+  let changed = match shared.is_empty() {
+    true => waiting.remove(&id).is_some(),
+    false => waiting.insert(id, shared.clone()).as_ref() != Some(&shared),
+  };
+
+  if changed {
+    keep_launches(&ground.db, &waiting).await?;
+  }
+
+  Ok(match shared.is_empty() {
+    true => Ok(Cleared {
+      item: id,
+      _held: held,
+    }),
+    false => Err(shared),
+  })
+}
+
+/// Every waiting job and launch judged anew, in the order they stand in, one reading for all of them.
+pub async fn pass(ground: &Ground) -> Result<(), String> {
+  let _held = ORDER.lock().await;
+  let db = &ground.db;
+
+  expire(db).await?;
+
+  let Some(service) = JobService::of(ground.vars()) else { return Ok(()) };
+  let waiting: Vec<StageWait> = stage_waits::every(db)
+    .await?
+    .into_iter()
+    .filter(|wait| wait.files.as_ref().is_some_and(|files| !files.is_empty()))
+    .collect();
+  let open = service.every_page("/items", &[("state", "open")]).await;
+  let mut look = Look::open(ground, service).await;
+
+  if let Err(why) = &look {
+    eprintln!("same files: the items at work were not read, so nothing waits: {why}");
+  }
+
+  let mut queued = Vec::new();
+
+  for wait in waiting {
+    let item = match &mut look {
+      Ok(look) => look.item(wait.item).await.unwrap_or_default(),
+      Err(_) => None,
+    };
+    let place = item.as_ref().map(|item| ordered(wait.item, item)).unwrap_or_default();
+
+    queued.push((place, wait, item));
+  }
+
+  queued.sort_by_key(|(place, ..)| *place);
+
+  for (_, wait, item) in queued {
+    let shared = match (&mut look, &item) {
+      (Ok(look), Some(item)) => look.blockers(wait.item, item).await.unwrap_or_else(|why| {
+        eprintln!("same files: item #{} was not judged, so it waits for nothing: {why}", wait.item);
+
+        Vec::new()
+      }),
+      _ => Vec::new(),
+    };
+
+    if wait.files.as_ref() == Some(&shared) {
+      continue;
+    }
+
+    if shared.is_empty() {
+      mark_begun(db, wait.item).await?;
+    }
+
+    stage_waits::change(db, wait.job, &wait.key, |current| current.files = Some(shared.clone())).await?;
+
+    if let Ok(look) = &mut look {
+      for current in look
+        .stages
+        .iter_mut()
+        .filter(|current| current.job == wait.job && current.key == wait.key)
+      {
+        current.files = Some(shared.clone());
+      }
+    }
+  }
+
+  let before = launches(db).await?;
+  let mut now = BTreeMap::new();
+
+  if let (Ok(look), Ok(open)) = (&mut look, open) {
+    let mut planned: Vec<(i64, &Value)> = open
+      .iter()
+      .filter(|item| given_plan::pointed(item).is_some())
+      .filter_map(|item| Some((item["id"].as_i64()?, item)))
+      .collect();
+
+    planned.sort_by_key(|(id, item)| ordered(*id, item));
+    look.launches.clear();
+
+    for (id, item) in planned {
+      let shared = look.blockers(id, item).await.unwrap_or_else(|why| {
+        eprintln!("same files: item #{id} was not judged, so it waits for nothing: {why}");
+
+        Vec::new()
+      });
+
+      if !shared.is_empty() {
+        look.launches.insert(id, shared);
+      }
+    }
+
+    now = look.launches.clone();
+  }
+
+  if before != now {
+    keep_launches(db, &now).await?;
+  }
+
+  Ok(())
+}
+
+// The records older than the days they are kept gone, those of items a job is at work on left.
+async fn expire(db: &DatabaseConnection) -> Result<(), String> {
+  let kept = settings::numbered(db, CHANGES_PREFIX).await.map_err(|why| why.detail)?;
+
+  if kept.is_empty() {
+    return Ok(());
+  }
+
+  let live: BTreeSet<i64> = crate::job_rows::live_items(db)
+    .await
+    .map_err(|why| why.detail)?
+    .iter()
+    .filter_map(|row| row.try_get::<i64>("", "item_id").ok())
+    .collect();
+  let days = i64::try_from(STAGE_TIME.ended_keep_days).unwrap_or(i64::MAX);
+  let oldest = now_ms().saturating_sub(days.saturating_mul(86_400_000));
+
+  for item in kept.into_iter().filter(|item| !live.contains(item)) {
+    let Some(record) = changes(db, item).await? else { continue };
+
+    if record.said_at.max(record.begun_at.unwrap_or_default()) < oldest {
+      settings::forget(db, &format!("{CHANGES_PREFIX}{item}"))
+        .await
+        .map_err(|why| why.detail)?;
+    }
+  }
+
+  Ok(())
+}

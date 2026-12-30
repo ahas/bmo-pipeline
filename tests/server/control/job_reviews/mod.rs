@@ -825,9 +825,19 @@ pub(super) async fn sent_back_with_the_question(scratch: &Scratch, peers: &Peers
 pub(super) async fn say_blocked(ground: &Ground, job: i64, why: &str) {
   let none = Vec::new;
 
-  agency_jobs::job_review::say_done(ground, job, None, none(), none(), none(), Some(why.to_owned()), None)
-    .await
-    .expect("the blocked word is kept");
+  agency_jobs::job_review::say_done(
+    ground,
+    job,
+    None,
+    none(),
+    none(),
+    none(),
+    Some(why.to_owned()),
+    None,
+    None,
+  )
+  .await
+  .expect("the blocked word is kept");
 }
 
 // A blocked question asked at once: one stands, and the orderer was told of no check.
@@ -910,7 +920,7 @@ pub(super) async fn say_done_for_checks(
   ground: &Arc<Ground>,
   job: i64,
 ) -> Result<(), agency_server::control::Refused> {
-  agency_jobs::job_review::say_done(ground, job, None, Vec::new(), Vec::new(), Vec::new(), None, None)
+  agency_jobs::job_review::say_done(ground, job, None, Vec::new(), Vec::new(), Vec::new(), None, None, None)
     .await
     .map(|_| ())
 }
@@ -1059,6 +1069,7 @@ pub(super) async fn said_done_part(ground: &Arc<Ground>, job: i64, part: i64) {
     Vec::new(),
     None,
     Some(part),
+    None,
   )
   .await
   .expect("the word that the part is done is kept");
@@ -1073,6 +1084,7 @@ pub(super) async fn said_done_in(ground: &Arc<Ground>, job: i64, live_checks: &[
     live_checks.iter().map(|check| (*check).to_owned()).collect(),
     parts.iter().map(|part| (*part).to_owned()).collect(),
     Vec::new(),
+    None,
     None,
     None,
   )

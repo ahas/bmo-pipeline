@@ -522,6 +522,27 @@ async fn git_said(checkout: &std::path::Path, args: &[&str]) -> Option<String> {
     .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Each checkout the job holds fast-forwarded to its remote's main, as fetched now; the repositories that could
+/// not be, each with why.
+pub async fn brought_to_main(db: &DatabaseConnection, job: i64, assignment: i64) -> Vec<(String, String)> {
+  let mut left = Vec::new();
+
+  for (repository, checkout) in held_checkouts(db, job, assignment).await {
+    let forwarded = async {
+      let Some(main) = main_to_merge_into(&checkout).await? else { return Ok(()) };
+
+      deploy_flush::fetch_main(&checkout).await;
+      brought_forward(&checkout, &main).await
+    };
+
+    if let Err(why) = forwarded.await {
+      left.push((repository, why));
+    }
+  }
+
+  left
+}
+
 // The checkout fast-forwarded to `commit`, where it holds no file outside a commit and its head stands behind it.
 async fn brought_forward(checkout: &std::path::Path, commit: &str) -> Result<(), String> {
   if !open_files(checkout).await?.is_empty() {
