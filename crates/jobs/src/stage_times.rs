@@ -68,17 +68,37 @@ pub async fn told(
     if work.iter().sum::<u64>() > 0 {
       let total = minutes(last - began).saturating_sub(closed);
 
-      lines.push(line(&limits, Took { stage: name.clone(), target: Some(&key), total, worked: work, before }));
+      lines.push(line(
+        &limits,
+        Took {
+          stage: name.clone(),
+          target: Some(&key),
+          total,
+          worked: work,
+          before,
+        },
+      ));
     }
 
     if let Some(worked) = close {
       let stage = fill_marks(&JOB_REVIEW.stage_time_close, &[("stage", &name)]);
 
-      lines.push(line(&limits, Took { stage, target: None, total: closed, worked, before: 0 }));
+      lines.push(line(
+        &limits,
+        Took {
+          stage,
+          target: None,
+          total: closed,
+          worked,
+          before: 0,
+        },
+      ));
     }
   }
 
-  Ok((!lines.is_empty()).then(|| fill_marks(&JOB_REVIEW.stage_times_told, &[("stages", &lines.join("\n"))])))
+  Ok(
+    (!lines.is_empty()).then(|| fill_marks(&JOB_REVIEW.stage_times_told, &[("stages", &lines.join("\n"))])),
+  )
 }
 
 // Each stage the job's sends worked, with when its first began and its last ended.

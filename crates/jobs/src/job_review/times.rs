@@ -6,7 +6,12 @@ use crate::stage_times;
 use agency_server::places::Ground;
 
 // `report` with the job's time by stage; unchanged where none was counted, or where it cannot be read.
-pub(super) async fn with_stage_times(ground: &Ground, id: i64, standing: &Standing, report: String) -> String {
+pub(super) async fn with_stage_times(
+  ground: &Ground,
+  id: i64,
+  standing: &Standing,
+  report: String,
+) -> String {
   let pipeline = standing.pipeline();
   let key_of = |stage| stage_key(&pipeline, stage, standing.stages.len()).map(str::to_owned);
 

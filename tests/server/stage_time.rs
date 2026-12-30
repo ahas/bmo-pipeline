@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agency_jobs::agency::RunWaits;
-use agency_jobs::stage_times;
 use agency_jobs::stage_time::{
   ACCOUNTS_KEY, Account, Doing, Line, Part, count, doing, steps_waiting, waits_in_line,
 };
+use agency_jobs::stage_times;
 use bmo_agency_client::RunWait;
 use serde_json::{Value, json};
 
@@ -386,9 +386,7 @@ async fn a_report_says_each_stage_s_time_and_why_one_is_far_over_its_target() {
 
   // Stage 2 checks for 40 minutes, four times a target of 10; a target opens no warning of its own.
   stand.read(1, 8, &checking, &lines).await;
-  stand
-    .change(&format!(r#"UPDATE "runs" SET "finished_at" = {}"#, T0 + STEP * 10))
-    .await;
+  stand.change(&format!(r#"UPDATE "runs" SET "finished_at" = {}"#, T0 + STEP * 10)).await;
   stand
     .change(&format!(
       r#"INSERT INTO "runs" ("id", "agent", "work_unit", "depth", "started_at", "finished_at", "stage")

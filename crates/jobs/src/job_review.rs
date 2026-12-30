@@ -12,7 +12,6 @@ mod merge_hold;
 mod moves;
 mod opening;
 mod paid;
-mod times;
 mod plan;
 mod questions;
 mod record;
@@ -22,6 +21,7 @@ mod said;
 mod sends;
 mod standing;
 mod sweeps;
+mod times;
 mod verify;
 mod words;
 
