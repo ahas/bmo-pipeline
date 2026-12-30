@@ -13,9 +13,9 @@ use super::work::{
 use crate::pipeline_graph;
 
 /// Waits, however long it takes, until the job's next send has a seat to go out on: the agent it ran on where that
-/// one is free, else an agent of the same role that can work now, on the model the stage ran on. False where the job was ended or stopped meanwhile. A read or a
-/// write that fails is logged and answers true, leaving the send to wait in its agent's line. `moved_to` keeps the
-/// agent this moved the stage to across the looks of one wait.
+/// one is free, else an agent of the same role that can work now, on the model the job ran on. False where the job
+/// was ended or stopped meanwhile. A read or a write that fails is logged and answers true, leaving the send to
+/// wait in its agent's line. `moved_to` keeps the agent this moved the stage to across the looks of one wait.
 pub(crate) async fn seat_regained(ground: &Ground, id: i64, moved_to: &mut Option<String>) -> bool {
   let mut waits = false;
   let regained = loop {
@@ -224,7 +224,8 @@ async fn free(ground: &Ground, agent: &str) -> Result<bool, String> {
   Ok(carried.takes_more(agent) && !promised_seats(ground).await?.contains(agent))
 }
 
-// The busy agent cleared from the row of a job that kept no stage seats, so the line gives its send a free seat of its role.
+// The busy agent cleared from the row of a job that kept no stage seats, so the line gives its send a free seat
+// of its role.
 async fn unpinned(ground: &Ground, id: i64, agent: &str) -> Result<(), String> {
   store::run(
     &ground.db,
