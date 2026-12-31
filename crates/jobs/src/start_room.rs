@@ -2,14 +2,14 @@
 //! test line」): the machine's room, the testbed's line and the gap between starts, and which of them a job
 //! labelled to start now passes.
 
-use server_base::Refusal;
-use peers::machines::Machines;
-use server_base::repositories::named_by;
 use agency_server::watches::machine::{launch_room, machine_limit, urgent_room};
+use peers::machines::Machines;
 use policy::fill_marks;
 use policy::machine_room::MACHINE_ROOM;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
+use server_base::Refusal;
+use server_base::repositories::named_by;
 
 use crate::queue::take::{CODE_LINE, CODE_ROOM};
 use crate::test_line::Counts;

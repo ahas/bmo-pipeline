@@ -1424,9 +1424,7 @@ async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
   let begun =
     json!({ "files": [{ "repository": "web", "path": "src/a.rs" }], "saidAt": now_ms(), "begunAt": 1 });
 
-  server_base::settings::set(db, "item_changes:43", &begun.to_string())
-    .await
-    .unwrap();
+  server_base::settings::set(db, "item_changes:43", &begun.to_string()).await.unwrap();
   assert!(
     !agency_jobs::same_files::stage_gate(&ground, a_stage_wait(71, 41, "implementation"))
       .await

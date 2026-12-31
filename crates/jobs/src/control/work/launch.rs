@@ -443,6 +443,7 @@ agency_server::moved!(CreateJob {
     "no-candidate",
     "unknown-role",
     "nothing-to-resume",
+    "same-files",
   ],
 });
 

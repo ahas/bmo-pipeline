@@ -437,6 +437,7 @@ agency_server::moved!(CreateAssignment {
     "no-host-repository",
     "checkout-held",
     "machine-room-held",
+    "test-line-held",
     "agent-busy",
     "upstream-failed",
   ],

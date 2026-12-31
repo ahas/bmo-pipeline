@@ -479,9 +479,7 @@ async fn a_checkout_a_hold_stands_on_is_not_free() {
     )
     .await;
 
-  let standing = held(db, &peers::machines::NoMachines, vec![open(1, Some("w1"))], None)
-    .await
-    .unwrap();
+  let standing = held(db, &peers::machines::NoMachines, vec![open(1, Some("w1"))], None).await.unwrap();
 
   assert_eq!(standing.free, ["w1-w2"], "the base held, the support worktree's hold let go");
   assert!(standing.free_for(Some("w1")));

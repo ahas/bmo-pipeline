@@ -372,10 +372,7 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
   stand.read(8, 8, &working, &lines).await;
   assert_eq!(stand.accounts().await, None);
 
-  let kept = server_base::settings::get(db, &format!("{TIMES_KEY}61"))
-    .await
-    .unwrap()
-    .unwrap();
+  let kept = server_base::settings::get(db, &format!("{TIMES_KEY}61")).await.unwrap().unwrap();
   let time: Value = serde_json::from_str(&kept).unwrap();
 
   assert_eq!(
@@ -383,12 +380,7 @@ async fn rework_adds_to_its_stage_the_close_is_counted_apart_and_an_ended_job_is
     (Some(model), Some(queue)),
     "{time}"
   );
-  assert!(
-    server_base::settings::get(db, &format!("{TIMES_KEY}5"))
-      .await
-      .unwrap()
-      .is_none()
-  );
+  assert!(server_base::settings::get(db, &format!("{TIMES_KEY}5")).await.unwrap().is_none());
 }
 
 #[tokio::test]
