@@ -1,7 +1,7 @@
 //! Plans worked in parts.
 
 use super::*;
-use agency_server::queue::job_browser::{self, BrowserMark};
+use agency_server::queue::job_browser::{self, BrowserMark, GivenBack};
 
 // An investigation that names parts runs on to the first part's implementation, its report kept as the finding
 // every part is handed, and the division written onto the record (docs/job-review.md, 「Parts」).
@@ -271,7 +271,9 @@ async fn each_send_marks_its_part_for_the_browser_guard_and_its_end_lets_the_mar
 
   assert_eq!(sent_back.part, None);
 
-  job_browser::count(scratch.db(), 170, &["bun test".to_owned()]).await.unwrap();
+  job_browser::take(scratch.db(), 170, Some("a"), &["bun test".to_owned()], &GivenBack::new(), 2)
+    .await
+    .unwrap();
   said_done_part(&ground, 170, 1).await;
   sessions.release("job-170", "Part one is done.");
 
@@ -281,7 +283,7 @@ async fn each_send_marks_its_part_for_the_browser_guard_and_its_end_lets_the_mar
     last,
     BrowserMark {
       part: Some((2, 2)),
-      runs: BTreeMap::new()
+      ..BrowserMark::default()
     }
   );
 
