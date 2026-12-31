@@ -7,6 +7,7 @@ use crate::control::gone_seats;
 use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
+use agency_server::control::Refused;
 use agency_server::now_ms;
 use agency_server::places::Ground;
 use agency_server::repositories::{AGENT_LABEL, StageSeat, named_by, stage_agent_label};
@@ -116,16 +117,46 @@ pub(in crate::control) struct StageSeats {
 pub(super) struct Naming<'a> {
   pub(super) holder: &'a str,
   pub(super) held: Option<&'a Value>,
-  pub(super) before: Option<&'a StageSeats>,
+  pub(super) before: Option<StageSeats>,
 }
 
-impl Naming<'_> {
+impl<'a> Naming<'a> {
+  /// With what the item's latest job kept of its stages' seats, none where the item had no job or that one kept
+  /// none.
+  pub(super) async fn read(
+    db: &sea_orm::DatabaseConnection,
+    item_id: i64,
+    holder: &'a str,
+    held: Option<&'a Value>,
+  ) -> Result<Self, Refused> {
+    let row = one(
+      db,
+      r#"SELECT "id", "stage_seats" FROM "jobs" WHERE "item_id" = $1 ORDER BY "id" DESC LIMIT 1"#,
+      vec![item_id.into()],
+    )
+    .await?;
+    let before = match row {
+      Some(row) => {
+        let kept: Option<String> = row.try_get("", "stage_seats")?;
+
+        StageSeats::read(row.try_get("", "id")?, kept.as_deref()).map_err(Refused::failed)?
+      }
+      None => None,
+    };
+
+    Ok(Self {
+      holder,
+      held,
+      before,
+    })
+  }
+
   // Whether `agent`, which the launch's item or the node `node_agent` names for the stage `key`, was chosen. A
   // stage's label repeating what the job before held unchosen is that job's own writing, and an `agent` label
   // naming the holder that the item itself does not carry is the queue's.
   fn chose(&self, labels: &Value, key: &str, agent: &str, node_agent: Option<&String>) -> bool {
     if named_by(labels, &stage_agent_label(key)).is_some() {
-      return !self.before.is_some_and(|before| {
+      return !self.before.as_ref().is_some_and(|before| {
         let held = before.stages.get(key).and_then(|seat| seat.agent.as_deref());
 
         held == Some(agent) && !before.named.contains(key)

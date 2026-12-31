@@ -29,23 +29,12 @@ use serde_json::Value;
 use std::sync::Arc;
 use store::{all, one, run};
 
-// What the item's latest job kept of its stages' seats, none where the item had no job or that one kept none.
-async fn seats_before(
-  db: &sea_orm::DatabaseConnection,
-  item_id: i64,
-) -> Result<Option<StageSeats>, Refused> {
-  let Some(row) = one(
-    db,
-    r#"SELECT "id", "stage_seats" FROM "jobs" WHERE "item_id" = $1 ORDER BY "id" DESC LIMIT 1"#,
-    vec![item_id.into()],
-  )
-  .await?
-  else {
-    return Ok(None);
-  };
-
-  StageSeats::read(row.try_get("", "id")?, row.try_get::<Option<String>>("", "stage_seats")?.as_deref())
-    .map_err(Refused::failed)
+// The account a launch is its holder's: a supervisor's owner's, else the owner's of the seat the holder names.
+async fn launch_account(db: &sea_orm::DatabaseConnection, holder: &str) -> Result<Option<i64>, Refused> {
+  Ok(match agency_server::supervisors::named(db, holder).await? {
+    Some(supervisor) => supervisor.owner_account,
+    None => agency_server::role_agents::named(db, holder).await?.and_then(|seat| seat.owner_account),
+  })
 }
 
 /// The job of an item a resume takes up, and the stage it goes on from: the newest job that ended short past its first
@@ -213,12 +202,7 @@ impl Route for CreateJob {
     let _ = item_role(&call.shared_ground(), item_id, &item).await?;
     // The launch is its holder's account's: a supervisor's owner's, or, for the queue's own take, which names the seat
     // it launches on as the holder, that seat's owner's, the account of the item it offered the seat to.
-    let account = match agency_server::supervisors::named(db, &holder).await? {
-      Some(supervisor) => supervisor.owner_account,
-      None => agency_server::role_agents::named(db, &holder)
-        .await?
-        .and_then(|seat| seat.owner_account),
-    };
+    let account = launch_account(db, &holder).await?;
     // What every stage of the plan names for its seat, kept on the job as this launch read the item: the first
     // stage's seat is taken now, and each later stage's is taken as its send goes out
     // (docs/repositories.md, 「An agent an item names」).
@@ -260,12 +244,7 @@ impl Route for CreateJob {
     };
     // The item's own `agent` and `model` name the stage a new job starts at.
     let takes = given.as_ref().and(starts);
-    let before = seats_before(db, item_id).await?;
-    let naming = Naming {
-      holder: &holder,
-      held: held_by_service.as_ref(),
-      before: before.as_ref(),
-    };
+    let naming = Naming::read(db, item_id, &holder, held_by_service.as_ref()).await?;
     let stage_seats = StageSeats::of(&pipeline, &item, account, &node_seats, takes, &naming);
     let first_stage = starts.map_or(1, |(stage, _)| stage);
     let fallback_role = crate::job_review::first_stage_role(&pipeline);
