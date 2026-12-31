@@ -9,7 +9,7 @@ use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
 use agency_server::now_ms;
 use agency_server::places::Ground;
-use agency_server::repositories::StageSeat;
+use agency_server::repositories::{AGENT_LABEL, StageSeat, named_by, stage_agent_label};
 use agency_server::role_agents::ItemSeats;
 use policy::job_handoff::JOB_HANDOFF;
 use policy::job_review::{Node, Pipeline};
@@ -106,6 +106,36 @@ pub(in crate::control) struct StageSeats {
   pub(in crate::control) account: Option<i64>,
   /// Each stage's seat by its key.
   pub(in crate::control) stages: BTreeMap<String, StageSeat>,
+  /// The keys of the stages whose agent a person or the supervisor chose.
+  #[serde(default)]
+  pub(in crate::control) named: BTreeSet<String>,
+}
+
+/// What tells an agent chosen for a stage from one the system wrote: who holds the launch, the item as the job
+/// service holds it, and what the item's job before this one kept.
+pub(super) struct Naming<'a> {
+  pub(super) holder: &'a str,
+  pub(super) held: Option<&'a Value>,
+  pub(super) before: Option<&'a StageSeats>,
+}
+
+impl Naming<'_> {
+  // Whether `agent`, which the launch's item or the node `node_agent` names for the stage `key`, was chosen. A
+  // stage's label repeating what the job before held unchosen is that job's own writing, and an `agent` label
+  // naming the holder that the item itself does not carry is the queue's.
+  fn chose(&self, labels: &Value, key: &str, agent: &str, node_agent: Option<&String>) -> bool {
+    if named_by(labels, &stage_agent_label(key)).is_some() {
+      return !self.before.is_some_and(|before| {
+        let held = before.stages.get(key).and_then(|seat| seat.agent.as_deref());
+
+        held == Some(agent) && !before.named.contains(key)
+      });
+    }
+
+    node_agent.is_some_and(|named| named == agent)
+      || agent != self.holder
+      || self.held.is_none_or(|item| named_by(&item["labels"], AGENT_LABEL) == Some(agent))
+  }
 }
 
 impl StageSeats {
@@ -119,6 +149,7 @@ impl StageSeats {
     account: Option<i64>,
     agents: &BTreeMap<String, String>,
     takes: Option<(i64, usize)>,
+    naming: &Naming<'_>,
   ) -> Self {
     let labels = &item["labels"];
     let place = item["queueName"]
@@ -128,6 +159,7 @@ impl StageSeats {
       .to_owned();
     let (stage, count) = takes.unwrap_or((1, 1));
     let first = pipeline_graph::node_at(pipeline, stage, count).map(|node| node.key.as_str());
+    let mut named = BTreeSet::new();
     let stages = pipeline
       .node
       .iter()
@@ -143,6 +175,12 @@ impl StageSeats {
           seat.agent = agents.get(&node.key).cloned();
         }
 
+        if let Some(agent) = &seat.agent
+          && naming.chose(labels, &node.key, agent, agents.get(&node.key))
+        {
+          named.insert(node.key.clone());
+        }
+
         (node.key.clone(), seat)
       })
       .collect();
@@ -151,6 +189,7 @@ impl StageSeats {
       place,
       account,
       stages,
+      named,
     }
   }
 

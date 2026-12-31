@@ -37,7 +37,8 @@ impl Route for MoveJob {
     };
     crate::control::room_bound::job(call.ground(), &ask.agent_name, id).await?;
 
-    let moved = moved(call.ground(), &RunStops::of_call(&call), id, ask.stage.as_deref(), &seat).await?;
+    let moved =
+      moved(call.ground(), &RunStops::of_call(&call), id, ask.stage.as_deref(), &seat, true).await?;
 
     Ok(answer(StatusCode::OK, serde_json::to_value(moved).unwrap_or_default()))
   }
@@ -86,14 +87,16 @@ pub(crate) struct SeatMoved {
   pub previous_model: Option<String>,
 }
 
-/// A stage's seat judged and written on the job, with the item's labels that name it: the seat judged as a launch
-/// judges one, the item's labels written through the job's lease, and `stage_seats` updated where it still holds
-/// what was read (docs/job-review.md, 「A stage moved to another seat」).
+/// A stage's seat judged and written on the job, `chosen` where a person or the supervisor picked it, with the
+/// item's labels that name it: the seat judged as a launch judges one, the item's labels written through the
+/// job's lease, and `stage_seats` updated where it still holds what was read (docs/job-review.md, 「A stage moved
+/// to another seat」).
 pub(crate) async fn seat_moved(
   ground: &Ground,
   id: i64,
   key: &str,
   wanted: &Wanted,
+  chosen: bool,
 ) -> Result<SeatMoved, Refused> {
   let Some(row) = one(
     &ground.db,
@@ -143,6 +146,12 @@ pub(crate) async fn seat_moved(
 
   config.stages.insert(key.to_owned(), seat);
 
+  if chosen && matches!(wanted, Wanted::Agent(_)) {
+    config.named.insert(key.to_owned());
+  } else {
+    config.named.remove(key);
+  }
+
   let labels = [(stage_agent_label(key), named.0.clone()), (stage_model_label(key), named.1.clone())];
 
   let held = agent_held.as_deref();
@@ -190,6 +199,7 @@ pub(crate) async fn moved(
   id: i64,
   stage: Option<&str>,
   wanted: &Wanted,
+  chosen: bool,
 ) -> Result<JobMoved, Refused> {
   let Some(row) = one(
     &ground.db,
@@ -247,7 +257,7 @@ pub(crate) async fn moved(
     return Err(stage_passed(id, key));
   }
 
-  let seat = seat_moved(ground, id, key, wanted).await?;
+  let seat = seat_moved(ground, id, key, wanted, chosen).await?;
   let named = (seat.agent.clone(), seat.model.clone());
 
   // The stage under way goes on at its new seat now: the send carrying it is cut at once, its work dropped, and the

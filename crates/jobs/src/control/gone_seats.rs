@@ -447,7 +447,7 @@ pub(super) async fn relocated(ground: &Ground, gone: Gone<'_>) -> Result<Relocat
     .await?;
 
     match free {
-      Ok(agent) => match seat_moved(ground, id, key, &Wanted::Agent(agent.name.clone())).await {
+      Ok(agent) => match seat_moved(ground, id, key, &Wanted::Agent(agent.name.clone()), false).await {
         Ok(_) => {
           noted_line(
             ground,
@@ -527,6 +527,7 @@ async fn vacated(
 
   seat.agent = None;
   seat.model = model.map(str::to_owned);
+  config.named.remove(key);
 
   let written = serde_json::to_string(&config).map_err(|why| why.to_string())?;
   let changed = run(

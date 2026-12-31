@@ -176,7 +176,7 @@ async fn a_move_needs_no_send_of_its_own_and_names_one_job_and_one_seat() {
   assert_eq!(
     kept(&scratch, 7).await,
     json!({
-      "place": "todo", "account": null,
+      "place": "todo", "account": null, "named": ["implementation"],
       "stages": {
         "investigation": { "agent": null, "model": null, "role": "scout" },
         "implementation": { "agent": "coder-02", "model": null, "role": "coder" },
@@ -443,4 +443,32 @@ async fn a_job_whose_kept_stage_seats_cannot_be_read_is_refused_naming_the_colum
       .is_some_and(|why| why.contains("job 7") && why.contains("stage_seats")),
     "{refused}"
   );
+}
+
+// A move naming an agent is a choice the job keeps, and one naming a model takes it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_an_agent_is_kept_as_chosen_and_one_to_a_model_is_not() {
+  let (scratch, peers, port) = stood().await;
+
+  running(&scratch, 7, 41, 9, Some(2)).await;
+  {
+    let mut held = peers.lock().unwrap();
+
+    held.items.insert(41, held_item(41, json!({})));
+    held.leases.insert(9);
+  }
+
+  for (seat, expected) in [
+    (json!({ "agent": "coder-02" }), json!(["implementation"])),
+    (json!({ "model": "deepseek-pro" }), json!([])),
+  ] {
+    let mut body = json!({ "agentName": "moving-chat-agent", "jobId": 7, "stage": "implementation" });
+
+    body.as_object_mut().unwrap().extend(seat.as_object().cloned().unwrap_or_default());
+
+    let (status, moved) = job_move(port, body).await;
+
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(kept(&scratch, 7).await["named"], expected, "{moved}");
+  }
 }

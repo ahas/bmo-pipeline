@@ -288,9 +288,11 @@ async fn seated_stage(
     Some(_) => {
       let stops = crate::agency::RunStops::of_ground(ground);
 
-      job_moves::moved(ground, &stops, wait.job, Some(&wait.key), &wanted).await.map(drop)
+      job_moves::moved(ground, &stops, wait.job, Some(&wait.key), &wanted, false)
+        .await
+        .map(drop)
     }
-    None => job_moves::seat_moved(ground, wait.job, &wait.key, &wanted).await.map(drop),
+    None => job_moves::seat_moved(ground, wait.job, &wait.key, &wanted, false).await.map(drop),
   };
 
   match given {

@@ -51,8 +51,8 @@ pub(crate) async fn held_as(ground: &Ground, id: i64, kind: &str) -> bool {
 }
 
 // One look for the job's seat, false while none is free. `moved_to` is the agent an earlier look moved the stage
-// to, which the job's row does not name until its send settles the stage. A seat its supervisor named is left as
-// it is, so the send waits in that agent's line.
+// to, which the job's row does not name until its send settles the stage. A stage whose agent a person or the
+// supervisor chose is left as it is, so the send waits in that agent's line.
 async fn looked(
   ground: &Ground,
   id: i64,
@@ -104,6 +104,11 @@ async fn looked(
   let Some(agent) = seat.agent.clone().filter(|agent| own.as_ref() == Some(agent)) else {
     return Ok(true);
   };
+
+  if config.named.contains(&node.key) {
+    return Ok(true);
+  }
+
   let held = kept_seat(ground, id).await?.and_then(|kept| kept.seat);
 
   if is_gone(ground, &agent, config.account, &config.place, held.as_deref()).await?
@@ -132,7 +137,7 @@ async fn looked(
   };
 
   if let Ok(other) = free_seat(ground, seeking).await? {
-    match seat_moved(ground, id, key, &Wanted::Agent(other.name.clone())).await {
+    match seat_moved(ground, id, key, &Wanted::Agent(other.name.clone()), false).await {
       Ok(_) => {
         noted_line(
           ground,

@@ -1272,6 +1272,17 @@ async fn assigned_in(
   db: &sea_orm::DatabaseConnection,
   item_id: i64,
 ) -> i64 {
+  assigned_to(port, token, home, db, item_id, "harness").await
+}
+
+async fn assigned_to(
+  port: u16,
+  token: &str,
+  home: &std::path::Path,
+  db: &sea_orm::DatabaseConnection,
+  item_id: i64,
+  holder: &str,
+) -> i64 {
   let name = format!("helper-{item_id}");
 
   std::fs::create_dir_all(home.join(&name)).unwrap();
@@ -1281,7 +1292,7 @@ async fn assigned_in(
     port,
     token,
     "/assignments",
-    json!({ "itemId": item_id, "holderName": "harness", "assigneeName": name, "item": item() }),
+    json!({ "itemId": item_id, "holderName": holder, "assigneeName": name, "item": item() }),
   )
   .await;
 
@@ -2050,4 +2061,114 @@ async fn a_launch_starts_on_the_road_its_agent_s_cursor_stands_on() {
 
   assert_eq!(status, 201, "{launched}");
   assert_eq!(model_of(81).await.as_deref(), Some("claude-opus-5"), "the label's model is the job's");
+}
+
+// A launch marks a stage's agent as chosen where a person or the supervisor named it. The `agent` label the queue's
+// take adds, naming the holder where the item itself carries none, and a stage's label the item's job before held
+// unchosen are the system's own writing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_keeps_which_stages_have_a_chosen_agent() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  crate::support::grounds::standalone(&home.path().join("data"));
+  let (peers, vars) = crate::support::peers::stand().await;
+  let ground = Arc::new(seeded_with(scratch.db(), home.path(), &vars).await);
+  let port = front(ground.clone()).await;
+  let db = scratch.db();
+
+  crate::support::rows::harness(db).await;
+  deepseek_balance(&ground, 5.0).await;
+  peers.lock().unwrap().leases.insert(1);
+
+  let plain = json!({ "agent": "scout-01", "ordered-by": "harness" });
+  let staged = json!({ "agent-investigation": "scout-01", "ordered-by": "harness" });
+  let unlabelled = json!({ "ordered-by": "harness" });
+  let cases = [
+    ("a label put by hand", 81, "harness", &plain, &plain, None, true),
+    ("the queue's own label", 82, "scout-01", &plain, &unlabelled, None, false),
+    ("a label the job before wrote", 83, "harness", &staged, &staged, Some(json!([])), false),
+    (
+      "a label chosen at the job before",
+      84,
+      "harness",
+      &staged,
+      &staged,
+      Some(json!(["investigation"])),
+      true,
+    ),
+  ];
+
+  for (case, item, holder, sent, held, before, chosen) in cases {
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item, crate::support::peers::item(item, "leased", json!({ "labels": held.clone() })));
+
+    let assignment = assigned_to(port, TOKEN, home.path(), db, item, holder).await;
+
+    if let Some(named) = before {
+      job_before(&scratch, item, assignment, named).await;
+    }
+
+    let (status, launched) = post(
+      port,
+      TOKEN,
+      "/jobs",
+      json!({
+        "assignmentId": assignment, "itemId": item, "leaseId": 1, "holderName": holder,
+        "item": item_labelled(sent.clone()),
+      }),
+    )
+    .await;
+
+    assert_eq!(status, 201, "{case}: {launched}");
+
+    let row = store::one(
+      db,
+      r#"SELECT "stage_seats" FROM "jobs" WHERE "id" = $1"#,
+      vec![launched["id"].as_i64().unwrap().into()],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let kept: Value =
+      serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
+    let expected = if chosen { json!(["investigation"]) } else { json!([]) };
+
+    assert_eq!(kept["named"], expected, "{case}: {kept}");
+
+    // The first send finds no backend and ends the job, which frees the agent for the next case.
+    tokio::time::timeout(Duration::from_secs(30), async {
+      while get(port, TOKEN, &format!("/assignments/{assignment}")).await.1["state"] != "released" {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+      }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{case}: the first send ends the job"));
+  }
+}
+
+// An ended job of the item, whose investigation stood on `scout-01`, chosen for the stages `named` lists.
+async fn job_before(scratch: &Scratch, item: i64, assignment: i64, named: Value) {
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": { "investigation": { "agent": "scout-01", "model": null, "role": "scout" } },
+    "named": named,
+  });
+
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("item_id", "lease_id", "holder_name", "assignment_id", "worker_name", "state",
+           "started_at", "prompt", "stage_seats")
+         VALUES ($1, 1, 'harness', $2, $3, 'ended', 0, 'work', $4)"#,
+      vec![
+        item.into(),
+        assignment.into(),
+        format!("helper-{item}").into(),
+        seats.to_string().into(),
+      ],
+    )
+    .await;
 }

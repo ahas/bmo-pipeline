@@ -165,6 +165,8 @@ name the stage's seat; it does nothing else.
 - `agent` or `model`: exactly one. The agent must be of the role the stage runs as, and is judged as a launch judges
   it (`unknown-agent`, `seat-refused`, `agent-ambiguous`, `wrong-role`, `agent-elsewhere`); a model must have a
   candidate of that role that stands on the node the job's checkout stands on (`no-candidate`).
+  A stage moved to an agent waits for that agent while it is at other work; one moved to a model goes to a free
+  agent of it.
 
 ```
 bmo use agency/move_job --json '{"jobId": <id>, "stage": "implementation", "agent": "<agent>"}'

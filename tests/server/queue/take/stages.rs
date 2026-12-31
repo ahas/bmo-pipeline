@@ -380,6 +380,13 @@ async fn a_start_answer_gives_a_waiting_stage_the_seat_that_asked() {
 
   seat_row(&scratch, "coder-a", true).await;
   stage_job(&scratch, 72, 42, json!({})).await;
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "stage_seats" =
+           jsonb_set("stage_seats"::jsonb, '{named}', '["implementation"]')::text WHERE "id" = 72"#,
+      vec![],
+    )
+    .await;
   peers.set(42, json!({ "id": 42, "state": "leased", "title": "stage job", "labels": {} }));
 
   let mut wait = a_stage_wait(72, 42, "implementation");
@@ -416,6 +423,7 @@ async fn a_start_answer_gives_a_waiting_stage_the_seat_that_asked() {
     serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
 
   assert_eq!(seats["stages"]["implementation"]["agent"], "coder-a", "{seats}");
+  assert_eq!(seats["named"], json!([]), "the seat that asked was not chosen: {seats}");
 
   let merged = peers.merged(42).expect("the stage label is written through the job's lease");
 

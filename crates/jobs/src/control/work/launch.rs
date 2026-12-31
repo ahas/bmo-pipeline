@@ -6,7 +6,7 @@ use super::job_routes::{carry_waiting, stop_job};
 use super::prompt::{instruction_of, prompt_of};
 use super::row::{body, job, number, publish, text};
 use super::seats::{named_agent_account, seat_hold_words};
-use super::stages::{StageSeats, node_seats_of};
+use super::stages::{Naming, StageSeats, node_seats_of};
 use crate::agency::RunStops;
 use crate::given_plan::Unplanned;
 use crate::pipeline_graph;
@@ -28,6 +28,25 @@ use sea_orm::{DatabaseTransaction, TransactionTrait, Value as DbValue};
 use serde_json::Value;
 use std::sync::Arc;
 use store::{all, one, run};
+
+// What the item's latest job kept of its stages' seats, none where the item had no job or that one kept none.
+async fn seats_before(
+  db: &sea_orm::DatabaseConnection,
+  item_id: i64,
+) -> Result<Option<StageSeats>, Refused> {
+  let Some(row) = one(
+    db,
+    r#"SELECT "id", "stage_seats" FROM "jobs" WHERE "item_id" = $1 ORDER BY "id" DESC LIMIT 1"#,
+    vec![item_id.into()],
+  )
+  .await?
+  else {
+    return Ok(None);
+  };
+
+  StageSeats::read(row.try_get("", "id")?, row.try_get::<Option<String>>("", "stage_seats")?.as_deref())
+    .map_err(Refused::failed)
+}
 
 /// The job of an item a resume takes up, and the stage it goes on from: the newest job that ended short past its first
 /// stage, or that is past its verification without its close, which keeps no stage and goes on from the last one,
@@ -241,7 +260,13 @@ impl Route for CreateJob {
     };
     // The item's own `agent` and `model` name the stage a new job starts at.
     let takes = given.as_ref().and(starts);
-    let stage_seats = StageSeats::of(&pipeline, &item, account, &node_seats, takes);
+    let before = seats_before(db, item_id).await?;
+    let naming = Naming {
+      holder: &holder,
+      held: held_by_service.as_ref(),
+      before: before.as_ref(),
+    };
+    let stage_seats = StageSeats::of(&pipeline, &item, account, &node_seats, takes, &naming);
     let first_stage = starts.map_or(1, |(stage, _)| stage);
     let fallback_role = crate::job_review::first_stage_role(&pipeline);
     let stage_seat = starts
