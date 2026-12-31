@@ -1,7 +1,8 @@
 //! What finished items left in the workbenches swept away (docs/worker-bench.md, 「An item's scratch」): every
 //! item's scratch folder and its own databases on the store's cluster, once no job of the item is open, with
 //! every empty workbench no agent's row names. Which items still stand open is read from agency's own jobs and
-//! from the job service's items; where the job service cannot be read, no item's scratch is touched.
+//! from the job service's items; where the job service cannot be read, no item's scratch is touched. A database
+//! that stays is said once for each reason it stays.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -14,12 +15,16 @@ use store::all;
 
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
+use agency_server::queue::settings;
 use server_base::Refusal;
 
 // The job service's item states an item still stands in before it is finished. A finished item whose close
 // waits for its batch deployment is not kept: the service's record leaves that phase standing long after the
 // commit went live, so keeping by it would keep nearly every finished item's scratch.
 const UNFINISHED: &str = "draft,open,leased,held";
+
+/// What the settings row of a database that stays begins with, followed by its name; the row holds the line said.
+pub const DATABASE_KEPT: &str = "database-cleanup-failed:";
 
 /// Every item whose scratch may still be needed: each one agency holds a job open for, a lease kept among them,
 /// and each one the job service holds unfinished. None where the deployment
@@ -65,6 +70,14 @@ fn item_of(name: &str) -> Option<i64> {
     .flatten()
 }
 
+/// What one look did: what it removed, and each line it said of a database that stays for a reason not said
+/// before.
+#[derive(Debug, Default)]
+pub struct Pass {
+  pub removed: Vec<String>,
+  pub said: Vec<String>,
+}
+
 /// The sweep's memory: the open items the last look acted on, so a look with nothing changed does nothing,
 /// and a process starting acts once.
 #[derive(Default)]
@@ -75,14 +88,14 @@ pub struct Sweep {
 impl Sweep {
   /// One look: every empty workbench no agent's row names removed, and where the open items are read and
   /// changed since the last look, every item's scratch folder and database whose item has no open job.
-  /// What went is answered, and said on the process's output; what could not go is said on its errors.
-  pub async fn sweep(
-    &self,
-    ground: &Ground,
-    databases: &impl ItemDatabases,
-  ) -> Result<Vec<String>, Refusal> {
+  /// What went and what was newly said is answered; what went is said on the process's output, what stays on its
+  /// errors.
+  pub async fn sweep(&self, ground: &Ground, databases: &impl ItemDatabases) -> Result<Pass, Refusal> {
     let benches = ground.roots.data.join("workbench");
-    let mut removed = empty_benches(ground, &benches).await?;
+    let mut pass = Pass {
+      removed: empty_benches(ground, &benches).await?,
+      said: vec![],
+    };
 
     if let Some(open) = open_items(ground).await? {
       let changed = {
@@ -94,16 +107,16 @@ impl Sweep {
       };
 
       if changed {
-        removed.extend(closed_scratches(&benches, &open));
-        removed.extend(closed_databases(databases, &open).await?);
+        pass.removed.extend(closed_scratches(&benches, &open));
+        closed_databases(ground, databases, &open, &mut pass).await?;
       }
     }
 
-    if !removed.is_empty() {
-      println!("agency: item scratch: removed what no open job needs: {}", removed.join(", "));
+    if !pass.removed.is_empty() {
+      println!("agency: item scratch: removed what no open job needs: {}", pass.removed.join(", "));
     }
 
-    Ok(removed)
+    Ok(pass)
   }
 }
 
@@ -148,10 +161,22 @@ fn closed_scratches(benches: &Path, open: &BTreeSet<i64>) -> Vec<String> {
   removed
 }
 
+/// One item's database as the cluster holds it: its owner, the role the sweep acts as, and whether that role
+/// has the owner's privileges, without which the cluster lets it drop nothing.
+pub struct ItemDatabase {
+  pub name: String,
+  pub owner: String,
+  pub role: String,
+  pub droppable: bool,
+}
+
 /// Where the items' own databases stand: listed by the name they begin with, and dropped one by one.
 pub trait ItemDatabases: Sync {
   /// Every database whose name begins with the prefix.
-  fn list<'a>(&'a self, prefix: &'a str) -> impl Future<Output = Result<Vec<String>, Refusal>> + Send + 'a;
+  fn list<'a>(
+    &'a self,
+    prefix: &'a str,
+  ) -> impl Future<Output = Result<Vec<ItemDatabase>, Refusal>> + Send + 'a;
 
   /// One database dropped.
   fn drop<'a>(&'a self, name: &'a str) -> impl Future<Output = Result<(), String>> + Send + 'a;
@@ -161,16 +186,28 @@ pub trait ItemDatabases: Sync {
 pub struct StoreCluster<'a>(pub &'a DatabaseConnection);
 
 impl ItemDatabases for StoreCluster<'_> {
-  async fn list<'a>(&'a self, prefix: &'a str) -> Result<Vec<String>, Refusal> {
+  async fn list<'a>(&'a self, prefix: &'a str) -> Result<Vec<ItemDatabase>, Refusal> {
     let pattern = format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let rows = all(
       self.0,
-      r#"SELECT "datname"::text AS "name" FROM "pg_database" WHERE "datname" LIKE $1 ESCAPE '\'"#,
+      r#"SELECT "datname"::text AS "name", pg_get_userbyid("datdba")::text AS "owner",
+           current_user::text AS "role", pg_has_role("datdba", 'USAGE') AS "droppable"
+         FROM "pg_database" WHERE "datname" LIKE $1 ESCAPE '\'"#,
       vec![pattern.into()],
     )
     .await?;
 
-    Ok(rows.iter().filter_map(|row| row.try_get::<String>("", "name").ok()).collect())
+    rows
+      .iter()
+      .map(|row| {
+        Ok(ItemDatabase {
+          name: row.try_get("", "name")?,
+          owner: row.try_get("", "owner")?,
+          role: row.try_get("", "role")?,
+          droppable: row.try_get("", "droppable")?,
+        })
+      })
+      .collect()
   }
 
   async fn drop<'a>(&'a self, name: &'a str) -> Result<(), String> {
@@ -183,16 +220,20 @@ impl ItemDatabases for StoreCluster<'_> {
   }
 }
 
-// Every item's own database whose item has no open job.
+// Every item's own database whose item has no open job: dropped where the sweep's role may, else said why it
+// stays. What is remembered of a database that no longer stays, gone or its item open again, is let go.
 async fn closed_databases(
+  ground: &Ground,
   databases: &impl ItemDatabases,
   open: &BTreeSet<i64>,
-) -> Result<Vec<String>, Refusal> {
+  pass: &mut Pass,
+) -> Result<(), Refusal> {
   let prefix = &JOB_PROMPT.workbench.item_database;
-  let mut removed = vec![];
+  let mut kept = BTreeSet::new();
 
-  for name in databases.list(prefix).await? {
-    let item = name
+  for database in databases.list(prefix).await? {
+    let item = database
+      .name
       .strip_prefix(prefix.as_str())
       .and_then(|rest| rest.split_once('_'))
       .map(|(item, _)| item);
@@ -201,11 +242,48 @@ async fn closed_databases(
       continue;
     }
 
-    match databases.drop(&name).await {
-      Ok(()) => removed.push(name),
-      Err(why) => eprintln!("agency: item scratch: the database {name} could not be dropped: {why}"),
+    let ItemDatabase {
+      name,
+      owner,
+      role,
+      droppable,
+    } = database;
+    let why = if droppable {
+      match databases.drop(&name).await {
+        Ok(()) => {
+          pass.removed.push(name);
+          continue;
+        }
+        Err(why) => format!("the database {name} could not be dropped: {why}"),
+      }
+    } else {
+      format!(
+        "the database {name} stays: its owner is {owner}, whose privileges the sweep's role {role} lacks, so {owner} or a superuser drops it"
+      )
+    };
+
+    say_once(ground, &name, why.replace('\n', " "), pass).await?;
+    kept.insert(name);
+  }
+
+  for name in settings::named(&ground.db, DATABASE_KEPT).await? {
+    if !kept.contains(&name) {
+      settings::forget(&ground.db, &format!("{DATABASE_KEPT}{name}")).await?;
     }
   }
 
-  Ok(removed)
+  Ok(())
+}
+
+// Why a database stays, said where it is not what was last said of it.
+async fn say_once(ground: &Ground, name: &str, why: String, pass: &mut Pass) -> Result<(), Refusal> {
+  let key = format!("{DATABASE_KEPT}{name}");
+
+  if settings::get(&ground.db, &key).await?.as_ref() != Some(&why) {
+    eprintln!("agency: item scratch: {why}");
+    settings::set(&ground.db, &key, &why).await?;
+    pass.said.push(why);
+  }
+
+  Ok(())
 }
