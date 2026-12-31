@@ -170,6 +170,8 @@ struct Page<'a> {
   /// them where the job's branches wait on their own.
   stage_waits: &'a BTreeMap<i64, StageWait>,
   launches: &'a BTreeMap<i64, Vec<SharedFile>>,
+  /// The items the queue's last pass found held by the testbed's line, which nothing kept on them says.
+  line_held: &'a BTreeSet<i64>,
   at: i64,
 }
 
@@ -757,6 +759,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
 
     BTreeMap::new()
   });
+  let line_held = line_held(&ground.db).await;
   let goal_waits = goal_waits_of(ground, service.as_ref(), &checkouts, &held).await;
   let marks = crate::job_checks::Marks::read(&ground.db).await;
   let run_waits = agency::waits_told().await;
@@ -767,6 +770,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     run_waits: &run_waits,
     stage_waits: &stage_waits,
     launches: &launches,
+    line_held: &line_held,
     at: read_at,
   };
 
@@ -789,6 +793,25 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     .collect();
 
   json!({ "readAt": read_at, "items": rows })
+}
+
+async fn line_held(db: &DatabaseConnection) -> BTreeSet<i64> {
+  let standing = match agency_server::queue::reasons::standing(db).await {
+    Ok(standing) => standing,
+    Err(why) => {
+      eprintln!("item states: the queue's standing was not read: {}", why.detail);
+
+      return BTreeSet::new();
+    }
+  };
+
+  standing["reasons"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter(|row| row["code"] == take::CODE_LINE)
+    .filter_map(|row| row["subject"].as_str()?.strip_prefix("item:")?.parse().ok())
+    .collect()
 }
 
 /// The first repository of each of `held` its goal holds back, by the item. Judged only where one of them has a
@@ -931,11 +954,17 @@ async fn standing(
     Some(member) => wait_of(&ground.db, page, item, member).await,
     None => Value::Null,
   };
-  let wait_reason = member
-    .and_then(|member| member["labels"][job_end::WAIT_REASON_LABEL].as_str())
-    .map(str::trim)
-    .filter(|said| !said.is_empty())
-    .map(str::to_owned)
+  let wait_reason = page
+    .line_held
+    .contains(&item)
+    .then(|| take::CODE_LINE.to_owned())
+    .or_else(|| {
+      member
+        .and_then(|member| member["labels"][job_end::WAIT_REASON_LABEL].as_str())
+        .map(str::trim)
+        .filter(|said| !said.is_empty())
+        .map(str::to_owned)
+    })
     .or_else(|| ended.and_then(|ends| ends.get(&item)).map(|state| job_end::reason_of(state).to_owned()));
   let waiting = job.and_then(|job| job_waits::read(&job.waiting(page.run_waits)));
   let stalled = job.and_then(|_| page.marks.stalled.get(&item).copied());

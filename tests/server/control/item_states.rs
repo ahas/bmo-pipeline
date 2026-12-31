@@ -8,6 +8,7 @@ use agency_jobs::job_waits;
 use agency_jobs::queue::stage_waits::{self, StageWait};
 use agency_jobs::same_files::SharedFile;
 use agency_server::now_ms;
+use agency_server::queue::reasons::{self, Reason};
 use serde_json::{Value, json};
 
 use crate::server::watches::goal_waits::{goal, under};
@@ -625,4 +626,36 @@ async fn a_held_merge_is_what_an_item_waits_on_until_it_comes_about() {
   );
   assert_eq!(answer["items"][1]["wait"], Value::Null, "a label come about is waited on no more");
   assert_eq!(answer["items"][0]["jobWaiting"]["said"], "Job#2 to merge");
+}
+
+#[tokio::test]
+async fn an_item_the_test_line_holds_says_so_until_a_look_finds_it_free() {
+  let scratch = Scratch::new().await;
+  let (peers, vars) = peers::stand().await;
+  let home = tempfile::tempdir().unwrap();
+  let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
+  let held = [Reason {
+    subject: "item:5".to_owned(),
+    kind: "item".to_owned(),
+    code: "test-line-held".to_owned(),
+    reason: "the testbed's line holds new work".to_owned(),
+    source: "system".to_owned(),
+  }];
+
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(5, peers::item(5, "open", json!({ "labels": { "wait-reason": "queued" } })));
+  reasons::keep(scratch.db(), &held, 1).await.unwrap();
+
+  let answer = item_states::read(&ground, &[5]).await;
+
+  assert_eq!(answer["items"][0]["waitReason"], "test-line-held");
+
+  reasons::keep(scratch.db(), &[], 2).await.unwrap();
+
+  let answer = item_states::read(&ground, &[5]).await;
+
+  assert_eq!(answer["items"][0]["waitReason"], "queued");
 }
