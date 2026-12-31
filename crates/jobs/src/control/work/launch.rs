@@ -27,7 +27,7 @@ use agency_server::role_agents::{ItemSeats, RoleAgent, Taker};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use policy::job_review::Pipeline;
-use sea_orm::DatabaseConnection;
+use sea_orm::DatabaseTransaction;
 use sea_orm::{DatabaseTransaction, TransactionTrait, Value as DbValue};
 use serde_json::Value;
 use std::sync::Arc;
@@ -141,11 +141,22 @@ async fn files_cleared(
     .map_err(|shared| refused(StatusCode::CONFLICT, CODE_SAME_FILES, crate::same_files::words(&shared)))
 }
 
-async fn begin(cleared: Option<Cleared>, db: &DatabaseConnection) -> Result<(), Refused> {
-  match cleared {
-    Some(cleared) => cleared.begun(db).await.map_err(Refused::failed),
-    None => Ok(()),
+/// The launch written, the files it was cleared over marked begun and the item's stale notices taken back.
+async fn committed(
+  written: DatabaseTransaction,
+  cleared: Option<Cleared>,
+  ground: &Ground,
+  item: i64,
+) -> Result<(), Refused> {
+  written.commit().await.map_err(|why| Refused::failed(why.to_string()))?;
+
+  if let Some(cleared) = cleared {
+    cleared.begun(&ground.db).await.map_err(Refused::failed)?;
   }
+
+  notices_let_go(ground, item).await;
+
+  Ok(())
 }
 
 /// The stage and the plan of a launch whose item takes another's investigation; none for an item naming none. A
@@ -383,9 +394,7 @@ impl Route for CreateJob {
     )
     .await?;
 
-    written.commit().await.map_err(|why| Refused::failed(why.to_string()))?;
-    begin(cleared, db).await?;
-    notices_let_go(call.ground(), item_id).await;
+    committed(written, cleared, call.ground(), item_id).await?;
 
     stop_superseded(call.ground(), &RunStops::of_call(&call), item_id, id).await?;
 
