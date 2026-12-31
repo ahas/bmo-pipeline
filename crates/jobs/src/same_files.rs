@@ -220,22 +220,33 @@ impl<'a> Look<'a> {
     Ok(item)
   }
 
-  // The files the item's branch changes, by repository.
+  // The files the item's branch changes, by repository. The items at work are read with it, since a branch stacked
+  // on another's work is told apart only beside it.
   async fn branch(&mut self, id: i64) -> Result<Files, String> {
     if let Some(files) = self.branches.get(&id) {
       return Ok(files.clone());
     }
 
-    let files: Files = agency_server::places::workspace::item_files(self.ground, id)
+    let mut asked: BTreeSet<i64> = self.live.union(&self.closing).copied().collect();
+
+    asked.insert(id);
+
+    let mut read = agency_server::places::workspace::item_files(self.ground, &asked)
       .await
-      .map_err(|why| why.detail)?
-      .into_iter()
-      .flat_map(|(repository, paths)| paths.into_iter().map(move |path| (repository.clone(), path)))
-      .collect();
+      .map_err(|why| why.detail)?;
 
-    self.branches.insert(id, files.clone());
+    for item in asked {
+      let files = read
+        .remove(&item)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|(repository, paths)| paths.into_iter().map(move |path| (repository.clone(), path)))
+        .collect();
 
-    Ok(files)
+      self.branches.insert(item, files);
+    }
+
+    Ok(self.branches.get(&id).cloned().unwrap_or_default())
   }
 
   // The files compared for the item: the named ones, its given plan's where it named none, and its branch's.
