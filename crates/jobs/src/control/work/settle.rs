@@ -15,6 +15,44 @@ use store::{one, run};
 
 const IMPLEMENTATION: &str = "implementation";
 
+fn stage_count(id: i64, row: &QueryResult) -> Result<usize, String> {
+  match row.try_get::<Option<String>>("", "review_stages").map_err(|why| why.to_string())? {
+    Some(text) => serde_json::from_str::<Vec<String>>(&text)
+      .map(|stages| stages.len())
+      .map_err(|why| format!("job {id}: its review_stages could not be read: {why}")),
+    None => Ok(0),
+  }
+}
+
+/// The first implementation waits for an earlier job changing the same files, before any seat is asked for.
+async fn files_awaited(
+  ground: &Ground,
+  row: &QueryResult,
+  id: i64,
+  item: i64,
+  key: &str,
+  config: &StageSeats,
+) -> Result<Option<Settled>, String> {
+  if key != IMPLEMENTATION {
+    return Ok(None);
+  }
+
+  let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
+  let node = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
+  let role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
+  let wait = WaitFor {
+    id,
+    item,
+    key,
+    role: &role,
+    model: None,
+    config,
+    node: node.as_deref(),
+  };
+
+  same_files_waited(ground, wait).await
+}
+
 pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settled, String> {
   let row = one(
     &ground.db,
@@ -36,12 +74,7 @@ pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settle
   let Some(config) = StageSeats::read(id, kept.as_deref())? else {
     return Ok(Settled::Done(gone_seats::item_agent_left(ground, id, current_agent.as_deref()).await?));
   };
-  let count = match row.try_get::<Option<String>>("", "review_stages").map_err(|why| why.to_string())? {
-    Some(text) => serde_json::from_str::<Vec<String>>(&text)
-      .map_err(|why| format!("job {id}: its review_stages could not be read: {why}"))?
-      .len(),
-    None => 0,
-  };
+  let count = stage_count(id, &row)?;
   let nodes = row.try_get("", "review_nodes").map_err(|why| why.to_string())?;
   let pipeline = crate::job_review::pipeline_kept(nodes).map_err(|why| format!("job {id}: {why}"))?;
   // A stage that runs no send of its own, a tool node, has no seat to settle; a review or an instruction node that
@@ -51,24 +84,8 @@ pub(super) async fn settle_stage_seat(ground: &Ground, id: i64) -> Result<Settle
   };
   let key = seat_node.key.as_str();
 
-  // The first implementation waits for an earlier job changing the same files, before any seat is asked for.
-  if key == IMPLEMENTATION {
-    let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
-    let node = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
-    let role: String = row.try_get("", "role").map_err(|why| why.to_string())?;
-    let wait = WaitFor {
-      id,
-      item,
-      key,
-      role: &role,
-      model: None,
-      config: &config,
-      node: node.as_deref(),
-    };
-
-    if let Some(settled) = same_files_waited(ground, wait).await? {
-      return Ok(settled);
-    }
+  if let Some(settled) = files_awaited(ground, &row, id, item, key, &config).await? {
+    return Ok(settled);
   }
 
   // A stage the launch kept no seat for, a graph installed after it, takes the agent its node names and runs as

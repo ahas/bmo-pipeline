@@ -12,6 +12,7 @@ use crate::control::refused;
 use crate::given_plan::Unplanned;
 use crate::pipeline_graph;
 use crate::queue::take::CODE_SAME_FILES;
+use crate::same_files::Cleared;
 use crate::seats;
 use crate::sessions::{self};
 use crate::watches::queue_idle::Standing;
@@ -26,6 +27,7 @@ use agency_server::role_agents::{ItemSeats, RoleAgent, Taker};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use policy::job_review::Pipeline;
+use sea_orm::DatabaseConnection;
 use sea_orm::{DatabaseTransaction, TransactionTrait, Value as DbValue};
 use serde_json::Value;
 use std::sync::Arc;
@@ -122,6 +124,28 @@ pub(in crate::control) async fn launched_pipeline(
     version: pipeline.version,
     nodes: Default::default(),
   })))
+}
+
+/// A plan given from another item starts at the implementation, which waits for an earlier job's files.
+async fn files_cleared(
+  ground: &Ground,
+  given: bool,
+  item: Option<&Value>,
+) -> Result<Option<Cleared>, Refused> {
+  let Some(item) = item.filter(|_| given) else { return Ok(None) };
+
+  crate::same_files::launch_gate(ground, item)
+    .await
+    .map_err(Refused::failed)?
+    .map(Some)
+    .map_err(|shared| refused(StatusCode::CONFLICT, CODE_SAME_FILES, crate::same_files::words(&shared)))
+}
+
+async fn begin(cleared: Option<Cleared>, db: &DatabaseConnection) -> Result<(), Refused> {
+  match cleared {
+    Some(cleared) => cleared.begun(db).await.map_err(Refused::failed),
+    None => Ok(()),
+  }
 }
 
 /// The stage and the plan of a launch whose item takes another's investigation; none for an item naming none. A
@@ -238,18 +262,7 @@ impl Route for CreateJob {
       Some(held) => given_plan_of(call.ground(), held, &pipeline, StatusCode::CONFLICT).await?,
       None => None,
     };
-    // A plan given from another item starts at the implementation, which waits for an earlier job's files.
-    let cleared = match (&given, &held_by_service) {
-      (Some(_), Some(held)) => Some(
-        crate::same_files::launch_gate(call.ground(), held)
-          .await
-          .map_err(Refused::failed)?
-          .map_err(|shared| {
-            refused(StatusCode::CONFLICT, CODE_SAME_FILES, crate::same_files::words(&shared))
-          })?,
-      ),
-      _ => None,
-    };
+    let cleared = files_cleared(call.ground(), given.is_some(), held_by_service.as_ref()).await?;
     // Where the job starts: the stage it resumes, or the one its given plan starts it at, of a plan so long.
     let starts = match (&resumed, &given) {
       (Some((_, stage, count, _)), _) => Some((*stage, *count)),
@@ -371,11 +384,7 @@ impl Route for CreateJob {
     .await?;
 
     written.commit().await.map_err(|why| Refused::failed(why.to_string()))?;
-
-    if let Some(cleared) = cleared {
-      cleared.begun(db).await.map_err(Refused::failed)?;
-    }
-
+    begin(cleared, db).await?;
     notices_let_go(call.ground(), item_id).await;
 
     stop_superseded(call.ground(), &RunStops::of_call(&call), item_id, id).await?;

@@ -305,6 +305,20 @@ async fn asked_room(
   Err(Refused::new(StatusCode::UNPROCESSABLE_ENTITY, format!("nothing was filed: {why}")).with_code(code))
 }
 
+/// The label passes the limits on new work, so no job labels what it files (docs/api.md, 「assignments and jobs」).
+fn start_label_allowed(by_supervisor: bool, labels: &Value, agent: &str) -> Result<(), Refused> {
+  if by_supervisor || !crate::start_room::start_now(labels) {
+    return Ok(());
+  }
+
+  let said = format!(
+    "the label {} is a supervisor's to set, and {agent} is none",
+    MACHINE_ROOM.start_now.label
+  );
+
+  Err(Refused::new(StatusCode::FORBIDDEN, said).with_code("start-now-supervisors"))
+}
+
 // What the queue's owner answers for a filing: a place, or none where no owner's queue is the item's.
 async fn queue_place(ground: &Ground, asked: RoomQueueAsk) -> Result<Option<RoomPlace>, Refused> {
   match ground.hooks.ask::<RoomQueue>(asked).await {
@@ -579,19 +593,7 @@ impl Route for FileItem {
     let supervisor = agency_server::supervisors::named(&call.ground().db, &ask.agent_name).await?;
     let account = supervisor.as_ref().and_then(|supervisor| supervisor.owner_account);
 
-    // The label passes the limits on new work, so no job labels what it files (docs/api.md, 「assignments and jobs」).
-    if supervisor.is_none() && crate::start_room::start_now(&labels) {
-      return Err(
-        Refused::new(
-          StatusCode::FORBIDDEN,
-          format!(
-            "the label {} is a supervisor's to set, and {} is none",
-            MACHINE_ROOM.start_now.label, ask.agent_name
-          ),
-        )
-        .with_code("start-now-supervisors"),
-      );
-    }
+    start_label_allowed(supervisor.is_some(), &labels, &ask.agent_name)?;
 
     for name in goes_to.into_iter().chain(lent.iter().map(String::as_str)) {
       agency_server::access::works_on(call.ground(), account, name).await?;
