@@ -379,10 +379,10 @@ async fn left(ground: &Ground, job: i64, record: &Record) -> Option<String> {
 }
 
 /// What one checkout holds that the main branch of its repository does not.
-struct Outside {
-  branch: Option<String>,
+pub(crate) struct Outside {
+  pub(crate) branch: Option<String>,
   /// Each commit the main branch lacks, newest first, as its short hash and subject.
-  commits: Vec<String>,
+  pub(crate) commits: Vec<String>,
   files: Vec<String>,
 }
 
@@ -408,7 +408,7 @@ async fn git(checkout: &Path, args: &[&str]) -> Option<String> {
 
 // What the checkout holds outside main: its commits the remote's main lacks, and its files no commit took. A
 // checkout that is no git checkout holds nothing; one whose main cannot be told names no commits.
-async fn outside(checkout: &Path) -> Option<Outside> {
+pub(crate) async fn outside(checkout: &Path) -> Option<Outside> {
   use crate::watches::deploy_flush::Deployments as _;
 
   git(checkout, &["rev-parse", "--git-dir"]).await?;

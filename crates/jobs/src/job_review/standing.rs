@@ -167,6 +167,9 @@ pub struct TakenSeat {
   /// do not hold back (docs/job-review.md, 「Stages」).
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub begun: bool,
+  /// The session the stage's last send answered on, which work sent back to the stage goes on in.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub session: Option<Resumed>,
 }
 
 /// Every stage's taken seat by its number, counted from 1; a stage the job never reached holds no row.
@@ -226,6 +229,7 @@ pub(crate) async fn stage_let_in(db: &DatabaseConnection, id: i64) -> Result<(),
     provider: None,
     model: None,
     begun: false,
+    session: None,
   });
 
   if seat.begun {
@@ -234,7 +238,37 @@ pub(crate) async fn stage_let_in(db: &DatabaseConnection, id: i64) -> Result<(),
 
   seat.begun = true;
 
-  let text = serde_json::to_string(&taken).map_err(|why| why.to_string())?;
+  stages_written(db, id, &taken).await
+}
+
+/// The session a send of the job's own line answered on, kept on the stage under way.
+pub(super) async fn stage_session_kept(
+  db: &DatabaseConnection,
+  id: i64,
+  session: &Resumed,
+) -> Result<(), String> {
+  let (Some(stage), _, mut taken) = stage_taken_now(db, id).await? else {
+    return Ok(());
+  };
+  let Some(seat) = taken.get_mut(&stage) else { return Ok(()) };
+
+  seat.session = Some(session.clone());
+  stages_written(db, id, &taken).await
+}
+
+/// The session the stage numbered `stage` last answered on; none where it kept none or it cannot be read.
+pub(super) async fn stage_session(db: &DatabaseConnection, id: i64, stage: i64) -> Option<Resumed> {
+  match stage_taken_now(db, id).await {
+    Ok((_, _, mut taken)) => taken.remove(&stage)?.session,
+    Err(why) => {
+      eprintln!("job {id}: the session of its stage {stage} was not read: {why}");
+      None
+    }
+  }
+}
+
+async fn stages_written(db: &DatabaseConnection, id: i64, taken: &TakenSeats) -> Result<(), String> {
+  let text = serde_json::to_string(taken).map_err(|why| why.to_string())?;
 
   run(
     db,
@@ -311,6 +345,7 @@ pub fn value(row: &sea_orm::QueryResult) -> Result<Value, sea_orm::DbErr> {
         provider: row.try_get::<Option<String>>("", "item_provider")?,
         model: row.try_get::<Option<String>>("", "item_model")?,
         begun: false,
+        session: None,
       },
     );
   }

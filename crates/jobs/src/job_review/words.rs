@@ -1,5 +1,6 @@
 use super::account::recorded_report;
 use super::diffs::changed_diff;
+use super::heads::held_checkouts;
 use super::plan::{asked_on, handed_step, part_asked, stage_key};
 use super::record::{
   chain_entries, job_chain, orderer_said, plan_of, service_of, step_of, unmended_sendings,
@@ -7,6 +8,7 @@ use super::record::{
 use super::said::forget_said;
 use super::standing::{Standing, standing};
 use super::verify::verification_content;
+use crate::job_handoff::outside;
 use crate::pipeline_graph::{self};
 use agency_server::job_facts::CLOSE;
 use agency_server::job_listener::Resumed;
@@ -404,8 +406,8 @@ pub(crate) async fn handover_content(
 /// prompt, the stage's review so far read from the job service, and the send's words. Entries of the stages before
 /// are left out, so a stage is given nothing of the work before it but what its own send carries
 /// (docs/job-review.md, 「The sends the review asks for」). An implementation and a verification are given the plan
-/// too, where the send's words do not hold it; the close's send, which works no step of it, is given none. An error
-/// where the job's row cannot be read.
+/// too, where the send's words do not hold it, and an implementation every commit so far; the close's send, which
+/// works no step of it, is given none. An error where the job's row cannot be read.
 pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str) -> Result<String, String> {
   let id = member["id"].as_i64().unwrap_or_default();
   let item = member["itemId"].as_i64().unwrap_or_default();
@@ -447,8 +449,41 @@ pub async fn carried(ground: &Ground, member: &Value, prompt: &str, words: &str)
     _ => String::new(),
   };
 
+  let commits = match key.as_deref() {
+    Some("implementation") => commits_so_far(ground, id, standing.assignment).await,
+    _ => String::new(),
+  };
+
   Ok(format!(
-    "{}{plan}\n\n{words}",
+    "{}{plan}{commits}\n\n{words}",
     fill_marks(&JOB_REVIEW.carried, &[("prompt", prompt), ("record", &record)])
   ))
+}
+
+// Every commit outside main of each checkout the job holds, none where no checkout has one. A checkout on no branch
+// is named by its `HEAD`.
+async fn commits_so_far(ground: &Ground, id: i64, assignment: i64) -> String {
+  let mut checkouts = Vec::new();
+
+  for (repository, path) in held_checkouts(&ground.db, id, assignment).await {
+    let Some(held) = outside(&path).await.filter(|held| !held.commits.is_empty()) else {
+      continue;
+    };
+    let commits: Vec<String> = held.commits.iter().map(|commit| format!("  - {commit}")).collect();
+
+    checkouts.push(fill_marks(
+      &JOB_REVIEW.carried_checkout,
+      &[
+        ("repository", &repository),
+        ("branch", held.branch.as_deref().unwrap_or("HEAD")),
+        ("commits", &commits.join("\n")),
+      ],
+    ));
+  }
+
+  if checkouts.is_empty() {
+    return String::new();
+  }
+
+  fill_marks(&JOB_REVIEW.carried_commits, &[("checkouts", &checkouts.join("\n"))])
 }

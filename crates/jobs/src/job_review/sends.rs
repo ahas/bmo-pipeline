@@ -1,6 +1,6 @@
 use super::WORK;
 use super::heads::{checkout_repository, forget_handed_close};
-use super::standing::{ReviewSend, Standing, standing};
+use super::standing::{ReviewSend, Standing, stage_session_kept, standing};
 use super::words::{head, under, unsaid};
 use crate::control::resumed_seats::{held_as, seat_regained};
 use crate::control::work::carry_review_send;
@@ -11,6 +11,24 @@ use agency_server::road::Road;
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 use store::{one, run};
+
+// A send's session written on the job for the review's next send, and on the stage under way for work sent back
+// to it; `what` names it where it could not be.
+async fn keep_session(db: &DatabaseConnection, id: i64, resumed: &Resumed, what: &str) {
+  if let Err(why) = run(
+    db,
+    r#"UPDATE "jobs" SET "review_session" = $1 WHERE "id" = $2"#,
+    vec![serde_json::to_string(resumed).unwrap_or_default().into(), id.into()],
+  )
+  .await
+  {
+    eprintln!("job {id}: {what} was not kept: {}", why.detail);
+  }
+
+  if let Err(why) = stage_session_kept(db, id, resumed).await {
+    eprintln!("job {id}: {what} was not kept on its stage: {why}");
+  }
+}
 
 /// The session a job's send answered on, kept so the review's next send continues it.
 pub async fn session_left(db: &DatabaseConnection, id: i64, taken: &Road, end: &agent_session::SendEnd) {
@@ -30,15 +48,7 @@ pub async fn session_left(db: &DatabaseConnection, id: i64, taken: &Road, end: &
     prefix: end.prefix.clone(),
   };
 
-  if let Err(why) = run(
-    db,
-    r#"UPDATE "jobs" SET "review_session" = $1 WHERE "id" = $2"#,
-    vec![serde_json::to_string(&resumed).unwrap_or_default().into(), id.into()],
-  )
-  .await
-  {
-    eprintln!("job {id}: the session its send answered on was not kept: {}", why.detail);
-  }
+  keep_session(db, id, &resumed, "the session its send answered on").await;
 }
 
 /// The session the job's review holds to continue, as its row keeps it; none where it holds none or it cannot be
@@ -78,15 +88,7 @@ pub async fn session_picked_up(db: &DatabaseConnection, id: i64, worked: &Resume
     None => worked.clone(),
   };
 
-  if let Err(why) = run(
-    db,
-    r#"UPDATE "jobs" SET "review_session" = $1 WHERE "id" = $2"#,
-    vec![serde_json::to_string(&resumed).unwrap_or_default().into(), id.into()],
-  )
-  .await
-  {
-    eprintln!("job {id}: the session its picked-up send worked in was not kept: {}", why.detail);
-  }
+  keep_session(db, id, &resumed, "the session its picked-up send worked in").await;
 }
 
 /// A job whose send's program did not outlive agency's restart made ready to go out again in a new program
@@ -290,8 +292,9 @@ pub async fn resumed_send<S: agent_session::Sessions + 'static>(
     return;
   };
   // A job standing at a stage handed over keeps no session to continue: its kept words are the whole fresh
-  // session's prompt (docs/job-review.md, 「The sends the review asks for」).
-  let fresh = standing.session.is_none();
+  // session's prompt. Past its first round they are work sent back, which a new session opens on the job's record
+  // (docs/job-review.md, 「The sends the review asks for」).
+  let fresh = standing.session.is_none() && standing.round <= 1;
   let send = ReviewSend {
     words,
     resume: standing.session.clone(),

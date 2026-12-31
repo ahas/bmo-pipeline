@@ -1413,7 +1413,7 @@ async fn parked_on_a_question(scratch: &Scratch, job: i64) {
 }
 
 // Another live job at work on `agent`, in a checkout of its own.
-async fn at_other_work(scratch: &Scratch, job: i64, agent: &str) {
+pub(super) async fn at_other_work(scratch: &Scratch, job: i64, agent: &str) {
   running(scratch, &format!("worker-{job}"), job, job + 100, &["one", "two", "three"]).await;
   scratch
     .run(r#"UPDATE "jobs" SET "item_agent" = $2 WHERE "id" = $1"#, vec![job.into(), agent.into()])
@@ -1443,7 +1443,7 @@ async fn work_ended(scratch: &Scratch, job: i64) {
 }
 
 // The coder role with its two agents, `coder-line` and `coder-spare`, on a ground whose sends go out.
-async fn two_coders(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, Peers) {
+pub(super) async fn two_coders(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, Peers) {
   crate::support::grounds::standalone(&home.join("data"));
   let (peers, vars) = crate::support::peers::stand().await;
   let ground = Arc::new(seeded_with(scratch.db(), home, &vars).await);
@@ -1464,7 +1464,7 @@ async fn two_coders(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, 
 }
 
 // Agents of `role` on the road the seeded worker runs on.
-async fn agents_of(ground: &Ground, role: &str, names: &[&str]) {
+pub(super) async fn agents_of(ground: &Ground, role: &str, names: &[&str]) {
   let seat = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap().remove(0);
 
   for name in names {
@@ -1850,7 +1850,11 @@ async fn about_to_go_again(scratch: &Scratch, again: &Again<'_>, chosen: bool) {
     .await;
 }
 
-fn carried_send(ground: &Arc<Ground>, sessions: &Arc<StandIn>, job: i64) -> tokio::task::JoinHandle<()> {
+pub(super) fn carried_send(
+  ground: &Arc<Ground>,
+  sessions: &Arc<StandIn>,
+  job: i64,
+) -> tokio::task::JoinHandle<()> {
   let send = work::carry_review_send(
     ground.clone(),
     Some(sessions.clone()),

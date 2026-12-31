@@ -298,6 +298,7 @@ impl Route for CreateJob {
         provider: item_model.as_ref().map(|named| named.provider.clone()),
         model: item_model.as_ref().map(|named| named.model.clone()),
         begun: false,
+        session: None,
       },
     )]);
     let taken = serde_json::to_string(&taken).ok();

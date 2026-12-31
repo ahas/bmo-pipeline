@@ -685,11 +685,13 @@ pub(super) async fn stage_taken_of(ground: &Ground, id: i64) -> Result<bool, Str
   };
 
   let begun = taken.get(&stage).is_some_and(|seat| seat.begun);
+  let session = taken.get(&stage).and_then(|seat| seat.session.clone());
   let first = taken
     .insert(
       stage,
       crate::job_review::TakenSeat {
         begun,
+        session,
         role: row.try_get("", "role").map_err(|why| why.to_string())?,
         agent: row.try_get("", "item_agent").map_err(|why| why.to_string())?,
         provider: row.try_get("", "item_provider").map_err(|why| why.to_string())?,

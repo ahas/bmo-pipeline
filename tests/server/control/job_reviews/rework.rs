@@ -1,5 +1,6 @@
 //! Work sent back.
 
+use super::seats::{agents_of, at_other_work, carried_send, two_coders};
 use super::*;
 
 // The verifier's fail is the stage's ruling too: the implementation is handed the work again with the verifier's
@@ -436,4 +437,197 @@ async fn a_loop_s_count_holds_across_a_restart_and_a_resumed_job() {
     .expect("the review opens on the verification");
 
   assert_eq!(nodes(&scratch, 86).await, dev_nodes(("done", 1, 0), ("done", 1, 0), ("running", 1, 9)));
+}
+
+const GROUNDS: &str = "The guard still refuses a good command.";
+
+// A job of the fixed plan at `stage`, its implementation seated on `coder-line` and its verification on
+// `verifier-line`, on a checkout holding one commit.
+async fn verified_job(
+  scratch: &Scratch,
+  home: &std::path::Path,
+  job: i64,
+  stage: i64,
+) -> (Arc<Ground>, crate::support::peers::Peers) {
+  let (ground, peers) = two_coders(scratch, home).await;
+  let worker = format!("worker-{job}");
+
+  scratch
+    .run(
+      r#"UPDATE "roles" SET "provider_order" = (SELECT "provider_order" FROM "roles" WHERE "name" = 'worker'),
+           "line" = (SELECT "line" FROM "roles" WHERE "name" = 'worker') WHERE "name" = 'verifier'"#,
+      vec![],
+    )
+    .await;
+  agents_of(&ground, "verifier", &["verifier-line"]).await;
+  peers
+    .lock()
+    .unwrap()
+    .items
+    .insert(job + 100, item(job + 100, "leased", json!({ "roomId": -5 })));
+  running_at(scratch, &worker, job, job + 100, &fixed_plan(), stage).await;
+  checkout_of(scratch, home, &worker, true, false).await;
+
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": {
+      "implementation": { "agent": "coder-line", "model": null, "role": "coder" },
+      "verification": { "agent": "verifier-line", "model": null, "role": "verifier" }
+    }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "stage_seats" = $2, "review_finding" = 'The finding is the guard.',
+           "prompt" = '# The job prompt line', "role" = 'coder' WHERE "id" = $1"#,
+      vec![job.into(), seats.to_string().into()],
+    )
+    .await;
+
+  (ground, peers)
+}
+
+// The implementation's session stays on its stage while the verification runs in one of its own, and work the
+// verification sends back goes on in it (docs/job-review.md, 「The sends the review asks for」).
+#[tokio::test(flavor = "multi_thread")]
+async fn work_a_failed_verification_sends_back_goes_on_in_the_implementation_s_session() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = verified_job(&scratch, home.path(), 5911, 2).await;
+  let sessions = StandIn::answering(&[("Implemented.", "impl-1"), (GROUNDS, "verify-1")]);
+
+  said_done(&ground, 5911, &[]).await;
+
+  let carried = carried_send(&ground, &sessions, 5911);
+
+  crate::server::control::job_branches::sent(&sessions, 3).await;
+
+  let sends = sessions.sends();
+
+  assert_eq!((sends[1].1.as_deref(), sends[2].1.as_deref()), (None, Some("impl-1")), "{sends:?}");
+
+  let taken = taken(&scratch, 5911).await;
+
+  assert_eq!(
+    (&taken["2"]["session"]["session"], &taken["3"]["session"]["session"]),
+    (&json!("impl-1"), &json!("verify-1")),
+    "{taken}"
+  );
+  carried.abort();
+}
+
+// Where another job keeps the coder that implemented it, the work goes to a free one in a new session, opened on
+// the job's words, its plan, the grounds and the commits so far.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_sent_back_from_a_busy_coder_opens_a_new_session_given_all_it_needs() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = verified_job(&scratch, home.path(), 5912, 3).await;
+  let ran = json!({
+    "2": {
+      "role": "coder", "agent": "coder-line", "provider": "deepseek", "model": "deepseek-flash", "begun": true,
+      "session": { "provider": "deepseek", "model": "deepseek-flash", "session": "impl-1" },
+    }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "stage_taken" = $1, "item_agent" = 'verifier-line' WHERE "id" = 5912"#,
+      vec![ran.to_string().into()],
+    )
+    .await;
+  at_other_work(&scratch, 5892, "coder-line").await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 5912, GROUNDS, None, true)
+    .await
+    .expect("the failed work went back");
+
+  assert_eq!(
+    (handed.fresh, handed.session.as_ref().map(|session| session.session.as_str())),
+    (false, Some("impl-1"))
+  );
+
+  let sessions = StandIn::holding();
+  let send = agency_jobs::job_review::ReviewSend {
+    words: handed.words,
+    resume: handed.session,
+    fresh: handed.fresh,
+  };
+  let carried = tokio::spawn(work::carry_review_send(ground, Some(sessions.clone()), 5912, send));
+
+  crate::server::control::job_branches::sent(&sessions, 1).await;
+
+  let (_, resumed, prompt) = sessions.sends().remove(0);
+
+  assert_eq!(resumed, None, "{prompt}");
+
+  for told in [
+    "# The job prompt line",
+    "The finding is the guard.",
+    GROUNDS,
+    "## The commits so far",
+    " work",
+  ] {
+    assert!(prompt.contains(told), "{told}: {prompt}");
+  }
+
+  carried.abort();
+}
+
+// Work sent back to a stage that kept no session is still given the job's words and plan after agency's restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_before_work_with_no_session_went_back_still_gives_it_the_plan() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = verified_job(&scratch, home.path(), 5913, 2).await;
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "owed_words" = 'Mend what failed.', "report" = 'Implemented.', "review_round" = 2
+         WHERE "id" = 5913"#,
+      vec![],
+    )
+    .await;
+
+  let sessions = StandIn::holding();
+
+  assert_eq!(work::resume_launches(&ground, Some(sessions.clone())).await, 1);
+  crate::server::control::job_branches::sent(&sessions, 1).await;
+
+  let (_, _, prompt) = sessions.sends().remove(0);
+
+  for told in ["# The job prompt line", "The finding is the guard.", "Mend what failed."] {
+    assert!(prompt.contains(told), "{told}: {prompt}");
+  }
+}
+
+// An implementation opened without its session is told every commit outside main, however many; a verification is
+// told none of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_implementation_is_told_every_commit_so_far_and_a_verification_none() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = verified_job(&scratch, home.path(), 5914, 2).await;
+  let checkout = crate::support::git::at(&home.path().join("worker-5914"));
+  let subjects: Vec<String> = (1..=9).map(|number| format!("step number {number}")).collect();
+
+  for subject in &subjects {
+    crate::support::git::git(&["-C", &checkout, "commit", "-q", "--allow-empty", "-m", subject]);
+  }
+
+  for (stage, told) in [(2, true), (3, false)] {
+    scratch
+      .run(r#"UPDATE "jobs" SET "review_stage" = $1 WHERE "id" = 5914"#, vec![stage.into()])
+      .await;
+
+    let member = json!({ "id": 5914, "itemId": 6014, "review": { "stage": stage } });
+    let carried = agency_jobs::job_review::carried(&ground, &member, "# The job prompt line", "Mend it.")
+      .await
+      .unwrap();
+
+    for subject in &subjects {
+      assert_eq!(carried.contains(subject.as_str()), told, "stage {stage}: {carried}");
+    }
+  }
 }

@@ -282,6 +282,7 @@ pub(crate) async fn seat_taken(
       provider: named(&let_in.provider),
       model: named(&let_in.model),
       begun: true,
+      session: None,
     },
   );
   run(
@@ -732,7 +733,7 @@ async fn failed(ground: &Ground, id: i64, standing: &Standing, key: &str, words:
   at_branch.stage = pipeline_graph::stage_of(&pipeline, key, count);
 
   let rejection = match went {
-    Next::Loop { stage } => Some(job_review::rejection_of(ground, &at_branch, words, stage).await),
+    Next::Loop { stage } => Some(job_review::rejection_of(ground, id, &at_branch, words, stage).await),
     _ => None,
   };
   let (held, mut nodes) = match under_branches(&ground.db, id).await {

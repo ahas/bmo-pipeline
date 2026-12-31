@@ -7,7 +7,7 @@ use super::questions::escalated;
 use super::record::{entry, entry_at, orderer_said};
 use super::run_on::Handover;
 use super::said::Said;
-use super::standing::{Standing, written_nodes};
+use super::standing::{Standing, stage_session, written_nodes};
 use super::times::with_stage_times;
 use super::words::{head, plan_told, token_values, under};
 use super::{SEND_ENDED, WAIT_BEGINS, WAIT_CLOSE};
@@ -17,6 +17,7 @@ use crate::job_review_moves as moves;
 use crate::pipeline_graph::{self, Next, Outcome, Progress};
 use crate::work_checks;
 use agency_server::control::Refused;
+use agency_server::job_listener::Resumed;
 use agency_server::notice_settings::orderer_examines;
 use agency_server::places::Ground;
 use agency_server::run_ledger::Spent;
@@ -210,7 +211,7 @@ pub(super) async fn verifier_failed(
     Next::Run { .. } | Next::End | Next::Fork { .. } | Next::Waits => return None,
   };
   let db = &ground.db;
-  let rejection = rejection_of(ground, standing, words, implementation).await;
+  let rejection = rejection_of(ground, id, standing, words, implementation).await;
   let written = sent_back_row(db, id, standing, words, spent, &rejection, &nodes).await;
 
   cost_written(db, id, spent, written, "the verifier's failed verdict was not written").await?;
@@ -224,11 +225,14 @@ pub(crate) struct Rejection {
   stage: i64,
   body: String,
   words: String,
+  /// The session the stage last answered on, which its send goes on in.
+  session: Option<Resumed>,
 }
 
 /// The rejection that sends the work of `standing` back to stage `stage` on the report `words`.
 pub(crate) async fn rejection_of(
   ground: &Ground,
+  id: i64,
   standing: &Standing,
   words: &str,
   stage: i64,
@@ -245,7 +249,14 @@ pub(crate) async fn rejection_of(
     ),
   );
 
-  Rejection { stage, body, words }
+  let session = stage_session(&ground.db, id, stage).await;
+
+  Rejection {
+    stage,
+    body,
+    words,
+    session,
+  }
 }
 
 /// The job's row put to the work `rejection` sends back, its nodes standing as `nodes` says.
@@ -259,13 +270,15 @@ pub(crate) async fn sent_back_row(
   nodes: &Progress,
 ) -> Result<u64, store::Fault> {
   let [input, output, cache_read, cache_write] = token_values(spent.as_ref());
+  let session = rejection.session.as_ref().and_then(|session| serde_json::to_string(session).ok());
+
   run(
     db,
     &format!(
       r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3,
            "rejections" = $5, "review_waits" = NULL, "review_step" = 'work', "review_check" = NULL,
            "review_words" = NULL, "review_told" = NULL, "owed_words" = $6, "report" = $11,
-           "state" = 'running', "review_session" = NULL, "review_nodes" = $13, {SPENT_ADDED}
+           "state" = 'running', "review_session" = $14, "review_nodes" = $13, {SPENT_ADDED}
          WHERE "id" = $12 AND {SEND_ENDED}"#
     ),
     vec![
@@ -282,6 +295,7 @@ pub(crate) async fn sent_back_row(
       words.to_owned().into(),
       id.into(),
       written_nodes(nodes).into(),
+      session.into(),
     ],
   )
   .await
@@ -329,8 +343,8 @@ pub(crate) async fn sent_back(
 
   Handover {
     words: rejection.words,
-    session: None,
-    fresh: true,
+    session: rejection.session,
+    fresh: false,
     branches: false,
   }
 }
