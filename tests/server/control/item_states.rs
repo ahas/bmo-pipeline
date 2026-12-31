@@ -409,7 +409,7 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
     answer["items"][0]["wait"],
     json!({
       "named": "#6",
-      "reason": said,
+      "reason": Value::Null,
       "parts": [{ "kind": "item-merge", "item": 6, "raw": "#6", "come": false }],
     })
   );
@@ -629,29 +629,38 @@ async fn a_held_merge_is_what_an_item_waits_on_until_it_comes_about() {
 }
 
 #[tokio::test]
-async fn an_item_the_test_line_holds_says_so_until_a_look_finds_it_free() {
+async fn an_item_held_from_starting_says_why_until_a_look_finds_it_free() {
   let scratch = Scratch::new().await;
   let (peers, vars) = peers::stand().await;
   let home = tempfile::tempdir().unwrap();
   let ground = grounds::ground_with(scratch.db().clone(), home.path(), &vars);
-  let held = [Reason {
-    subject: "item:5".to_owned(),
-    kind: "item".to_owned(),
-    code: "test-line-held".to_owned(),
-    reason: "the testbed's line holds new work".to_owned(),
-    source: "system".to_owned(),
-  }];
+  let codes = ["test-line-held", "machine-room-held", "same-files"];
+  let held: Vec<Reason> = (5..)
+    .zip(codes)
+    .map(|(item, code)| Reason {
+      subject: format!("item:{item}"),
+      kind: "item".to_owned(),
+      code: code.to_owned(),
+      reason: "held".to_owned(),
+      source: "system".to_owned(),
+    })
+    .collect();
 
-  peers
-    .lock()
-    .unwrap()
-    .items
-    .insert(5, peers::item(5, "open", json!({ "labels": { "wait-reason": "queued" } })));
+  for item in 5..8 {
+    peers
+      .lock()
+      .unwrap()
+      .items
+      .insert(item, peers::item(item, "open", json!({ "labels": { "wait-reason": "queued" } })));
+  }
+
   reasons::keep(scratch.db(), &held, 1).await.unwrap();
 
-  let answer = item_states::read(&ground, &[5]).await;
+  let answer = item_states::read(&ground, &[5, 6, 7]).await;
 
-  assert_eq!(answer["items"][0]["waitReason"], "test-line-held");
+  for (row, code) in codes.iter().enumerate() {
+    assert_eq!(answer["items"][row]["waitReason"], *code);
+  }
 
   reasons::keep(scratch.db(), &[], 2).await.unwrap();
 

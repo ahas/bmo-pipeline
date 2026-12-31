@@ -170,8 +170,8 @@ struct Page<'a> {
   /// them where the job's branches wait on their own.
   stage_waits: &'a BTreeMap<i64, StageWait>,
   launches: &'a BTreeMap<i64, Vec<SharedFile>>,
-  /// The items the queue's last pass found held by the testbed's line, which nothing kept on them says.
-  line_held: &'a BTreeSet<i64>,
+  /// Why the queue's last pass found an item held from starting, which nothing kept on it says.
+  held_codes: &'a BTreeMap<i64, &'static str>,
   at: i64,
 }
 
@@ -304,7 +304,8 @@ fn files_wait(files: &[SharedFile]) -> Value {
     .collect();
   let named = parts.iter().filter_map(|part| part["raw"].as_str()).collect::<Vec<_>>().join(",");
 
-  json!({ "named": named, "reason": crate::same_files::words(files), "parts": parts })
+  // The parts name the items; a reason here is read as the orderer's own note, which this wait has none of.
+  json!({ "named": named, "reason": Value::Null, "parts": parts })
 }
 
 /// What the item's `merge-after` label waits for, where its merge is still to come; none where the label has come
@@ -759,7 +760,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
 
     BTreeMap::new()
   });
-  let line_held = line_held(&ground.db).await;
+  let held_codes = held_codes(&ground.db).await;
   let goal_waits = goal_waits_of(ground, service.as_ref(), &checkouts, &held).await;
   let marks = crate::job_checks::Marks::read(&ground.db).await;
   let run_waits = agency::waits_told().await;
@@ -770,7 +771,7 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
     run_waits: &run_waits,
     stage_waits: &stage_waits,
     launches: &launches,
-    line_held: &line_held,
+    held_codes: &held_codes,
     at: read_at,
   };
 
@@ -795,13 +796,13 @@ pub async fn read(ground: &Ground, items: &[i64]) -> Value {
   json!({ "readAt": read_at, "items": rows })
 }
 
-async fn line_held(db: &DatabaseConnection) -> BTreeSet<i64> {
+async fn held_codes(db: &DatabaseConnection) -> BTreeMap<i64, &'static str> {
   let standing = match agency_server::queue::reasons::standing(db).await {
     Ok(standing) => standing,
     Err(why) => {
       eprintln!("item states: the queue's standing was not read: {}", why.detail);
 
-      return BTreeSet::new();
+      return BTreeMap::new();
     }
   };
 
@@ -809,8 +810,13 @@ async fn line_held(db: &DatabaseConnection) -> BTreeSet<i64> {
     .as_array()
     .into_iter()
     .flatten()
-    .filter(|row| row["code"] == take::CODE_LINE)
-    .filter_map(|row| row["subject"].as_str()?.strip_prefix("item:")?.parse().ok())
+    .filter_map(|row| {
+      let code = [take::CODE_LINE, take::CODE_ROOM, take::CODE_SAME_FILES]
+        .into_iter()
+        .find(|code| row["code"] == *code)?;
+
+      Some((row["subject"].as_str()?.strip_prefix("item:")?.parse().ok()?, code))
+    })
     .collect()
 }
 
@@ -955,9 +961,9 @@ async fn standing(
     None => Value::Null,
   };
   let wait_reason = page
-    .line_held
-    .contains(&item)
-    .then(|| take::CODE_LINE.to_owned())
+    .held_codes
+    .get(&item)
+    .map(|&code| code.to_owned())
     .or_else(|| {
       member
         .and_then(|member| member["labels"][job_end::WAIT_REASON_LABEL].as_str())
