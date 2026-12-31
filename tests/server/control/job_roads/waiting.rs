@@ -401,7 +401,11 @@ async fn a_job_waiting_long_for_a_busy_agent_offers_its_stage_and_still_takes_th
   };
   let pipeline = agency_jobs::pipeline_graph::default();
   let nodes = agency_jobs::pipeline_graph::Progress::from_stage(&pipeline, Some(2), 3).unwrap();
-  let seats = serde_json::json!({ "place": "global", "stages": { "implementation": { "agent": agent } } });
+  let seats = serde_json::json!({
+    "place": "global",
+    "stages": { "implementation": { "agent": agent } },
+    "named": ["implementation"],
+  });
 
   scratch
     .run(

@@ -8,7 +8,8 @@ use store::one;
 use super::gone_seats::{NO_STAGE, Seeking, free_seat, is_gone, reseated, sought_model, waiting_for_seat};
 use super::job_moves::{Wanted, seat_moved};
 use super::work::{
-  SLOT_ASK_EVERY, StageSeats, hold_job, kept_seat, noted_line, promised_seats, stop_asked,
+  SLOT_ASK_EVERY, StageSeats, WaitedStage, hold_job, kept_seat, noted_line, promised_seats, stop_asked,
+  waited_stage,
 };
 use crate::pipeline_graph;
 
@@ -48,6 +49,70 @@ pub(crate) async fn held_as(ground: &Ground, id: i64, kind: &str) -> bool {
     .flatten()
     .and_then(|row| row.try_get::<Option<String>>("", "held_kind").ok().flatten())
     .is_some_and(|held| held == kind)
+}
+
+/// One look of a job's send waiting in `agent`'s line: where another job keeps that agent and nobody chose it for
+/// the stage, the stage is moved to a free agent of the model it runs on and the job marked moved, so it is handed
+/// back to settle there. True where it was; no move is made where that model is not known. `refused` keeps a
+/// refused move from being said again.
+pub(crate) async fn busy_stage_left(
+  ground: &Ground,
+  id: i64,
+  role: &str,
+  agent: &str,
+  refused: &mut bool,
+) -> Result<bool, String> {
+  let busy = crate::job_rows::item_keeping(&ground.db, agent, id).await.map_err(|why| why.detail)?;
+
+  if busy.is_none() {
+    return Ok(false);
+  }
+
+  let Some(WaitedStage { node, config }) = waited_stage(ground, id, agent).await? else {
+    return Ok(false);
+  };
+  let key = node.key.as_str();
+
+  if config.named.contains(key) {
+    return Ok(false);
+  }
+
+  let Some(model) = sought_model(ground, id, key, &config, agent).await? else {
+    return Ok(false);
+  };
+  let seeking = Seeking {
+    id,
+    key,
+    role,
+    config: &config,
+    mine: [None, None],
+    model: Some(model),
+    seat_gone: false,
+  };
+  let Ok(other) = free_seat(ground, seeking).await? else { return Ok(false) };
+
+  if let Err(refusal) = seat_moved(ground, id, key, &Wanted::Agent(other.name.clone()), false).await {
+    if !*refused {
+      *refused = true;
+      eprintln!(
+        "job {id}: moving its stage {key} to the agent {} was refused: {}",
+        other.name, refusal.error
+      );
+    }
+
+    return Ok(false);
+  }
+
+  let why = format!(
+    "Stage {key}: its agent {agent} is at other work, so the stage moves to the agent {}",
+    other.name
+  );
+
+  agency_server::queue::stops::mark_job_moved(&ground.db, id, &why)
+    .await
+    .map_err(|why| why.detail)?;
+
+  Ok(true)
 }
 
 // One look for the job's seat, false while none is free. `moved_to` is the agent an earlier look moved the stage

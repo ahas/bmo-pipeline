@@ -3,7 +3,8 @@ use super::hold::{hold_job, send_off};
 use super::identity::{launch_account, worker_node};
 use super::resume::{SEAT_LEFT, seat_left};
 use super::row::noted_line;
-use super::stages::stage_seats_of;
+use super::stages::{StageSeats, stage_seats_of};
+use crate::control::resumed_seats::busy_stage_left;
 use crate::pipeline_graph;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::seats;
@@ -12,6 +13,7 @@ use agency_server::order::Entry;
 use agency_server::order_run::dispatch;
 use agency_server::order_run::dispatch::Request;
 use agency_server::places::Ground;
+use policy::job_review::Node;
 use sea_orm::ConnectionTrait;
 use store::{all, one, run};
 
@@ -39,6 +41,53 @@ pub(in crate::control) async fn seat_hold_words(
   format!("{role} slot")
 }
 
+/// The stage a job's own send waits at, and the seats the job keeps for its stages.
+pub(in crate::control) struct WaitedStage {
+  pub(in crate::control) node: Node,
+  pub(in crate::control) config: StageSeats,
+}
+
+/// The stage whose seat names `agent`, which the job's send waits for. None at its final report, which stands at
+/// no stage, and where the stage names another agent or none.
+pub(in crate::control) async fn waited_stage(
+  ground: &Ground,
+  id: i64,
+  agent: &str,
+) -> Result<Option<WaitedStage>, String> {
+  let row = one(
+    &ground.db,
+    r#"SELECT "review_stage", "review_stages", "review_nodes" FROM "jobs" WHERE "id" = $1"#,
+    vec![id.into()],
+  )
+  .await
+  .map_err(|why| why.to_string())?;
+  let Some(row) = row else { return Ok(None) };
+  let under: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
+  let plan: Vec<String> = row
+    .try_get::<Option<String>>("", "review_stages")
+    .map_err(|why| why.to_string())?
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default();
+
+  if under.is_none() && !plan.is_empty() {
+    return Ok(None);
+  }
+
+  let pipeline =
+    crate::job_review::pipeline_kept(row.try_get("", "review_nodes").map_err(|why| why.to_string())?)?;
+  let total = plan.len().max(pipeline.node.len());
+  let Some(node) = pipeline_graph::seat_node_at(&pipeline, under.unwrap_or(1), total) else {
+    return Ok(None);
+  };
+  let Some(config) = stage_seats_of(ground, id).await? else { return Ok(None) };
+  let named = config.stages.get(&node.key).and_then(|seat| seat.agent.as_deref());
+
+  Ok((named == Some(agent)).then(|| WaitedStage {
+    node: node.clone(),
+    config,
+  }))
+}
+
 // A job's own send that has waited for the agent its stage names past the policy's span, while another job keeps
 // that agent, offers the stage to a free seat: the wait is kept as a `StageWait` naming the agent, and the orderer
 // is told of it as the record is first written (docs/job-review.md, 「A stage moved to another seat」). True once
@@ -46,8 +95,7 @@ pub(in crate::control) async fn seat_hold_words(
 async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> Result<bool, String> {
   let row = one(
     &ground.db,
-    r#"SELECT "item_id", "worker_name", "review_stage", "review_stages", "review_nodes", "held_for", "wait_since"
-       FROM "jobs" WHERE "id" = $1"#,
+    r#"SELECT "item_id", "worker_name", "held_for", "wait_since" FROM "jobs" WHERE "id" = $1"#,
     vec![id.into()],
   )
   .await
@@ -65,40 +113,24 @@ async fn offer_busy_stage(ground: &Ground, id: i64, role: &str, agent: &str) -> 
     return Ok(false);
   }
 
-  let under: Option<i64> = row.try_get("", "review_stage").map_err(|why| why.to_string())?;
-  let plan: Vec<String> = row
-    .try_get::<Option<String>>("", "review_stages")
-    .map_err(|why| why.to_string())?
-    .and_then(|text| serde_json::from_str(&text).ok())
-    .unwrap_or_default();
-
-  // A job at its final report stands at no stage.
-  if under.is_none() && !plan.is_empty() {
-    return Ok(true);
-  }
-
-  let pipeline =
-    crate::job_review::pipeline_kept(row.try_get("", "review_nodes").map_err(|why| why.to_string())?)?;
-  let total = plan.len().max(pipeline.node.len());
-  let Some(node) = pipeline_graph::seat_node_at(&pipeline, under.unwrap_or(1), total) else {
+  let Some(WaitedStage { node, config }) = waited_stage(ground, id, agent).await? else {
     return Ok(true);
   };
-  let Some(config) = stage_seats_of(ground, id).await? else { return Ok(true) };
-  let Some(seat) = config.stages.get(&node.key) else { return Ok(true) };
 
-  if seat.agent.as_deref() != Some(agent) || stage_waits::read(&ground.db, id, &node.key).await?.is_some() {
+  if stage_waits::read(&ground.db, id, &node.key).await?.is_some() {
     return Ok(true);
   }
 
+  let seat_model = config.stages.get(&node.key).and_then(|seat| seat.model.clone());
   let worker: String = row.try_get("", "worker_name").map_err(|why| why.to_string())?;
   let node_name = worker_node(ground, &worker).await.map_err(|why| why.detail)?;
   let record = StageWait {
     job: id,
     item: row.try_get("", "item_id").map_err(|why| why.to_string())?,
-    key: node.key.clone(),
-    role: node.agent.clone(),
-    model: seat.model.clone(),
-    place: config.place.clone(),
+    key: node.key,
+    role: node.agent,
+    model: seat_model,
+    place: config.place,
     account: config.account,
     node: node_name,
     since: now_ms(),
@@ -265,6 +297,7 @@ async fn waited_in_line(
   let seats = seats::of(ground);
   let mut told = false;
   let mut offer_settled = false;
+  let mut move_refused = false;
   // A job written waiting for its seat (docs/api.md, 「assignments and jobs」) that the line lets in at its first
   // ask after all goes out with its hold cleared.
   let written_held = branch.is_none() && job_held(ground, id).await;
@@ -316,6 +349,22 @@ async fn waited_in_line(
       seats.give_back(&held.token, &format!("cancelled: {why}")).await?;
 
       return Err(why);
+    }
+
+    // An agent nobody chose for the stage that another job keeps is left at once for a free one of its model,
+    // the job's stage handed back to settle there.
+    if branch.is_none()
+      && let Some(agent) = asked.wanted.agent
+    {
+      match busy_stage_left(ground, id, asked.wanted.role, agent, &mut move_refused).await {
+        Ok(true) => {
+          seats.give_back(&held.token, "cancelled: its stage moved to a free agent").await?;
+
+          return Ok(None);
+        }
+        Ok(false) => {}
+        Err(why) => eprintln!("job {id}: its stage was not moved to a free agent: {why}"),
+      }
     }
 
     // Not let in at its first ask: the job names the wait as its hold until it is let in, the wait is told

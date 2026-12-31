@@ -574,6 +574,7 @@ pub(super) async fn name_stage(scratch: &Scratch, job: i64, key: &str, agent: &s
     serde_json::from_str(&row.try_get::<Option<String>>("", "stage_seats").unwrap().unwrap()).unwrap();
 
   seats["stages"][key]["agent"] = json!(agent);
+  seats["named"] = json!([key]);
 
   scratch
     .run(

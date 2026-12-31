@@ -1458,20 +1458,25 @@ async fn two_coders(scratch: &Scratch, home: &std::path::Path) -> (Arc<Ground>, 
     )
     .await;
 
+  agents_of(&ground, "coder", &["coder-line", "coder-spare"]).await;
+
+  (ground, peers)
+}
+
+// Agents of `role` on the road the seeded worker runs on.
+async fn agents_of(ground: &Ground, role: &str, names: &[&str]) {
   let seat = agency_server::role_agents::of_role(&ground.db, "worker").await.unwrap().remove(0);
 
-  for name in ["coder-line", "coder-spare"] {
-    let coder = agency_server::role_agents::RoleAgent {
-      name: name.into(),
-      role: "coder".into(),
+  for name in names {
+    let agent = agency_server::role_agents::RoleAgent {
+      name: (*name).into(),
+      role: role.into(),
       label: None,
       ..seat.clone()
     };
 
-    agency_server::role_agents::write(&ground.db, &coder).await.unwrap();
+    agency_server::role_agents::write(&ground.db, &agent).await.unwrap();
   }
-
-  (ground, peers)
 }
 
 async fn until_counted(scratch: &Scratch, sql: &str, job: i64, what: &str) {
@@ -1785,4 +1790,217 @@ async fn a_parked_job_passes_resting_and_other_models_seats_for_one_of_its_model
   gone_out_on(&sessions).await;
 
   assert_eq!(stage_agent(&scratch, 5874, "implementation").await.as_deref(), Some("coder-spare"));
+}
+
+// The stage a job's send goes out for, whose seat names `agent`, which last ran it on deepseek-flash at stage `ran`.
+struct Again<'a> {
+  job: i64,
+  plan: &'a [&'a str],
+  stage: i64,
+  ran: i64,
+  stage_key: &'a str,
+  role: &'a str,
+  agent: &'a str,
+}
+
+// The implementation sent back to it, which `coder-line` ran before the verification.
+fn sent_back_to_coder_line(job: i64) -> Again<'static> {
+  Again {
+    job,
+    plan: &["one", "two", "three"],
+    stage: 2,
+    ran: 2,
+    stage_key: "implementation",
+    role: "coder",
+    agent: "coder-line",
+  }
+}
+
+async fn about_to_go_again(scratch: &Scratch, again: &Again<'_>, chosen: bool) {
+  let job = again.job;
+
+  running(scratch, &format!("worker-{job}"), job, job + 100, again.plan).await;
+
+  let named = if chosen { vec![again.stage_key] } else { Vec::new() };
+  let seats = json!({
+    "place": "todo",
+    "account": null,
+    "stages": { again.stage_key: { "agent": again.agent, "model": null, "role": again.role } },
+    "named": named,
+  });
+  let ran = json!({
+    again.ran.to_string(): {
+      "role": again.role, "agent": again.agent, "provider": "deepseek", "model": "deepseek-flash", "begun": true,
+    }
+  });
+
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "review_stage" = $1, "review_step" = 'work', "review_stages" = $2, "stage_seats" = $3,
+           "stage_taken" = $4, "role" = 'coder', "item_agent" = 'coder-line', "item_provider" = 'deepseek',
+           "item_model" = 'deepseek-flash' WHERE "id" = $5"#,
+      vec![
+        again.stage.into(),
+        json!(again.plan).to_string().into(),
+        seats.to_string().into(),
+        ran.to_string().into(),
+        job.into(),
+      ],
+    )
+    .await;
+}
+
+fn carried_send(ground: &Arc<Ground>, sessions: &Arc<StandIn>, job: i64) -> tokio::task::JoinHandle<()> {
+  let send = work::carry_review_send(
+    ground.clone(),
+    Some(sessions.clone()),
+    job,
+    agency_jobs::job_review::ReviewSend {
+      words: "Do this stage now.".into(),
+      resume: None,
+      fresh: false,
+    },
+  );
+
+  tokio::spawn(async move {
+    send.await;
+  })
+}
+
+// The job held in the line of the agent its stage names, which it is only after it looked whether to move.
+async fn held_in_line(scratch: &Scratch, job: i64) {
+  until_counted(
+    scratch,
+    r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = $1 AND "held_kind" = 'seat' AND "held_of" = 'coder-line'"#,
+    job,
+    "the job waits in its agent's line",
+  )
+  .await;
+}
+
+// A stage sent back goes out on the agent that ran it where that one is free, at once on a free one of its model
+// where another job keeps it, and waits for it all the same where it was chosen for the stage.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_sent_back_leaves_a_busy_agent_nobody_chose_and_no_other() {
+  for (case, busy, chosen, takes) in [
+    ("its agent is free", false, false, Some("coder-line")),
+    ("its agent is at other work", true, false, Some("coder-spare")),
+    ("its chosen agent is at other work", true, true, None),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, _peers) = two_coders(&scratch, home.path()).await;
+    let sessions = StandIn::holding();
+
+    about_to_go_again(&scratch, &sent_back_to_coder_line(5901), chosen).await;
+
+    if busy {
+      at_other_work(&scratch, 5892, "coder-line").await;
+    }
+
+    let carried = carried_send(&ground, &sessions, 5901);
+
+    match takes {
+      Some(takes) => {
+        crate::server::control::job_branches::sent(&sessions, 1).await;
+        assert_eq!(item_agent(&scratch, 5901).await.as_deref(), Some(takes), "{case}");
+        assert_eq!(stage_agent(&scratch, 5901, "implementation").await.as_deref(), Some(takes), "{case}");
+      }
+      None => {
+        held_in_line(&scratch, 5901).await;
+        assert_eq!(
+          stage_agent(&scratch, 5901, "implementation").await.as_deref(),
+          Some("coder-line"),
+          "{case}"
+        );
+        assert!(sessions.sends().is_empty(), "{case}");
+      }
+    }
+
+    carried.abort();
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stage_waits_past_a_free_agent_of_another_model_for_the_first_of_its_own() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, _peers) = two_coders(&scratch, home.path()).await;
+  let sessions = StandIn::holding();
+
+  agents_of(&ground, "coder", &["coder-other"]).await;
+  scratch
+    .run(
+      r#"UPDATE "role_agents" SET "model" = 'deepseek-pro' WHERE "name" = 'coder-other'"#,
+      vec![],
+    )
+    .await;
+  about_to_go_again(&scratch, &sent_back_to_coder_line(5902), false).await;
+  at_other_work(&scratch, 5892, "coder-line").await;
+  at_other_work(&scratch, 5893, "coder-spare").await;
+
+  let carried = carried_send(&ground, &sessions, 5902);
+
+  held_in_line(&scratch, 5902).await;
+  assert!(sessions.sends().is_empty(), "the other model's agent is not taken");
+  work_ended(&scratch, 5893).await;
+  crate::server::control::job_branches::sent(&sessions, 1).await;
+  assert_eq!(item_agent(&scratch, 5902).await.as_deref(), Some("coder-spare"));
+  carried.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_next_part_and_a_verification_opened_again_leave_a_busy_agent_too() {
+  let next_part = Again {
+    plan: &["one", "two", "three", "four"],
+    stage: 3,
+    ..sent_back_to_coder_line(5903)
+  };
+  let verification = Again {
+    stage: 3,
+    ran: 3,
+    stage_key: "verification",
+    role: "verifier",
+    agent: "verifier-line",
+    ..sent_back_to_coder_line(5904)
+  };
+
+  for (case, again, spare) in [
+    ("the next part", next_part, "coder-spare"),
+    ("the verification opened again", verification, "verifier-spare"),
+  ] {
+    let scratch = Scratch::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let (ground, _peers) = two_coders(&scratch, home.path()).await;
+    let sessions = StandIn::holding();
+
+    scratch
+      .run(
+        r#"UPDATE "roles" SET "provider_order" = (SELECT "provider_order" FROM "roles" WHERE "name" = 'worker'),
+             "line" = (SELECT "line" FROM "roles" WHERE "name" = 'worker') WHERE "name" = 'verifier'"#,
+        vec![],
+      )
+      .await;
+    agents_of(&ground, "verifier", &["verifier-line", "verifier-spare"]).await;
+    about_to_go_again(&scratch, &again, false).await;
+    at_other_work(&scratch, 5892, again.agent).await;
+    // The other work runs as the role of the agent it keeps, whose line it fills.
+    scratch
+      .run(
+        r#"UPDATE "role_slot_requests" SET "role" = $1 WHERE "owner" = 'job-5892'"#,
+        vec![again.role.into()],
+      )
+      .await;
+
+    let carried = carried_send(&ground, &sessions, again.job);
+
+    crate::server::control::job_branches::sent(&sessions, 1).await;
+    assert_eq!(
+      stage_agent(&scratch, again.job, again.stage_key).await.as_deref(),
+      Some(spare),
+      "{case}"
+    );
+    assert_eq!(item_agent(&scratch, again.job).await.as_deref(), Some(spare), "{case}");
+    carried.abort();
+  }
 }
