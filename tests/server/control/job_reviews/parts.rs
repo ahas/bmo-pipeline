@@ -435,7 +435,20 @@ async fn the_default_pipeline_runs_two_parts_through_a_failed_verification_to_th
   assert!(handed.words.contains("guard.txt"), "{}", handed.words);
   assert_eq!(nodes(&scratch, 99).await, dev_nodes(("done", 1, 0), ("done", 2, 0), ("running", 1, 0)));
 
-  agency_jobs::job_review::reported(&ground, 99, "The guard still bites.", None, true).await;
+  // The last part's implementation worked in a session of its own, which the failed verdict hands it back.
+  scratch
+    .run(
+      r#"UPDATE "jobs" SET "stage_taken" = '{"3":{"role":null,"agent":null,"provider":null,"model":null,
+           "session":{"provider":"deepseek","model":"deepseek-flash","session":"part-2"}}}' WHERE "id" = 99"#,
+      vec![],
+    )
+    .await;
+
+  let handed = agency_jobs::job_review::reported(&ground, 99, "The guard still bites.", None, true)
+    .await
+    .expect("the failed work went back");
+
+  assert_eq!(handed.session.map(|session| session.session).as_deref(), Some("part-2"));
 
   let words = owed_send(&scratch, 99).await[1].as_str().unwrap_or_default().to_owned();
 
