@@ -502,7 +502,7 @@ impl Sessions for AgencySessions {
   }
 
   async fn interrupt(&self, session: &SessionId) -> Result<(), Fault> {
-    self.asked(|| self.client.create_sessions_interrupt(&session.0)).await.map(drop)
+    self.asked(|| self.client.create_sessions_interrupt(&session.0, None)).await.map(drop)
   }
 
   async fn fold(&self, session: &SessionId) -> Result<(), Fault> {
