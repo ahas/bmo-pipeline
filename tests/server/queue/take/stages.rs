@@ -1,6 +1,9 @@
 //! A free seat asked for a stage that waits.
 
+use std::path::{Path, PathBuf};
+
 use super::*;
+use crate::support::git::{at, git, git_in, repository_of_one_commit};
 
 // ── stage waits: a stage naming no agent waiting for its supervisor ───────────────────────────────────────────
 
@@ -1305,8 +1308,30 @@ async fn a_stage_ask_whose_question_was_taken_back_ends_and_frees_its_seat() {
 
 // ── the same-file order at the first implementation ────────────────────────────────────────────────────────
 
+// The job's own checkout "web", one commit behind its remote's main: the checkout and the repository main came from.
+async fn checkout_behind_main(scratch: &Scratch, root: &Path, job: i64, item: i64) -> (PathBuf, PathBuf) {
+  let (origin, author, checkout) = (root.join("origin.git"), root.join("author"), root.join("web"));
+
+  repository_of_one_commit(&author);
+  git(&["clone", "-q", "--bare", &at(&author), &at(&origin)]);
+  git(&["clone", "-q", &at(&origin), &at(&checkout)]);
+  git_in(&author, &["commit", "-q", "--allow-empty", "-m", "the earlier job's change"]);
+  git_in(&author, &["push", "-q", &at(&origin), "main"]);
+  repository(scratch.db(), "web", &at(&checkout), &[]).await;
+  scratch
+    .run(
+      r#"INSERT INTO "assignments" ("id", "item_id", "holder_name", "worker_name", "state", "created_at",
+           "changed_at")
+         VALUES ($1, $2, 'harness', 'web', 'running', 0, 0)"#,
+      vec![job.into(), item.into()],
+    )
+    .await;
+
+  (checkout, author)
+}
+
 // An implementation is neither seated nor sent while an earlier job changing the same files is not merged, and is
-// settled from the start once it is; sent back after that, it waits for nothing.
+// settled from the start, its checkout on the remote's main, once it is; sent back after that, it waits for nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
   let peers = Peers::default();
@@ -1316,6 +1341,10 @@ async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
   let house = tempfile::TempDir::new().unwrap();
   let ground = Arc::new(crate::support::grounds::seeded_with(db, house.path(), &vars).await);
   seat_row(&scratch, "coder-a", true).await;
+
+  let root = tempfile::tempdir().unwrap();
+  let (checkout, author) = checkout_behind_main(&scratch, root.path(), 71, 41).await;
+  let head = |folder: &Path| git_in(folder, &["rev-parse", "HEAD"]);
 
   let named = || {
     vec![bmo_agency_client::PlannedChange {
@@ -1370,6 +1399,7 @@ async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
 
   held_for("waits for Job#42 to be merged: both change web:src/a.rs").await;
   assert!(sessions.sends().is_empty(), "nothing is sent while it waits");
+  assert_ne!(head(&checkout), head(&author), "the checkout is behind while it waits");
 
   peers.change(42, |item| {
     item["state"] = json!("done");
@@ -1378,6 +1408,7 @@ async fn an_implementation_is_settled_only_once_the_earlier_job_merged() {
   agency_jobs::same_files::pass(&ground).await.unwrap();
 
   held_for("waits for the supervisor to give it a seat").await;
+  assert_eq!(head(&checkout), head(&author), "the freed job starts on its remote's main");
 
   let kept = agency_jobs::queue::stage_waits::read(db, 71, "implementation")
     .await
