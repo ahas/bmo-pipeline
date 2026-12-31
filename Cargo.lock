@@ -49,7 +49,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bmo-agency-client",
- "bmo-app-attach",
  "bmo-app-keepalive",
  "bmo-app-mcp",
  "bmo-app-record",
@@ -87,6 +86,7 @@ dependencies = [
  "libc",
  "matchit",
  "node-link",
+ "peers",
  "percent-encoding",
  "policy",
  "procfs",
@@ -102,6 +102,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "server-base",
  "session-temps",
  "sha2",
  "shlex",
@@ -2654,6 +2655,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
+name = "peers"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "bmo-app-attach",
+ "bmo-app-transport",
+ "bmo-brain-client",
+ "bmo-gate-client",
+ "credential",
+ "futures-util",
+ "harness-machine",
+ "node-link",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "server-base",
+ "sse-stream",
+ "tokio",
+ "tool-call",
+ "url",
+]
+
+[[package]]
 name = "peg"
 version = "0.8.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3822,6 +3847,22 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "server-base"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "inventory",
+ "policy",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "store",
+ "tokio",
+ "toml 0.8.23",
+ "tool-call",
 ]
 
 [[package]]

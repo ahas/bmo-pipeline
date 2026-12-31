@@ -16,10 +16,10 @@ use crate::watches::closes;
 use crate::watches::goal_waits;
 use crate::watches::goal_waits::Chain;
 use crate::watches::queue_idle::notices_off;
-use server_base::deployed::{deploy_root, local_checkouts};
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, instruction};
 use agency_server::queue::orderer::JobService;
+use server_base::deployed::{deploy_root, local_checkouts};
 
 /// The label naming the order, `<first>><then>` pairs joined by commas.
 pub const LABEL: &str = "deploy-order";

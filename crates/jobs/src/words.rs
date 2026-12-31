@@ -23,8 +23,8 @@ use agency_server::door::resident::{AsideOutcome, Overrun, Overtime, Watch};
 use agency_server::places::{AgentRow, Ground, checkout_key};
 use agency_server::worker_session;
 use agency_server::worker_session::{Missed, PROVIDER, Sent, Side};
-use agency_server::{Refusal, now_ms};
 use run_log::{AgentKind, Target};
+use server_base::{Refusal, now_ms};
 
 /// Who the owner of the deployment says a word in the control port's name.
 pub const OWNER: &str = "owner";
