@@ -11,7 +11,6 @@ use super::verify::verification_content;
 use crate::control::item_filings::asked_of;
 use crate::job_handoff::outside;
 use crate::pipeline_graph::{self};
-use agency_server::item_words::spoken;
 use agency_server::job_listener::Resumed;
 use agency_server::outbox::Receiver;
 use agency_server::places::Ground;
@@ -22,6 +21,7 @@ use policy::job_review::{Examiner, JOB_REVIEW, NodeKind, Pipeline};
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 use server_base::job_facts::CLOSE;
+use server_base::spoken_words::spoken;
 use std::collections::BTreeMap;
 
 // The reference every entry of a job's review is written under.

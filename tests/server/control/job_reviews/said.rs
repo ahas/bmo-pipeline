@@ -1,7 +1,7 @@
 //! The word a send says about its work.
 
 use super::*;
-use agency_server::item_words::spoken;
+use server_base::spoken_words::spoken;
 
 // An answer whose send did not say with `bmo job done` that the work is done goes back to the job with agency's
 // question. Nothing is read off the words, so an answer ending on the old done mark goes the same road
