@@ -1605,11 +1605,11 @@ async fn a_parked_job_waits_for_the_agent_chosen_for_its_stage() {
   let home = tempfile::tempdir().unwrap();
   let (ground, _peers) = two_coders(&scratch, home.path()).await;
 
-  parked_on_a_question(&scratch, 5895).await;
+  parked_on_a_question(&scratch, 5905).await;
   scratch
     .run(
       r#"UPDATE "jobs" SET "stage_seats" =
-           jsonb_set("stage_seats"::jsonb, '{named}', '["implementation"]')::text WHERE "id" = 5895"#,
+           jsonb_set("stage_seats"::jsonb, '{named}', '["implementation"]')::text WHERE "id" = 5905"#,
       vec![],
     )
     .await;
@@ -1619,12 +1619,12 @@ async fn a_parked_job_waits_for_the_agent_chosen_for_its_stage() {
     &scratch,
     r#"SELECT COUNT(*) FROM "role_slot_requests"
          WHERE "owner" = 'job-' || $1::text AND "state" = 'waiting' AND "agent_wanted" = 'coder-line'"#,
-    5895,
+    5905,
     "the job waits in the line of the agent chosen for its stage",
   )
   .await;
 
-  assert_eq!(stage_agent(&scratch, 5895, "implementation").await.as_deref(), Some("coder-line"));
+  assert_eq!(stage_agent(&scratch, 5905, "implementation").await.as_deref(), Some("coder-line"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
