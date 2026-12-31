@@ -87,6 +87,7 @@ fn in_flight(
     ledger,
     job,
     seat: None,
+    handoff: None,
     started_at: now_ms() - 1_000,
   }
 }

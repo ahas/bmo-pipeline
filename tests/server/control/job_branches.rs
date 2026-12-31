@@ -1101,6 +1101,7 @@ async fn each_branch_is_taken_up_by_itself_after_a_restart() {
       ledger: None,
       job: Some(87),
       seat: None,
+      handoff: None,
       started_at: server_base::now_ms(),
     },
   )

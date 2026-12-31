@@ -1092,6 +1092,7 @@ async fn a_note_added_to_a_running_job_s_item_is_kept_before_the_cursor_moves_an
       ledger: None,
       job: Some(64),
       seat: None,
+      handoff: None,
       started_at: server_base::now_ms(),
     },
   )

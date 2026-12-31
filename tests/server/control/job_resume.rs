@@ -102,6 +102,7 @@ async fn the_start_launches_again_every_job_whose_send_had_not_gone_out_and_leav
       ledger: None,
       job: Some(7105),
       seat: None,
+      handoff: None,
       started_at: old,
     },
   )

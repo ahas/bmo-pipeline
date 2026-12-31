@@ -165,6 +165,7 @@ async fn a_resumed_send_s_blocked_call_is_cut_and_its_lines_are_kept() {
     ledger: None,
     job: Some(41),
     seat: None,
+    handoff: None,
     started_at: began,
   };
   let mut watch = ToolWatch::new(clock());
@@ -255,6 +256,7 @@ fn carried(session: String, run: &str, job: Option<i64>) -> InFlight {
     ledger: None,
     job,
     seat: None,
+    handoff: None,
     started_at: 0,
   }
 }
@@ -315,6 +317,7 @@ async fn a_resumed_job_past_its_bound_ends_stopped_and_its_item_is_released() {
     ledger: None,
     job: Some(41),
     seat: None,
+    handoff: None,
     started_at: began,
   };
 
@@ -464,6 +467,7 @@ async fn a_send_resumed_through_the_pickup_is_cut_and_handed_back() {
     ledger: None,
     job: Some(41),
     seat: None,
+    handoff: None,
     started_at: began,
   };
 
@@ -606,6 +610,7 @@ async fn words_put_into(run: &str, chat_id: Option<i64>, offered: &str) -> Vec<S
     ledger: None,
     job: None,
     seat: None,
+    handoff: None,
     started_at: began,
   };
   // The send's own clock, with its bounds short for the test and the words it carries as it carries them.

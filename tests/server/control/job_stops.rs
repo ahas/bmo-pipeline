@@ -184,6 +184,7 @@ async fn a_stopped_job_s_send_is_cut_short_first_and_its_checkout_takes_the_next
       ledger: None,
       job: Some(8),
       seat: None,
+      handoff: None,
       started_at: now_ms() - 1_000,
     },
   )

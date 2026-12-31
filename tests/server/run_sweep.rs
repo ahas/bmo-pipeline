@@ -84,6 +84,7 @@ async fn a_run_whose_send_ended_without_closing_it_is_closed_as_cut_and_its_log_
       ledger: Some(2),
       job: None,
       seat: None,
+      handoff: None,
       started_at: old,
     },
   )
@@ -102,6 +103,7 @@ async fn a_run_whose_send_ended_without_closing_it_is_closed_as_cut_and_its_log_
       ledger: Some(9),
       job: None,
       seat: None,
+      handoff: None,
       started_at: old,
     },
   )

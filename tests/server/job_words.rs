@@ -171,6 +171,7 @@ async fn a_word_said_to_a_running_job_goes_into_the_send_it_works_now_and_waits_
       ledger: None,
       job: Some(62),
       seat: None,
+      handoff: None,
       started_at: now_ms(),
     },
   )
@@ -444,6 +445,7 @@ async fn a_word_in_another_language_is_kept_as_said_and_goes_into_the_send_and_t
       ledger: None,
       job: Some(JOB),
       seat: None,
+      handoff: None,
       started_at: now_ms(),
     },
   )

@@ -112,6 +112,7 @@ async fn left_in_flight(
       ledger: None,
       job,
       seat: None,
+      handoff: None,
       started_at: kept_since,
     },
   )

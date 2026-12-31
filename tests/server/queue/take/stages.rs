@@ -1067,6 +1067,7 @@ async fn a_start_answer_moves_a_stage_waiting_for_a_busy_agent() {
       ledger: None,
       job: Some(73),
       seat: None,
+      handoff: None,
       started_at: now_ms(),
     },
   )

@@ -206,6 +206,7 @@ async fn moving_with_the_cancel_late(
       ledger: None,
       job: Some(41),
       seat: None,
+      handoff: None,
       started_at: now_ms() - 1_000,
     },
   )

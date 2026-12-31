@@ -442,6 +442,7 @@ async fn a_stopped_job_s_answer_is_noted_as_its_handoff_and_the_item_s_next_job_
       ledger: None,
       job: Some(8),
       seat: None,
+      handoff: None,
       started_at: now - 1_000,
     },
   )
