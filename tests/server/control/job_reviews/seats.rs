@@ -1798,7 +1798,7 @@ struct Again<'a> {
   plan: &'a [&'a str],
   stage: i64,
   ran: i64,
-  stage_key: &'a str,
+  node: &'a str,
   role: &'a str,
   agent: &'a str,
 }
@@ -1810,7 +1810,7 @@ fn sent_back_to_coder_line(job: i64) -> Again<'static> {
     plan: &["one", "two", "three"],
     stage: 2,
     ran: 2,
-    stage_key: "implementation",
+    node: "implementation",
     role: "coder",
     agent: "coder-line",
   }
@@ -1821,11 +1821,11 @@ async fn about_to_go_again(scratch: &Scratch, again: &Again<'_>, chosen: bool) {
 
   running(scratch, &format!("worker-{job}"), job, job + 100, again.plan).await;
 
-  let named = if chosen { vec![again.stage_key] } else { Vec::new() };
+  let named = if chosen { vec![again.node] } else { Vec::new() };
   let seats = json!({
     "place": "todo",
     "account": null,
-    "stages": { again.stage_key: { "agent": again.agent, "model": null, "role": again.role } },
+    "stages": { again.node: { "agent": again.agent, "model": null, "role": again.role } },
     "named": named,
   });
   let ran = json!({
@@ -1959,7 +1959,7 @@ async fn a_next_part_and_a_verification_opened_again_leave_a_busy_agent_too() {
   let verification = Again {
     stage: 3,
     ran: 3,
-    stage_key: "verification",
+    node: "verification",
     role: "verifier",
     agent: "verifier-line",
     ..sent_back_to_coder_line(5904)
@@ -1995,11 +1995,7 @@ async fn a_next_part_and_a_verification_opened_again_leave_a_busy_agent_too() {
     let carried = carried_send(&ground, &sessions, again.job);
 
     crate::server::control::job_branches::sent(&sessions, 1).await;
-    assert_eq!(
-      stage_agent(&scratch, again.job, again.stage_key).await.as_deref(),
-      Some(spare),
-      "{case}"
-    );
+    assert_eq!(stage_agent(&scratch, again.job, again.node).await.as_deref(), Some(spare), "{case}");
     assert_eq!(item_agent(&scratch, again.job).await.as_deref(), Some(spare), "{case}");
     carried.abort();
   }
