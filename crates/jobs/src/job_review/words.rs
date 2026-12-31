@@ -8,11 +8,14 @@ use super::record::{
 use super::said::forget_said;
 use super::standing::{Standing, standing};
 use super::verify::verification_content;
+use crate::control::item_filings::asked_of;
 use crate::job_handoff::outside;
 use crate::pipeline_graph::{self};
+use agency_server::item_words::spoken;
 use agency_server::job_listener::Resumed;
+use agency_server::outbox::Receiver;
 use agency_server::places::Ground;
-use agency_server::queue::orderer::JobService;
+use agency_server::queue::orderer::{JobService, own_room_of};
 use agency_server::run_ledger::Spent;
 use policy::fill_marks;
 use policy::job_review::{Examiner, JOB_REVIEW, NodeKind, Pipeline};
@@ -294,10 +297,13 @@ async fn first_stage_content(vars: &BTreeMap<String, String>, item: i64) -> Resu
   let Some(service) = service_of(vars) else {
     return Ok(String::new());
   };
-  let body = service
+  let mut body = service
     .call(reqwest::Method::GET, &format!("/items/{item}"), None)
     .await
     .map_err(|why| format!("item {item}: its record could not be read for the investigation: {why}"))?;
+
+  said_aloud(vars, item, &mut body).await;
+
   let texts = &policy::job_prompt::JOB_PROMPT.texts;
   let mut said = surrounding(&body);
 
@@ -314,6 +320,47 @@ async fn first_stage_content(vars: &BTreeMap<String, String>, item: i64) -> Resu
   }
 
   Ok(said.join("\n\n"))
+}
+
+// The voice messages of the item's conversation said in words: the entry of each takes what the receiver knows was
+// said, marked as words said aloud. A receiver that cannot be asked leaves the words as the item holds them, since
+// the investigation starts all the same.
+async fn said_aloud(vars: &BTreeMap<String, String>, item: i64, body: &mut Value) {
+  let Some(receiver) = Receiver::of(vars) else {
+    return;
+  };
+  let room = asked_of(body).map(|(room, _)| room).or_else(|| own_room_of(body));
+  let Some(entries) = body.get_mut("conversation").and_then(Value::as_array_mut) else {
+    return;
+  };
+  let numbered = |entry: &Value| entry["messageId"].as_i64().zip(entry["at"].as_i64());
+  let lines: Vec<(i64, i64)> = entries.iter().filter_map(numbered).collect();
+
+  if lines.is_empty() {
+    return;
+  }
+
+  let said = match receiver.spoken_lines(room, &lines).await {
+    Ok(said) => said,
+    Err(why) => {
+      eprintln!("item {item}: what was said aloud in its conversation could not be read: {why}");
+      return;
+    }
+  };
+
+  for entry in entries {
+    let Some((message, at)) = numbered(entry) else {
+      continue;
+    };
+    let words = said
+      .iter()
+      .find(|line| line["messageId"].as_i64() == Some(message) && line["sentAt"].as_i64() == Some(at))
+      .and_then(|line| line["words"].as_str());
+
+    if let Some(words) = words {
+      entry["text"] = Value::from(spoken(words));
+    }
+  }
 }
 
 // The words a stage handed over opens its new session on: the job's own prompt, the head naming where the work

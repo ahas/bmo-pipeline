@@ -1,6 +1,7 @@
 //! The word a send says about its work.
 
 use super::*;
+use agency_server::item_words::spoken;
 
 // An answer whose send did not say with `bmo job done` that the work is done goes back to the job with agency's
 // question. Nothing is read off the words, so an answer ending on the old done mark goes the same road
@@ -1110,4 +1111,48 @@ async fn a_report_over_work_that_moved_since_it_was_sent_back_is_asked_about_as_
     );
     assert!(questions_put(&peers).is_empty(), "no question is put to the supervisor");
   }
+}
+
+// The investigation reads what was said in the conversation's voice messages, marked as said aloud, and a receiver
+// that cannot say leaves the item's own words, the work starting all the same (docs/job-review.md, 「Stages」).
+#[tokio::test]
+async fn the_investigation_reads_what_was_said_aloud_where_the_receiver_knows_it() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let _port = front(ground.clone()).await;
+  let conversation = json!([
+    { "messageId": 31, "at": 1000, "speakerName": "tester", "text": "[sound one]" },
+    { "messageId": 32, "at": 2000, "speakerName": "tester", "text": "[sound two]" },
+  ]);
+
+  peers.lock().unwrap().items.insert(
+    110,
+    item(110, "leased", json!({ "goal": "g", "roomId": -5, "conversation": conversation })),
+  );
+  peers.lock().unwrap().spoken = vec![
+    json!({ "messageId": 31, "sentAt": 1000, "words": "water the fern" }),
+    json!({ "messageId": 32, "sentAt": 2000, "words": null }),
+  ];
+  scratch
+    .run(
+      r#"INSERT INTO "jobs" ("id", "item_id", "lease_id", "holder_name", "assignment_id", "worker_name",
+           "state", "started_at", "prompt", "item_agent")
+         VALUES (65, 110, 0, 'harness', 65, 'worker-b', 'starting', $1, '# Water', 'worker-01')"#,
+      vec![now_ms().into()],
+    )
+    .await;
+
+  let opening = agency_jobs::job_review::opened(&ground, 65).await.expect("the review opens");
+
+  assert!(opening.contains(&spoken("water the fern")), "{opening}");
+  assert!(opening.contains("[sound two]") && !opening.contains("[sound one]"), "{opening}");
+
+  peers.lock().unwrap().failing.insert("/spoken-lines".to_owned());
+
+  let opening = agency_jobs::job_review::opened(&ground, 65)
+    .await
+    .expect("the review opens all the same");
+
+  assert!(opening.contains("[sound one]"), "{opening}");
 }

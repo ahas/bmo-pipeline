@@ -173,7 +173,7 @@ pub fn item_of(
 }
 
 // The room and message numbers an item's `asked-messages` label names; none where it carries none.
-fn asked_of(item: &Value) -> Option<(i64, Vec<i64>)> {
+pub(crate) fn asked_of(item: &Value) -> Option<(i64, Vec<i64>)> {
   let (room, numbers) = item["labels"][ASKED_MESSAGES].as_str()?.split_once(':')?;
 
   Some((
