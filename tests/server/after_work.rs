@@ -10,13 +10,14 @@ use serde_json::{Value, json};
 /// A brain that answers each item's memories from `held`, faults where `down`, and writes down each read.
 #[derive(Default)]
 pub(crate) struct Held {
-  held: Vec<(i64, i64, &'static str)>,
+  held: Vec<(i64, i64)>,
   down: bool,
   read: Mutex<Vec<(String, i64)>>,
 }
 
 impl Held {
-  pub(crate) fn holding(held: &[(i64, i64, &'static str)]) -> Self {
+  /// Each memory held by its item and its id.
+  pub(crate) fn holding(held: &[(i64, i64)]) -> Self {
     Self {
       held: held.to_vec(),
       ..Self::default()
@@ -57,7 +58,7 @@ impl Brain for Held {
     Box::pin(async { Ok(Rendered::Undeployed) })
   }
 
-  fn item_memories<'a>(&'a self, agent: &'a str, item: i64) -> Asking<'a, Vec<(i64, String)>> {
+  fn item_memories<'a>(&'a self, agent: &'a str, item: i64) -> Asking<'a, Vec<i64>> {
     Box::pin(async move {
       self.read.lock().unwrap().push((agent.to_owned(), item));
 
@@ -65,14 +66,7 @@ impl Brain for Held {
         return Err(unreachable());
       }
 
-      Ok(
-        self
-          .held
-          .iter()
-          .filter(|(about, ..)| *about == item)
-          .map(|(_, id, text)| (*id, (*text).to_owned()))
-          .collect(),
-      )
+      Ok(self.held.iter().filter(|(about, _)| *about == item).map(|(_, id)| *id).collect())
     })
   }
 }
@@ -86,17 +80,12 @@ fn order(body: &Value) -> &str {
 }
 
 #[test]
-fn each_memory_is_named_by_its_id_and_text_on_the_one_line_of_the_order() {
-  let memories = vec![(11, "Tell the owner".to_owned()), (12, "Turn the {item} flag\non".to_owned())];
-  let said = with_memories(body(), 41, Ok(memories));
+fn every_memory_is_named_by_its_id_on_the_one_line_of_the_order() {
+  let said = with_memories(body(), 41, Ok(vec![11, 12]));
   let line = order(&said);
 
   assert!(line.starts_with("Job#41 closed: done; Job#41 "), "{line}");
-  assert!(
-    line.contains("memory 11: Tell the owner; memory 12: Turn the {item} flag; on"),
-    "{line}"
-  );
-  assert!(line.contains("bmo/brain_move"), "{line}");
+  assert!(line.contains("memory 11, memory 12"), "{line}");
   assert!(!line.contains('\n'), "{line}");
   assert_eq!(said["room"], "room-1");
 }
@@ -112,23 +101,20 @@ fn a_brain_that_did_not_answer_is_said_with_where_the_memories_stand() {
   let line = order(&said);
 
   assert!(line.starts_with("Job#41 closed: done; Job#41 "), "{line}");
-  assert!(line.contains("bmo/brain_list") && line.contains("key 41"), "{line}");
+  assert!(line.contains("key 41"), "{line}");
 }
 
 #[tokio::test]
 async fn the_supervisor_s_brain_is_read_for_each_item_and_says_whether_anything_was_added() {
   let brain = Held {
-    held: vec![(41, 11, "Tell the owner"), (43, 13, "Turn the flag on")],
+    held: vec![(41, 11), (43, 13)],
     ..Held::default()
   };
   let (said, added) = attached(&brain, Some("keeper"), &[41, 42, 43], body()).await;
   let line = order(&said);
 
   assert!(added);
-  assert!(
-    line.contains("memory 11: Tell the owner") && line.contains("memory 13: Turn the flag on"),
-    "{line}"
-  );
+  assert!(line.contains("memory 11") && line.contains("memory 13"), "{line}");
   assert_eq!(
     *brain.read.lock().unwrap(),
     [("keeper".to_owned(), 41), ("keeper".to_owned(), 42), ("keeper".to_owned(), 43)]
@@ -147,7 +133,7 @@ async fn the_supervisor_s_brain_is_read_for_each_item_and_says_whether_anything_
 #[tokio::test]
 async fn nothing_is_read_where_no_supervisor_is_named() {
   let brain = Held {
-    held: vec![(41, 11, "Tell the owner")],
+    held: vec![(41, 11)],
     ..Held::default()
   };
 

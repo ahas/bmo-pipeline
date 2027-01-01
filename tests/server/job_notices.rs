@@ -670,7 +670,7 @@ async fn a_review_waiting_past_its_park_span_gives_its_checkout_up_and_tells_its
 async fn a_job_s_end_and_its_failure_carry_what_the_orderer_keeps_about_the_item() {
   let scratch = Scratch::new().await;
   let (peers, vars) = stand().await;
-  let brain = Held::holding(&[(62, 11, "Tell the owner")]);
+  let brain = Held::holding(&[(62, 11)]);
   let kept = json!({ "scope": "-600", "labels": { "ordered-by": "keeper" } });
 
   peers.lock().unwrap().items.insert(62, item(62, "leased", kept));
@@ -685,7 +685,7 @@ async fn a_job_s_end_and_its_failure_carry_what_the_orderer_keeps_about_the_item
   for body in &told {
     let said = body["said"]["order"].as_str().unwrap();
 
-    assert!(said.contains("memory 11: Tell the owner"), "{said}");
+    assert!(said.contains("memory 11"), "{said}");
   }
 }
 

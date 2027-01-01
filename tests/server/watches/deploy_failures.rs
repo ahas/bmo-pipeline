@@ -432,7 +432,7 @@ async fn a_run_gone_live_carries_what_each_item_s_own_orderer_keeps_about_it_and
     checkout: place.path().to_path_buf(),
     repository: "web".to_owned(),
   }];
-  let brain = Held::holding(&[(71, 11, "Tell the owner"), (72, 12, "Turn the flag on")]);
+  let brain = Held::holding(&[(71, 11), (72, 12)]);
   let units = StandIn::default();
 
   for (id, commit, supervisor) in [(71, &handed, "keeper"), (72, &head, "warden")] {
@@ -463,10 +463,7 @@ async fn a_run_gone_live_carries_what_each_item_s_own_orderer_keeps_about_it_and
   let live = told_as(&peers, "deploy-live:");
   assert_eq!(live.len(), 2, "each ordering supervisor is told of its own: {live:#?}");
 
-  for (told, item, memory) in [
-    (&live[0], 71, "memory 11: Tell the owner"),
-    (&live[1], 72, "memory 12: Turn the flag on"),
-  ] {
+  for (told, item, memory) in [(&live[0], 71, "memory 11"), (&live[1], 72, "memory 12")] {
     let said = order(told);
 
     assert!(

@@ -203,7 +203,10 @@ async fn answer(
     ("GET", "brains/5/subjects") if query.as_deref() == Some("type=item&key=42&limit=1") => {
       json!({ "items": [], "more": false })
     }
-    ("GET", "brains/5/memories") if query.as_deref() == Some("status=active&subjectId=9&limit=500") => {
+    ("GET", "brains/5/memories")
+      if query.as_deref()
+        == Some("type=followup%2Cpromise%2Ccheck%2Cstate&status=active&subjectId=9&limit=500") =>
+    {
       json!({ "items": [memory(11, "Tell the owner"), memory(12, "Turn the flag on")], "more": false })
     }
     ("DELETE", "brains/5") => brain("kept", 5),
@@ -537,10 +540,7 @@ async fn an_item_s_memories_are_read_by_its_subject_in_the_agent_s_brain() {
   let (address, calls) = stand_in().await;
   let peers = brain_at(&address);
 
-  assert_eq!(
-    peers.brain.item_memories("kept", 41).await.unwrap(),
-    [(11, "Tell the owner".to_owned()), (12, "Turn the flag on".to_owned())]
-  );
+  assert_eq!(peers.brain.item_memories("kept", 41).await.unwrap(), [11, 12]);
   assert_eq!(
     taken(&calls)
       .iter()
@@ -549,14 +549,17 @@ async fn an_item_s_memories_are_read_by_its_subject_in_the_agent_s_brain() {
     [
       ("/base/brains", Some("kind=agent&agentKey=kept&limit=1")),
       ("/base/brains/5/subjects", Some("type=item&key=41&limit=1")),
-      ("/base/brains/5/memories", Some("status=active&subjectId=9&limit=500"))
+      (
+        "/base/brains/5/memories",
+        Some("type=followup%2Cpromise%2Ccheck%2Cstate&status=active&subjectId=9&limit=500")
+      )
     ]
   );
 
-  assert_eq!(peers.brain.item_memories("kept", 42).await.unwrap(), []);
+  assert_eq!(peers.brain.item_memories("kept", 42).await.unwrap(), Vec::<i64>::new());
   assert_eq!(taken(&calls).len(), 2, "with no subject no memory is asked for");
 
-  assert_eq!(peers.brain.item_memories("gone", 41).await.unwrap(), []);
+  assert_eq!(peers.brain.item_memories("gone", 41).await.unwrap(), Vec::<i64>::new());
   assert_eq!(taken(&calls).len(), 1, "with no brain nothing past it is asked");
 
   let fault = peers.brain.item_memories("busy", 41).await.unwrap_err();

@@ -172,7 +172,7 @@ async fn an_orderer_s_own_close_is_told_only_for_what_it_keeps_to_do_after_it() 
   let home = tempfile::TempDir::new().unwrap();
   let mut ground = crate::support::grounds::ground_on(db.clone(), home.path());
 
-  ground.peers.brain = Arc::new(Held::holding(&[(71, 11, "Tell the owner"), (73, 12, "Tell again")]));
+  ground.peers.brain = Arc::new(Held::holding(&[(71, 11), (73, 12)]));
 
   let front = Arc::new(Front::new(FRONT_TOKEN.to_owned(), Arc::new(ground)).unwrap());
 
@@ -214,7 +214,7 @@ async fn an_orderer_s_own_close_is_told_only_for_what_it_keeps_to_do_after_it() 
   let said = told[0]["said"]["order"].as_str().unwrap();
 
   assert!(said.starts_with("Job#71 closed: done; "), "{said}");
-  assert!(said.contains("memory 11: Tell the owner"), "{said}");
+  assert!(said.contains("memory 11"), "{said}");
 }
 
 #[tokio::test]
