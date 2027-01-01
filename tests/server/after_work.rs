@@ -101,7 +101,7 @@ fn a_brain_that_did_not_answer_is_said_with_where_the_memories_stand() {
   let line = order(&said);
 
   assert!(line.starts_with("Job#41 closed: done; Job#41 "), "{line}");
-  assert!(line.contains("key 41"), "{line}");
+  assert!(line.contains("bmo/brain_list") && line.contains("item #41"), "{line}");
 }
 
 #[tokio::test]
