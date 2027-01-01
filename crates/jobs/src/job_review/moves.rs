@@ -312,7 +312,11 @@ pub(super) async fn passed(
   // the send going out, the wait standing, or the end — so a way on the store refuses leaves the check due and
   // told again rather than a row standing under review with nothing owed on it (docs/job-review.md,
   // 「The checks」). Every branch of a pass lets that check go: only a question's send leaves it standing.
-  standing.check = None;
+  // A wait standing beside a check is stale: the writing that begins it again lets the check go.
+  if standing.check.take().is_some() {
+    standing.waits = None;
+  }
+
   let count = plan.len();
   let mut nodes = standing.nodes_in(count);
   let went = nodes

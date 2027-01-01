@@ -47,6 +47,10 @@ pub(super) async fn holds(ground: &Ground, id: i64, standing: &mut Standing) -> 
   };
   let labelled = read.is_some();
   let Some((item, judged)) = read.filter(|(_, judged)| judged.holds()) else {
+    settings::forget(db, &merge_waits::back_key(id))
+      .await
+      .map_err(|why| Refused::failed(why.detail))?;
+
     if kept.is_some() || labelled {
       settings::forget(db, &key).await.map_err(|why| Refused::failed(why.detail))?;
       merge_waits::withdraw(db, vars, standing.item).await;
@@ -69,11 +73,36 @@ pub(super) async fn holds(ground: &Ground, id: i64, standing: &mut Standing) -> 
     noted_line(ground, id, &format!("Its merge waits for {said}")).await;
   }
 
+  tell_left(ground, id, &service, &item, &said).await?;
+
   if let Err(why) = merge_waits::tell(db, vars, &service, &item, &judged.label, &judged.reasons()).await {
     eprintln!("job {id}: its merge wait was not told: {why}");
   }
 
   Ok(true)
+}
+
+// The word that only the merge is left, owed once to a job sent back out of its wait and passed again; kept for
+// the next pass over the waiting reviews where it could not be owed.
+async fn tell_left(
+  ground: &Ground,
+  id: i64,
+  service: &JobService,
+  item: &Value,
+  waits: &str,
+) -> Result<(), Refused> {
+  let (db, key) = (&ground.db, merge_waits::back_key(id));
+
+  if settings::get(db, &key).await.map_err(|why| Refused::failed(why.detail))?.is_none() {
+    return Ok(());
+  }
+
+  match merge_waits::tell_left(db, ground.vars(), service, item, waits).await {
+    Ok(()) => settings::forget(db, &key).await.map_err(|why| Refused::failed(why.detail))?,
+    Err(why) => eprintln!("job {id}: that only its merge is left was not told: {why}"),
+  }
+
+  Ok(())
 }
 
 // The row put to wait on its close, once: the moment the wait began stands while it lasts.

@@ -230,6 +230,7 @@ pub(crate) async fn written_end(
   let _ = server_base::settings::forget(&ground.db, &crate::words::told_key(id)).await;
   let _ = server_base::settings::forget(&ground.db, &crate::work_checks::kept_key(id)).await;
   let _ = server_base::settings::forget(&ground.db, &crate::merge_waits::said_key(id)).await;
+  let _ = server_base::settings::forget(&ground.db, &crate::merge_waits::back_key(id)).await;
 
   if let Ok((member, _)) = job(&ground.db, id).await
     && let Some(item) = member["itemId"].as_i64()

@@ -1398,12 +1398,20 @@ async fn verified_behind(
 }
 
 fn merge_wait_orders(peers: &Peers, item: i64) -> Vec<String> {
+  orders_of(peers, &format!("job-merge-wait:{item}"))
+}
+
+fn merge_left_orders(peers: &Peers, item: i64) -> Vec<String> {
+  orders_of(peers, &format!("job-merge-left:{item}"))
+}
+
+fn orders_of(peers: &Peers, kind: &str) -> Vec<String> {
   peers
     .lock()
     .unwrap()
     .instructed()
     .iter()
-    .filter(|told| told["kind"] == format!("job-merge-wait:{item}"))
+    .filter(|told| told["kind"] == kind)
     .map(|told| told["said"]["order"].as_str().unwrap().to_owned())
     .collect()
 }
@@ -1449,6 +1457,10 @@ async fn a_merge_wait_holds_the_close_with_the_checkout_given_up_until_it_comes_
     agency_jobs::job_review::owed_sends(ground.clone(), None).await;
     assert_eq!(since().await, began, "the wait is not begun again");
     assert!(merge_wait_orders(&peers, item_id).is_empty(), "a wait that can come is told to nobody");
+    assert!(
+      merge_left_orders(&peers, item_id).is_empty(),
+      "a first pass is told nothing of its merge"
+    );
 
     // Another job stands on the checkout, so the close's send is handed and never goes out on this ground.
     sends_held(&scratch, job, &worker).await;
@@ -1471,6 +1483,72 @@ async fn a_merge_wait_holds_the_close_with_the_checkout_given_up_until_it_comes_
     assert_eq!(permitted(&peers, item_id).len(), 1);
     assert_eq!(settings::get(scratch.db(), &format!("job_merge_wait:{job}")).await.unwrap(), None);
   }
+}
+
+// Work sent back out of its merge wait waits on nothing while it goes again, so nothing merges it unexamined; its
+// new pass is recorded once, the orderer is told once that only the merge is left, and the release merges it
+// (docs/job-review.md, 「The close's send」).
+#[tokio::test(flavor = "multi_thread")]
+async fn work_sent_back_out_of_a_merge_wait_passes_once_and_waits_to_merge_again() {
+  let scratch = Scratch::new().await;
+  let home = tempfile::tempdir().unwrap();
+  let (ground, peers, _vars) = ground_on_peers(&scratch, home.path()).await;
+  let port = front(ground.clone()).await;
+
+  settings::set(scratch.db(), agency_server::notice_settings::ORDERER_EXAMINES_ROW, "false")
+    .await
+    .unwrap();
+
+  let worker = verified_behind(&scratch, &ground, &peers, home.path(), (163, 263), "release").await;
+  let labelled = |label: Value| peers.lock().unwrap().items.get_mut(&263).unwrap()["labels"] = label;
+  let passes = || peers.lock().unwrap().reviews[&263].iter().filter(|one| one["kind"] == "pass").count();
+  let checked = async || {
+    scratch
+      .count(r#"SELECT COUNT(*) FROM "jobs" WHERE "id" = 163 AND "review_check" IS NOT NULL"#, vec![])
+      .await
+  };
+  let sweep = async || {
+    agency_jobs::job_review::self_review(ground.clone(), None).await;
+    agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  };
+
+  sends_held(&scratch, 163, &worker).await;
+
+  let (status, member) = review(port, "merge-wait-chat-agent", 163, "reject", Some("Mend it.")).await;
+
+  assert_eq!(status, 200, "{member}");
+  assert_eq!(stands(&scratch, 163).await["waits"], Value::Null);
+
+  // Released while the rework goes and while its report awaits the check: neither may merge it.
+  labelled(json!({}));
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  let before = passes();
+
+  scratch.run(r#"UPDATE "jobs" SET "state" = 'running' WHERE "id" = 163"#, vec![]).await;
+  said_done(&ground, 163, &[]).await;
+  agency_jobs::job_review::reported(&ground, 163, "Mended.", None, true).await;
+  assert_eq!(checked().await, 1, "the report awaits its check");
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+  assert!(permitted(&peers, 263).is_empty(), "nothing unexamined is merged");
+
+  labelled(json!({ "merge-after": "release" }));
+  sweep().await;
+  sweep().await;
+
+  assert_eq!(passes() - before, 1);
+  assert_eq!(checked().await, 0);
+  assert_eq!(stands(&scratch, 163).await["waits"], "close");
+  assert_eq!(
+    merge_left_orders(&peers, 263),
+    ["Job#263 passed again; only its merge is left, and it waits for its supervisor to release it"]
+  );
+
+  labelled(json!({}));
+  agency_jobs::job_review::owed_sends(ground.clone(), None).await;
+
+  assert_eq!(owed_send(&scratch, 163).await[0], json!("close"));
+  assert_eq!(permitted(&peers, 263).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,7 +1,7 @@
-use super::WORK;
 use super::heads::{checkout_repository, forget_handed_close};
 use super::standing::{ReviewSend, Standing, stage_session_kept, standing};
 use super::words::{head, under, unsaid};
+use super::{WAIT_CLOSE, WORK};
 use crate::control::resumed_seats::{held_as, seat_regained};
 use crate::control::work::carry_review_send;
 use agency_server::control::Refused;
@@ -142,12 +142,19 @@ pub(super) async fn carried_out<S: agent_session::Sessions + 'static>(
   // Work between two closes makes the next one a new one, though it names the same commits.
   if kind == WORK {
     forget_handed_close(&ground.db, id).await?;
+
+    // Work sent back out of a merge wait is owed the word that only its merge is left, once it passes again.
+    if standing.waits.as_deref() == Some(WAIT_CLOSE) {
+      server_base::settings::set(&ground.db, &crate::merge_waits::back_key(id), WAIT_CLOSE)
+        .await
+        .map_err(|why| Refused::failed(why.detail))?;
+    }
   }
 
   run(
     &ground.db,
     r#"UPDATE "jobs" SET "review_stages" = $1, "review_stage" = $2, "review_round" = $3, "rejections" = $4,
-         "review_waits" = $5, "review_step" = $6,
+         "review_waits" = CASE WHEN $6 <> 'work' THEN $5 END, "review_step" = $6,
          "review_check" = CASE WHEN $6 = 'question' THEN "review_check" END, "owed_words" = $7,
          "review_nodes" = $9, "review_question" = NULL
        WHERE "id" = $8"#,

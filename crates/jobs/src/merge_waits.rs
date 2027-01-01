@@ -22,6 +22,8 @@ use agency_server::queue::orderer::JobService;
 pub const MERGED_LABEL: &str = "change-merged";
 /// The event of the notice of a wait that cannot hold its merge.
 pub const EVENT: &str = "job-merge-wait";
+/// The event of the notice that work sent back out of its merge wait passed again, so only its merge is left.
+const LEFT_EVENT: &str = "job-merge-left";
 
 /// Why a part can never come about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -346,6 +348,11 @@ pub(crate) fn said_key(job: i64) -> String {
   format!("{SAID_PREFIX}{job}")
 }
 
+/// The settings row standing from a held job's work going out again until it is told that only its merge is left.
+pub(crate) fn back_key(job: i64) -> String {
+  format!("job_merge_back:{job}")
+}
+
 fn notice_key(item: i64) -> String {
   format!("{EVENT}:{item}")
 }
@@ -395,6 +402,23 @@ pub async fn tell(
   println!("job of item #{id}: its merge wait owed to its orderer: {why}");
 
   Ok(())
+}
+
+/// The orderer of `item` told that its work passed again and only its merge, waiting for `waits`, is left.
+pub(crate) async fn tell_left(
+  db: &DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  service: &JobService,
+  item: &Value,
+  waits: &str,
+) -> Result<(), String> {
+  let Some(id) = item["id"].as_i64() else { return Ok(()) };
+  let orderer = service.orderer_of(item).await?;
+  let order = fill_marks(&JOB_NOTICES.merge_left_order, &[("item", &id.to_string()), ("waits", waits)]);
+  let summary = format!("Only the merge of Job#{id} is left");
+  let body = instruction(LEFT_EVENT, id, &orderer, summary, order);
+
+  outbox::owe(db, vars, Notice::instruction(body, Keep::Once)).await
 }
 
 // Whether a job of the item has been handed its close, whose permission no label takes back.

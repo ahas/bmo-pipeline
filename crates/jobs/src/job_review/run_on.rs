@@ -262,7 +262,6 @@ pub(super) async fn sent_back_open(
   standing.rejections += 1;
   standing.round += 1;
   standing.check = None;
-  standing.waits = None;
   let words = fill_marks(&JOB_REVIEW.uncommitted_ask, &[("found", &found)]);
 
   carried_out(ground.clone(), sessions, id, standing, WORK, words).await?;
