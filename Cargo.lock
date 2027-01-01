@@ -3907,7 +3907,7 @@ dependencies = [
  "serde_json",
  "store",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "tool-call",
 ]
 
