@@ -343,6 +343,7 @@ async fn a_job_waiting_for_a_seat_says_the_reason_and_the_parts_its_stage_was_to
       busy: None,
       held: None,
       files: None,
+      told_at: None,
     },
   )
   .await

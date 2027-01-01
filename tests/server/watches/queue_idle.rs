@@ -1212,6 +1212,46 @@ async fn an_item_no_seat_takes_is_told_once_after_its_wait() {
   assert_eq!(at(wait * 2).await, told, "once");
 }
 
+// A launch waiting for the same files passes by itself, yet its orderer is told once it has waited long.
+#[tokio::test]
+async fn a_launch_waiting_for_the_same_files_is_told_once_after_its_wait() {
+  use agency_jobs::watches::queue_idle::tell_room_waits;
+  use policy::queue_idle::QUEUE_IDLE;
+
+  use crate::support::peers::stand;
+
+  const START: i64 = 1_000_000_000;
+
+  let scratch = Scratch::new().await;
+  let db = scratch.db();
+  let (peers, vars) = stand().await;
+  let mut held = coders(
+    vec![Open {
+      room: Some(-9600),
+      ..for_coder(1)
+    }],
+    &[],
+  );
+
+  held.roles = vec!["coder".to_owned()];
+  held.same_files.insert(1, "waits for Job#7 to be merged: both change web:a".to_owned());
+
+  let since = BTreeMap::from([("item:1".to_owned(), START)]);
+  let wait = QUEUE_IDLE.room_wait_seconds * 1000;
+  let at = async |after: i64| {
+    tell_room_waits(db, &vars, &held, &since, START + after).await.unwrap();
+    kinds(&peers)
+  };
+
+  assert!(at(wait - 1).await.is_empty(), "nothing before its time");
+
+  let told = vec![("item-waits-for-room:1".to_owned(), json!(-9600))];
+
+  assert_eq!(at(wait).await, told);
+  assert_eq!(at(wait * 2).await, told, "once");
+  assert!(order_of(&peers, "item-waits-for-room:1").contains("Job#7"));
+}
+
 // An item's notices switched off, as the job service answers the switch.
 fn switched_off() -> Value {
   json!({ "reason": "the owner sees to it", "by": "owner", "at": 1 })

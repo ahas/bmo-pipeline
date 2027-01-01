@@ -3,7 +3,7 @@
 //! branch changes. One judgement at a time, so two jobs never pass it past one another.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bmo_agency_client::PlannedChange;
 use policy::fill_marks;
@@ -14,13 +14,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Mutex, MutexGuard};
 
+use crate::generated_files;
 use crate::given_plan;
+use crate::job_notices;
 use crate::merge_waits;
 use crate::queue::stage_waits::{self, StageWait};
 use crate::start_room;
 use crate::watches::closes;
 use agency_server::places::Ground;
 use agency_server::queue::orderer::JobService;
+use server_base::deployed::local_checkouts;
 use server_base::now_ms;
 use server_base::settings;
 
@@ -178,6 +181,9 @@ struct Look<'a> {
   passed: Vec<glob::Pattern>,
   items: BTreeMap<i64, Option<Value>>,
   branches: BTreeMap<i64, Files>,
+  held: BTreeMap<i64, bool>,
+  checkouts: BTreeMap<String, PathBuf>,
+  generated: BTreeMap<(i64, String, String), bool>,
 }
 
 impl<'a> Look<'a> {
@@ -204,6 +210,9 @@ impl<'a> Look<'a> {
       passed: passed(db).await?,
       items: BTreeMap::new(),
       branches: BTreeMap::new(),
+      held: BTreeMap::new(),
+      checkouts: local_checkouts(db).await,
+      generated: BTreeMap::new(),
       service,
     })
   }
@@ -292,6 +301,37 @@ impl<'a> Look<'a> {
         .any(|wait| wait.item == id && wait.files.as_ref().is_some_and(|files| !files.is_empty()))
   }
 
+  async fn held(&mut self, id: i64, item: &Value) -> Result<bool, String> {
+    if let Some(held) = self.held.get(&id) {
+      return Ok(*held);
+    }
+
+    let held = merge_waits::held(&self.ground.db, &self.service, &self.stages, (id, item.clone())).await?;
+
+    self.held.insert(id, held);
+
+    Ok(held)
+  }
+
+  // Whether a tool writes the file the item `item` changes; one of a repository with no checkout here is not.
+  async fn generated(&mut self, item: i64, repository: &str, path: &str) -> bool {
+    let key = (item, repository.to_owned(), path.to_owned());
+
+    if let Some(generated) = self.generated.get(&key) {
+      return *generated;
+    }
+
+    let name = closes::canonical_repository(&self.checkouts, repository);
+    let generated = match self.checkouts.get(&name) {
+      Some(checkout) => generated_files::generated(checkout, item, path).await,
+      None => false,
+    };
+
+    self.generated.insert(key, generated);
+
+    generated
+  }
+
   // What the item `of` waits for before it begins: the files it shares with the jobs that began, and with the ones
   // waiting beside it that stand before it.
   async fn blockers(&mut self, of: i64, item: &Value) -> Result<Vec<SharedFile>, String> {
@@ -314,7 +354,9 @@ impl<'a> Look<'a> {
     for other in others {
       let Some(found) = self.item(other).await? else { continue };
 
-      if merge_waits::state_of(other, Some(&found)) != merge_waits::State::Pending {
+      if merge_waits::state_of(other, Some(&found)) != merge_waits::State::Pending
+        || self.held(other, &found).await?
+      {
         continue;
       }
 
@@ -326,16 +368,17 @@ impl<'a> Look<'a> {
         continue;
       }
 
-      let common: Vec<SharedFile> = self
-        .files(other, &found)
-        .await?
-        .intersection(&mine)
-        .map(|(repository, path)| SharedFile {
-          item: other,
-          repository: repository.clone(),
-          path: path.clone(),
-        })
-        .collect();
+      let mut common = Vec::new();
+
+      for (repository, path) in self.files(other, &found).await?.intersection(&mine) {
+        if !self.generated(other, repository, path).await {
+          common.push(SharedFile {
+            item: other,
+            repository: repository.clone(),
+            path: path.clone(),
+          });
+        }
+      }
 
       if !common.is_empty()
         && merge_waits::cycle(&self.service, &self.stages, of, (other, found)).await?.is_none()
@@ -463,6 +506,9 @@ pub async fn pass(ground: &Ground) -> Result<(), String> {
 
   queued.sort_by_key(|(place, ..)| *place);
 
+  let now_at = now_ms();
+  let mut long = Vec::new();
+
   for (_, wait, item) in queued {
     let shared = match &item {
       Some(item) => match look.blockers(wait.item, item).await {
@@ -475,6 +521,14 @@ pub async fn pass(ground: &Ground) -> Result<(), String> {
       },
       None => Vec::new(),
     };
+    let waited = now_at - wait.since;
+
+    if !shared.is_empty()
+      && wait.told_at.is_none()
+      && waited >= QUEUE_IDLE.room_wait_seconds.saturating_mul(1000)
+    {
+      long.push((wait.job, wait.key.clone(), waited / 60_000, words(&shared)));
+    }
 
     if wait.files.as_ref() == Some(&shared) {
       continue;
@@ -518,7 +572,29 @@ pub async fn pass(ground: &Ground) -> Result<(), String> {
     keep_launches(db, &now).await?;
   }
 
+  tell_long(ground, long).await;
+
   Ok(())
+}
+
+// Each stage waiting long, its job, key, minutes and words, told to its orderer and marked as told; one that could
+// not be told is told by a later pass.
+async fn tell_long(ground: &Ground, long: Vec<(i64, String, i64, String)>) {
+  let db = &ground.db;
+
+  for (job, key, minutes, words) in long {
+    let told = async {
+      if job_notices::same_files_waiting(db, ground.vars(), job, minutes, &words).await? {
+        stage_waits::change(db, job, &key, |wait| wait.told_at = Some(now_ms())).await?;
+      }
+
+      Ok::<_, String>(())
+    };
+
+    if let Err(why) = told.await {
+      eprintln!("same files: the long wait of job {job} was not told: {why}");
+    }
+  }
 }
 
 // The records older than the days they are kept gone, those of items a job is at work on left.

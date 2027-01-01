@@ -237,7 +237,7 @@ pub fn holds_word(command: &str, words: &[String]) -> bool {
   words.iter().any(|word| line.contains(&format!(" {word} ")))
 }
 
-async fn git(path: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) async fn git(path: &Path, args: &[&str]) -> Option<Vec<u8>> {
   let run = tokio::process::Command::new("git")
     .args(args)
     .current_dir(path)

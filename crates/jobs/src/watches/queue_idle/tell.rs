@@ -10,6 +10,7 @@ use super::{
   UNUSED_TOLD_PREFIX, room_of,
 };
 use crate::job_notices;
+use crate::queue::take::CODE_SAME_FILES;
 use agency_server::outbox;
 use agency_server::outbox::{Keep, Notice, Receiver};
 use agency_server::queue::orderer::{JobService, Orderer, ordered_by_of};
@@ -434,7 +435,8 @@ fn stall_mark(said: &str) -> String {
   format!("look:{}", &format!("{:x}", Sha256::digest(said.as_bytes()))[..12])
 }
 
-/// Each open item standing under a reason someone outside the queue must mend, told to its orderer once for that
+/// Each open item standing under a reason someone outside the queue must mend, or whose launch waits for the same
+/// files, told to its orderer once for that
 /// kind of reason after `room_wait_seconds` under it (docs/agent-control.md, 「A waiting item whose reason someone
 /// must mend is told to its orderer」); the mark let go once the item stands under no such reason. A seat at work, a
 /// seat at rest, an engine full of runs and an item behind others in the order are not told: the seat asks by itself
@@ -460,7 +462,7 @@ pub async fn tell_room_waits(
     .iter()
     .filter(|item| !lacking.contains(&item.id))
     .map(|item| (item, why_waiting(standing, item, &idle)))
-    .filter(|(_, why)| why.must_be_mended())
+    .filter(|(_, why)| why.must_be_mended() || why.kind == CODE_SAME_FILES)
     .collect();
   let ids: BTreeSet<i64> = wanting.iter().map(|(item, _)| item.id).collect();
 

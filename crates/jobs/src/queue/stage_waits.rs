@@ -58,6 +58,9 @@ pub struct StageWait {
   /// empty list once they are free and its checkouts are still to be brought forward.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub files: Option<Vec<SharedFile>>,
+  /// The moment the orderer was told of the long wait for those files, none where not yet.
+  #[serde(default)]
+  pub told_at: Option<i64>,
 }
 
 impl StageWait {
@@ -111,6 +114,7 @@ pub async fn write_again(db: &impl ConnectionTrait, wait: &StageWait) -> Result<
     next.asked = before.asked;
     next.refused_at = before.refused_at;
     next.held = before.held;
+    next.told_at = before.told_at;
   }
 
   write(db, &next).await

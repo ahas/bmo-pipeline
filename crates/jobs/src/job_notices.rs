@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use policy::fill_marks;
 use policy::job_notices::JOB_NOTICES;
+use policy::queue_idle::QUEUE_IDLE;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 
@@ -730,6 +731,35 @@ pub async fn unowed_waits(
   }
 
   Ok(owed)
+}
+
+/// The orderer of job `id` told, once, that its stage has waited `minutes` for the same files, `words` saying for
+/// which. Answers whether the notice is owed; a deployment naming no job service or no receiver tells nothing.
+pub async fn same_files_waiting(
+  db: &sea_orm::DatabaseConnection,
+  vars: &BTreeMap<String, String>,
+  id: i64,
+  minutes: i64,
+  words: &str,
+) -> Result<bool, String> {
+  if JobService::of(vars).is_none() || outbox::Receiver::of(vars).is_none() {
+    return Ok(false);
+  }
+
+  let (member, _) = crate::control::work::job(db, id).await.map_err(|why| why.error)?;
+  let item = member["itemId"].as_i64().unwrap_or_default();
+  let orderer = agency_server::queue::orderer::orderer_of_job(vars, &member).await;
+  let order = fill_marks(
+    &QUEUE_IDLE.same_files_told_order,
+    &[("item", &item.to_string()), ("minutes", &minutes.to_string()), ("why", words)],
+  );
+  let notice = instruction("job-waiting", item, &orderer, format!("The job of Job#{item} waits"), order);
+
+  outbox::owe(db, vars, Notice::instruction(notice, Keep::Once)).await?;
+  stamped(db, "wait_told_at", server_base::now_ms(), id).await?;
+  println!("job of item #{item}: its wait for the same files owed to its orderer");
+
+  Ok(true)
 }
 
 /// The job `id` stamped `now` under `column`.

@@ -52,6 +52,7 @@ fn a_stage_wait(job: i64, item: i64, key: &str) -> agency_jobs::queue::stage_wai
     busy: None,
     held: None,
     files: None,
+    told_at: None,
   }
 }
 

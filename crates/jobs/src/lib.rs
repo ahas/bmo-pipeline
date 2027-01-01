@@ -9,6 +9,7 @@ pub mod apart;
 pub mod clocks;
 pub mod deploy_orders;
 pub mod events;
+pub mod generated_files;
 pub mod given_plan;
 pub mod item_states;
 pub mod job_branches;

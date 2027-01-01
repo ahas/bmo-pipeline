@@ -147,6 +147,17 @@ async fn followed(service: &JobService, mut id: i64) -> Result<(i64, Option<Valu
 
 // The items `item` waits for in any way it can wait for one.
 pub(crate) fn awaited(item: &Value, stages: &[StageWait]) -> Vec<i64> {
+  let files = stages
+    .iter()
+    .filter(|wait| item["id"].as_i64() == Some(wait.item))
+    .flat_map(|wait| wait.files.iter().flatten())
+    .map(|file| file.item);
+
+  awaited_beyond_files(item, stages).into_iter().chain(files).collect()
+}
+
+// The items `item` waits for in any way but the same-file order.
+fn awaited_beyond_files(item: &Value, stages: &[StageWait]) -> Vec<i64> {
   let label = |key: &str| item["labels"][key].as_str();
   let merges = label(LABEL).map(parts).unwrap_or_default().into_iter().filter_map(|part| match part {
     Part::Item(id) => Some(id),
@@ -169,13 +180,7 @@ pub(crate) fn awaited(item: &Value, stages: &[StageWait]) -> Vec<i64> {
     },
   );
 
-  let files = stages
-    .iter()
-    .filter(|wait| item["id"].as_i64() == Some(wait.item))
-    .flat_map(|wait| wait.files.iter().flatten())
-    .map(|file| file.item);
-
-  merges.chain(holds).chain(named).chain(files).collect()
+  merges.chain(holds).chain(named).collect()
 }
 
 // The items through which `first`, not yet merged, waits back for `of`, where it does.
@@ -211,6 +216,74 @@ pub(crate) async fn cycle(
   }
 
   Ok(None)
+}
+
+// Whether the item's own label keeps its merge back for something that does not come by itself.
+async fn label_held(service: &JobService, id: i64, item: &Value) -> Result<bool, String> {
+  for part in item["labels"][LABEL].as_str().map(parts).unwrap_or_default() {
+    let never = match part {
+      Part::Release | Part::Unreadable(_) => true,
+      Part::Item(named) => {
+        let (named, found) = followed(service, named).await?;
+
+        named == id || matches!(state_of(named, found.as_ref()), State::Never(_))
+      }
+    };
+
+    if never {
+      return Ok(true);
+    }
+  }
+
+  Ok(false)
+}
+
+/// Whether the merge of the pending item `first` is held: by its own label, by an item it waits for whose merge is
+/// held, or by items waiting for one another. An item whose close is under way has passed its label.
+pub(crate) async fn held(
+  db: &DatabaseConnection,
+  service: &JobService,
+  stages: &[StageWait],
+  first: (i64, Value),
+) -> Result<bool, String> {
+  // Each entry is an item to look into, or, with none, the end of the ones it waits for.
+  let mut stack = vec![(first.0, Some(first.1))];
+  let mut path = BTreeSet::new();
+  let mut seen = BTreeSet::new();
+
+  while let Some((id, item)) = stack.pop() {
+    let Some(item) = item else {
+      path.remove(&id);
+      continue;
+    };
+
+    if path.contains(&id) {
+      return Ok(true);
+    }
+
+    let closing = closes::of(&item).iter().any(|close| close.open() || close.testing());
+
+    if !seen.insert(id) || closing || close_handed(db, id).await? {
+      continue;
+    }
+
+    if label_held(service, id, &item).await? {
+      return Ok(true);
+    }
+
+    path.insert(id);
+    stack.push((id, None));
+
+    for next in awaited_beyond_files(&item, stages) {
+      let (next, found) = followed(service, next).await?;
+
+      if state_of(next, found.as_ref()) == State::Pending {
+        stack.push((next, found));
+      }
+    }
+  }
+
+  Ok(false)
 }
 
 /// The label of the item `of` judged; an error where something it names could not be read.
