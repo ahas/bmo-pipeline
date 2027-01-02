@@ -345,7 +345,8 @@ async fn receiver(held: Vec<(i64, Value)>) -> (BTreeMap<String, String>, Heard, 
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
           }
 
-          match served.iter().find(|(at, one)| *at == number && one["room"] == room) {
+          // Message 410 was deleted after the rooms holding it were answered.
+          match served.iter().find(|(at, one)| *at == number && number != 410 && one["room"] == room) {
             Some((_, message)) => axum::Json(message.clone()).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
           }
@@ -790,6 +791,11 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
       json!({ "id": 22, "room": -7, "senderName": hostile, "via": "discord", "text": "me too" }),
     ),
     message(501, "tester", "and this"),
+    (
+      23,
+      json!({ "id": 23, "room": -7, "senderName": "(),\u{200b}", "via": "discord", "text": "and me" }),
+    ),
+    message(410, "tester", "taken back"),
   ])
   .await;
 
@@ -894,9 +900,17 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
 
   assert_eq!(status, 201, "{filed}");
 
+  // A message deleted since is passed over, and a name nothing is left of stands as someone.
+  for messages in [json!([410, 23]), json!([410])] {
+    let (status, filed) =
+      file(json!({ "messages": messages, "repository": "repo-seven", "separate": true })).await;
+
+    assert_eq!(status, 201, "{filed}");
+  }
+
   let raised = raised.lock().unwrap();
 
-  assert_eq!(raised.len(), 4, "{raised:?}");
+  assert_eq!(raised.len(), 6, "{raised:?}");
   let cut = format!("Ann discord Bo {}", "x".repeat(49));
   let askers: Vec<&Value> = raised.iter().map(|one| &one.item["labels"]["asked-by"]).collect();
 
@@ -906,7 +920,9 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
       &json!("tester"),
       &Value::Null,
       &json!("tester"),
-      &json!(format!("tester, {cut} (discord)"))
+      &json!(format!("tester, {cut} (discord)")),
+      &json!("someone (discord)"),
+      &Value::Null
     ]
   );
   assert!(!raised[0].item.to_string().contains("mend the guard"), "{raised:?}");
