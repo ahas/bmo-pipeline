@@ -1,0 +1,306 @@
+# Runs the jobs of plan.json, one a runner. The commit holding this file holds the plan, and its parent is
+# the commit under test.
+name: bench
+
+on:
+  push:
+    branches: [bmo-bench]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  plan:
+    # A failed job leaves the run successful, so GitHub mails nobody; the results say what passed.
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.read.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          jobs="$(jq -c '[range(.jobs | length)]' plan.json)"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: plan
+    if: needs.plan.outputs.jobs != ''
+    continue-on-error: true
+    name: bench ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: session
+        run: |
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          timeout 30 sh -c "until [ -S '$runtime/bus' ]; do sleep 1; done"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" >> "$GITHUB_ENV"
+      - name: rust
+        timeout-minutes: 2
+        run: |
+          version="$(jq -r .tools.rust plan.json)"
+          rustup toolchain install "$version" --profile minimal --component clippy,rustfmt
+          rustup default "$version"
+      - id: plan
+        run: |
+          echo "bun=$(jq -r .tools.bun plan.json)" >> "$GITHUB_OUTPUT"
+          echo "cache=$(jq -r .cache plan.json)" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$(jq -r .tools.rust plan.json)" >> "$GITHUB_OUTPUT"
+          echo "programs=$(jq -c '.programs // []' plan.json)" >> "$GITHUB_OUTPUT"
+          echo "browsers=$(jq -r '.browsers // [] | join("_")' plan.json)" >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: ${{ steps.plan.outputs.bun }}
+      - name: testbed
+        timeout-minutes: 2
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL --retry 3 "$(jq -r .testbed.release plan.json)" -o "$HOME/.local/bin/bmo-testbed"
+          chmod +x "$HOME/.local/bin/bmo-testbed"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: sccache
+        timeout-minutes: 2
+        run: |
+          release=sccache-v0.7.7-x86_64-unknown-linux-musl
+          archive="$RUNNER_TEMP/$release.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 \
+            "https://github.com/mozilla/sccache/releases/download/v0.7.7/$release.tar.gz" -o "$archive"
+          echo "ed0010b4dcaccce42b9dc8699257134a113d0ca16dfb7db890356135218322c9  $archive" | sha256sum --check --quiet
+          tar -xzf "$archive" -C "$HOME/.local/bin" --strip-components=1 "$release/sccache"
+      # apt against a mirror that at times answers nothing: each fetch is bounded, then made once more without it.
+      - name: apt
+        run: |
+          cat > "$RUNNER_TEMP/apt.sh" <<'SCRIPT'
+          #!/bin/bash
+          set -euo pipefail
+
+          get() {
+            sudo timeout -k 5 "$1" apt-get -o APT::Update::Error-Mode=any "${@:2}"
+          }
+
+          bounded() {
+            get 25 "$@" && return
+            echo "::warning::apt-get $1 failed or passed 25 seconds (exit $?); once more without the Azure mirror"
+            sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt
+            get 60 "$@"
+          }
+
+          case "$1" in
+            index)
+              [ -e "$RUNNER_TEMP/apt-index" ] && exit 0
+              # The distribution's command index, which `apt-get update` then fetches beside its package lists.
+              sudo tee /etc/apt/apt.conf.d/50command-not-found > /dev/null <<'EOF'
+          Acquire::IndexTargets {
+              deb::CNF  {
+                  MetaKey "$(COMPONENT)/cnf/Commands-$(NATIVE_ARCHITECTURE)";
+                  ShortDescription "Commands-$(NATIVE_ARCHITECTURE)";
+                  Description "$(RELEASE)/$(COMPONENT) $(NATIVE_ARCHITECTURE) c-n-f Metadata";
+              };
+          };
+          EOF
+              bounded update -qq
+              touch "$RUNNER_TEMP/apt-index"
+              ;;
+            install)
+              shift
+              bounded install -qq -y --download-only --no-install-recommends -- "$@"
+              sudo apt-get install -qq -y --no-download --no-install-recommends -- "$@"
+              ;;
+          esac
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/apt.sh"
+      # What the runner has or can install, listed before the repository's own tools join it.
+      - name: holds
+        if: matrix.job == 0
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          [ "$(jq -r '.holds // false' plan.json)" = true ] || exit 0
+          set -o pipefail
+          "$RUNNER_TEMP/apt.sh" index
+          index="$(mktemp)"
+          packages="$(mktemp)"
+          list="$(mktemp)"
+          apt-get indextargets --format '$(FILENAME)' 'Created-By: CNF' | xargs -r /usr/lib/apt/apt-helper cat-file > "$index"
+          apt-cache pkgnames > "$packages"
+          bmo-testbed runner-holds --index "$index" --packages "$packages" > "$list"
+          mkdir -p out
+          mv "$list" out/holds.json
+      # The tools' archives as downloaded, which `runner-tools` holds to their hashes again. They are saved right
+      # after the download, so that a run called off later still leaves them to the next one.
+      - id: tools-key
+        run: bmo-testbed runner-tools --plan plan.json --declaration testbed.toml --key >> "$GITHUB_OUTPUT"
+      - id: tools-cache
+        if: steps.tools-key.outputs.key != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.local/share/bmo/data/testbed/runner-tools/archives
+          key: ${{ steps.tools-key.outputs.key }}
+          restore-keys: tools-
+      - name: tools
+        run: bmo-testbed runner-tools --plan plan.json --declaration testbed.toml
+      - if: matrix.job == 0 && steps.tools-key.outputs.key != '' && steps.tools-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.local/share/bmo/data/testbed/runner-tools/archives
+          key: ${{ steps.tools-key.outputs.key }}
+      - name: programs
+        timeout-minutes: 2
+        run: |
+          set -o pipefail
+          # Nothing lacking means no network at all.
+          programs="$(jq -r '.programs // [] | .[]' plan.json)"
+          declared="$(python3 -I -c 'import pathlib, tomllib
+          file = pathlib.Path("testbed.toml")
+          print(*(tomllib.loads(file.read_text()).get("test", {}).get("packages", []) if file.exists() else []), sep="\n")')"
+          lacking=false
+          for program in $programs; do
+            type -P "$program" > /dev/null || lacking=true
+          done
+          for package in libpq-dev $declared; do
+            [ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2> /dev/null)" = installed ] || lacking=true
+          done
+          [ "$lacking" = true ] || exit 0
+          "$RUNNER_TEMP/apt.sh" index
+          index="$(mktemp)"
+          packages="$(mktemp)"
+          apt-get indextargets --format '$(FILENAME)' 'Created-By: CNF' | xargs -r /usr/lib/apt/apt-helper cat-file > "$index"
+          bmo-testbed runner-packages --plan plan.json --index "$index" --declaration testbed.toml > "$packages"
+          echo libpq-dev >> "$packages"
+          xargs -a "$packages" "$RUNNER_TEMP/apt.sh" install
+      # The browsers of the locked versions, kept by those versions alone.
+      - id: browser-cache
+        if: steps.plan.outputs.browsers != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/ms-playwright
+          key: browsers-${{ steps.plan.outputs.browsers }}
+      # Without the exact key the folder may be cut short, so it starts empty. Each version's own installer runs
+      # away from the checkouts, and removes no other version's browsers.
+      - name: browsers
+        id: browsers
+        if: steps.plan.outputs.browsers != '' && steps.browser-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_GC: "1"
+          BROWSERS: ${{ steps.plan.outputs.browsers }}
+        run: |
+          rm -rf "${HOME:?}/.cache/ms-playwright"
+          cd "$(mktemp -d)"
+          for version in ${BROWSERS//_/ }; do
+            if ! timeout -k 5 240 bunx "playwright-core@$version" install chromium; then
+              echo "the browser of playwright-core $version could not be prepared"
+              exit 1
+            fi
+          done
+      # The registry, and the store of registry units beside the checkouts' own build directories. The paths
+      # of the three cache steps read alike, since a cache is found by them too. A key is the family, the outside
+      # crates' hash under one Rust, then the hash of the units held and of every locked crate; the newest of the
+      # family is restored.
+      - id: cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.local/share/bmo/cargo-target/*
+            !~/.local/share/bmo/cargo-target/checkouts
+            !~/.local/share/bmo/cargo-target/compile-cache
+          key: ${{ steps.plan.outputs.cache }}-
+          restore-keys: |
+            ${{ steps.plan.outputs.cache }}-
+            runner-${{ steps.plan.outputs.toolchain }}-
+      # A restore broken off leaves files cut short, which no build is to take; the action answers one that
+      # failed as it answers none found, naming no key.
+      - if: steps.cache.outputs.cache-matched-key == ''
+        run: rm -rf "$HOME/.local/share/bmo/cargo-target" "$HOME/.cargo/registry" "$HOME/.cargo/git/db"
+      - name: run
+        run: bmo-testbed runner --plan plan.json --job ${{ matrix.job }} --out out
+      - id: result
+        if: ${{ !cancelled() }}
+        run: echo "ran=$(jq -r .ran out/result.json)" >> "$GITHUB_OUTPUT"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: result-${{ matrix.job }}
+          path: out/
+          retention-days: 1
+      - if: ${{ !cancelled() && matrix.job == 0 && steps.browsers.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/ms-playwright
+          key: browsers-${{ steps.plan.outputs.browsers }}
+      # Only a job whose command ran to its end saves: a cancelled or unfit one would leave a half-built cache.
+      - name: cache-keep
+        id: keep
+        if: ${{ !cancelled() && steps.result.outputs.ran == 'true' && steps.cache.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          RESTORED: ${{ steps.cache.outputs.cache-matched-key }}
+        run: bmo-testbed runner-cache --plan plan.json --restored "$RESTORED" >> "$GITHUB_OUTPUT"
+      # Saved only on top of the newest of the family: a job that started from an older one would put less
+      # above what another has saved since.
+      - name: cache-newest
+        id: newest
+        if: ${{ !cancelled() && steps.keep.outputs.key != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.local/share/bmo/cargo-target/*
+            !~/.local/share/bmo/cargo-target/checkouts
+            !~/.local/share/bmo/cargo-target/compile-cache
+          key: ${{ steps.plan.outputs.cache }}-
+          restore-keys: ${{ steps.plan.outputs.cache }}-
+          lookup-only: true
+      - name: cache-save
+        if: >-
+          ${{ !cancelled() && steps.keep.outputs.key != '' && steps.newest.outcome == 'success' &&
+          (steps.newest.outputs.cache-matched-key == '' ||
+          steps.newest.outputs.cache-matched-key == steps.cache.outputs.cache-matched-key) }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.local/share/bmo/cargo-target/*
+            !~/.local/share/bmo/cargo-target/checkouts
+            !~/.local/share/bmo/cargo-target/compile-cache
+          key: ${{ steps.keep.outputs.key }}-${{ github.run_id }}
