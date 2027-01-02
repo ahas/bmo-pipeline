@@ -43,6 +43,12 @@ pub const ACCOUNT: &str = "account";
 /// route's alone.
 pub const ASKED_MESSAGES: &str = "asked-messages";
 
+/// The label naming who asked for an item placed in an owner's queue, `<name> (<chat service>)`, several joined by
+/// `, `; the filing route's alone.
+const ASKED_BY: &str = "asked-by";
+
+const NAME_MOST: usize = 64;
+
 /// The label naming the session that filed the item; the filing route's alone.
 pub const ASKED_SESSION: &str = "asked-session";
 
@@ -102,7 +108,10 @@ pub fn item_of(
     .labels
     .iter()
     .filter(|(key, _)| {
-      !matches!(key.as_str(), ACCOUNT | ORDERED_BY | ASKED_IN | TOLD_IN | ASKED_MESSAGES | ASKED_SESSION)
+      !matches!(
+        key.as_str(),
+        ACCOUNT | ORDERED_BY | ASKED_BY | ASKED_IN | TOLD_IN | ASKED_MESSAGES | ASKED_SESSION
+      )
     })
     .map(|(k, v)| (k.clone(), v.clone()))
     .collect();
@@ -170,6 +179,88 @@ pub fn item_of(
   }
 
   Ok(item)
+}
+
+// Settles the labels of `item` its asking decides: `ordered-by` off where the filer is no supervisor, since the job
+// service takes no other name there, and `asked-by` where an owner's queue takes an item asked in `room`. `senders`
+// are those already read with the words, none where the words were not read.
+async fn label_asking(
+  vars: &BTreeMap<String, String>,
+  ask: &ItemFilingAsk,
+  room: Option<i64>,
+  senders: Option<Vec<String>>,
+  by_supervisor: bool,
+  item: &mut Value,
+) {
+  if !by_supervisor && let Some(labels) = item["labels"].as_object_mut() {
+    labels.remove(ORDERED_BY);
+  }
+
+  let Some(room) = room else { return };
+  let senders = match senders {
+    Some(senders) => senders,
+    None => senders_of(vars, room, &ask.messages).await,
+  };
+  let mut askers: Vec<&str> = vec![];
+
+  for sender in &senders {
+    if !askers.contains(&sender.as_str()) {
+      askers.push(sender);
+    }
+  }
+
+  if !askers.is_empty() {
+    item["labels"][ASKED_BY] = Value::from(askers.join(", "));
+  }
+}
+
+// Who sent the messages, as the receiver keeps them. One that cannot be read is said in the log and passed over,
+// since the item is filed either way.
+async fn senders_of(vars: &BTreeMap<String, String>, room: i64, messages: &[i64]) -> Vec<String> {
+  let Some(receiver) = agency_server::outbox::Receiver::of(vars) else {
+    return vec![];
+  };
+  let mut numbers = messages.to_vec();
+  let mut senders = vec![];
+
+  numbers.sort_unstable();
+
+  for number in numbers {
+    match receiver.message(room, number).await {
+      Ok(Some(message)) => senders.push(asker(&message)),
+      Ok(None) => {}
+      Err(why) => eprintln!("an item's filing: who sent message {number} could not be read: {why}"),
+    }
+  }
+
+  senders
+}
+
+fn asker(message: &Value) -> String {
+  let field = |name: &str| message[name].as_str().map(plain).filter(|said| !said.is_empty());
+  let name = field("agentName")
+    .or_else(|| field("senderName"))
+    .unwrap_or_else(|| "someone".to_owned());
+
+  match field("via") {
+    Some(service) => format!("{name} ({service})"),
+    None => name,
+  }
+}
+
+// A name is a stranger's text: kept to one short line, without what could hide, reorder or split the label's value.
+fn plain(text: &str) -> String {
+  let kept: String = text
+    .chars()
+    .map(|c| if c.is_control() { ' ' } else { c })
+    .filter(|c| {
+      !matches!(c, ',' | '(' | ')' | '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+        && !matches!(c, '\u{2060}'..='\u{2069}' | '\u{feff}')
+    })
+    .collect();
+  let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+
+  line.chars().take(NAME_MOST).collect::<String>().trim_end().to_owned()
 }
 
 // The room and message numbers an item's `asked-messages` label names; none where it carries none.
@@ -411,18 +502,32 @@ pub async fn asked_words(
   messages: &[i64],
   named: bool,
 ) -> Result<(Vec<ConversationPiece>, Option<String>), Refused> {
+  let (pieces, refused, _) = words_and_senders(vars, handed, room, messages, named).await?;
+
+  Ok((pieces, refused))
+}
+
+// As `asked_words`, with who sent the messages where they were read, none where they were not.
+async fn words_and_senders(
+  vars: &BTreeMap<String, String>,
+  handed: &[ConversationPiece],
+  room: Option<i64>,
+  messages: &[i64],
+  named: bool,
+) -> Result<(Vec<ConversationPiece>, Option<String>, Option<Vec<String>>), Refused> {
   if !handed.is_empty() {
-    return Ok((handed.to_vec(), None));
+    return Ok((handed.to_vec(), None, None));
   }
 
   let Some(room) = room.filter(|_| !messages.is_empty()) else {
-    return Ok((vec![], None));
+    return Ok((vec![], None, None));
   };
 
   let Some(receiver) = agency_server::outbox::Receiver::of(vars) else {
     return Ok((
       vec![],
       Some("no receiver is named to read the send's messages from — set BMO_RECEIVER_URL and BMO_RECEIVER_TOKEN".to_owned()),
+      None,
     ));
   };
 
@@ -433,10 +538,13 @@ pub async fn asked_words(
   let mut pieces = Vec::new();
   let mut missed = Vec::new();
   let mut unknown = Vec::new();
+  let mut senders = Vec::new();
 
   for number in numbers {
     match receiver.message(room, number).await {
       Ok(Some(message)) => {
+        senders.push(asker(&message));
+
         if let Some(said) = piece(&message) {
           pieces.push(ConversationPiece {
             message_id: Some(number),
@@ -465,12 +573,12 @@ pub async fn asked_words(
   }
 
   if missed.is_empty() {
-    return Ok((pieces, None));
+    return Ok((pieces, None, Some(senders)));
   }
 
   let said = format!("the send's messages were not all read: {}", missed.join("; "));
 
-  Ok((pieces, Some(said)))
+  Ok((pieces, Some(said), Some(senders)))
 }
 
 // One message of a room as a conversation piece: its speaker (the agent whose own answer the receiver archived,
@@ -637,10 +745,10 @@ impl Route for FileItem {
     let placed = place.as_ref().and_then(|place| place.placed.clone());
     // The words the item was asked in are read before it is raised, so the item stands with them or is filed
     // without them saying why they did not come.
-    let (conversation, words_refused) = if placed.is_some() {
-      (vec![], withheld(&ask.conversation, &ask.messages))
+    let (conversation, words_refused, senders) = if placed.is_some() {
+      (vec![], withheld(&ask.conversation, &ask.messages), None)
     } else {
-      asked_words(vars, &ask.conversation, asked, &ask.messages, ask.named).await?
+      words_and_senders(vars, &ask.conversation, asked, &ask.messages, ask.named).await?
     };
     let raised_from = conversation.is_empty().then(|| ConversationPiece {
       message_id: None,
@@ -650,13 +758,8 @@ impl Route for FileItem {
     });
     let item = item_of(&ask, asked, &conversation, place.as_ref()).map_err(unfit)?;
     let mut item = with_account(item, account);
-
-    // The job service takes only a supervisor's name under `ordered-by`.
-    if supervisor.is_none()
-      && let Some(labels) = item["labels"].as_object_mut()
-    {
-      labels.remove(ORDERED_BY);
-    }
+    label_asking(vars, &ask, asked.filter(|_| place.is_some()), senders, supervisor.is_some(), &mut item)
+      .await;
 
     let (Some(url), Some(credential)) = (address(vars, "BMO_JOB_URL"), filing_credential(vars)) else {
       return Err(Refused::failed("no job service is named").with_code("upstream-failed"));

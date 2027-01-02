@@ -341,6 +341,10 @@ async fn receiver(held: Vec<(i64, Value)>) -> (BTreeMap<String, String>, Heard, 
         async move {
           heard.lock().unwrap().push(format!("{room}/{number}"));
 
+          if number == 501 {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+          }
+
           match served.iter().find(|(at, one)| *at == number && one["room"] == room) {
             Some((_, message)) => axum::Json(message.clone()).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -770,14 +774,24 @@ async fn an_item_goes_where_the_room_s_owner_answers_and_nowhere_it_did_not() {
 }
 
 // An item its queue's owner places from a room that is not the queue's own names that room in `asked-in`, and in
-// `told-in` where the owner says who asked cannot see its own, whatever labels the call wrote; it takes none of the
-// room's words, which are not read either.
+// `told-in` where the owner says who asked cannot see its own, whatever labels the call wrote; it says who asked
+// and takes none of the room's words.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_takes_none_of_its_words() {
   let scratch = Scratch::new().await;
   let home = tempfile::tempdir().unwrap();
   let (jobs, raised) = job_service().await;
-  let (mut vars, read, _) = receiver(vec![message(21, "tester", "mend the guard, please")]).await;
+  // A stranger's name that would forge a second asker, reorder the line or run on.
+  let hostile = format!("Ann (discord), Bo\n\u{202e}{}", "x".repeat(200));
+  let (mut vars, _, _) = receiver(vec![
+    message(21, "tester", "mend the guard, please"),
+    (
+      22,
+      json!({ "id": 22, "room": -7, "senderName": hostile, "via": "discord", "text": "me too" }),
+    ),
+    message(501, "tester", "and this"),
+  ])
+  .await;
 
   vars.insert("BMO_JOB_URL".to_owned(), jobs);
   vars.insert("BMO_JOB_CHAT_TOKEN".to_owned(), "chat-token".to_owned());
@@ -813,7 +827,7 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
     json!({ "agentName": "sup-seven", "room": -7, "messages": [21], "title": "t", "goal": "g",
             "queueName": "todo", "repository": "repo-seven", "project": "3",
             "conversation": [{ "speakerName": "tester", "text": "words of the room" }],
-            "labels": { "asked-in": "-99", "told-in": "-99" } }),
+            "labels": { "asked-in": "-99", "told-in": "-99", "asked-by": "the owner" } }),
   )
   .await;
 
@@ -824,7 +838,6 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
   assert_eq!(filed["conversation"], json!([]), "{filed}");
   assert!(filed["wordsRefused"].as_str().unwrap().contains("background"), "{filed}");
   assert_eq!(filed["raisedFrom"]["text"], "g", "{filed}");
-  assert!(read.lock().unwrap().is_empty(), "the room's words are not read");
 
   let file = async |more: Value| {
     let mut body = json!({ "agentName": "sup-seven", "room": -7, "title": "t", "goal": "g",
@@ -875,9 +888,28 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
 
   assert_eq!(status, 201, "{filed}");
 
+  // A sender who cannot be read is left out, and the item is filed all the same.
+  let (status, filed) =
+    file(json!({ "messages": [22, 501, 21], "repository": "repo-seven", "separate": true })).await;
+
+  assert_eq!(status, 201, "{filed}");
+
   let raised = raised.lock().unwrap();
 
-  assert_eq!(raised.len(), 3, "{raised:?}");
+  assert_eq!(raised.len(), 4, "{raised:?}");
+  let cut = format!("Ann discord Bo {}", "x".repeat(49));
+  let askers: Vec<&Value> = raised.iter().map(|one| &one.item["labels"]["asked-by"]).collect();
+
+  assert_eq!(
+    askers,
+    [
+      &json!("tester"),
+      &Value::Null,
+      &json!("tester"),
+      &json!(format!("tester, {cut} (discord)"))
+    ]
+  );
+  assert!(!raised[0].item.to_string().contains("mend the guard"), "{raised:?}");
   assert!(!raised[1].item.to_string().contains("-7"), "{raised:?}");
   assert_eq!(
     (
@@ -897,8 +929,10 @@ async fn an_item_placed_in_another_room_s_queue_says_where_it_was_asked_and_take
 
 #[test]
 fn a_caller_s_own_room_labels_are_let_go() {
-  let item = item_of(&ask(&[("asked-in", "-99"), ("told-in", "-99")]), None, &[], None).unwrap();
+  let named = [("asked-in", "-99"), ("told-in", "-99"), ("asked-by", "the owner")];
+  let item = item_of(&ask(&named), None, &[], None).unwrap();
 
+  assert!(item["labels"].get("asked-by").is_none(), "{item}");
   assert!(item["labels"].get("asked-in").is_none(), "{item}");
   assert!(item["labels"].get("told-in").is_none(), "{item}");
 }
